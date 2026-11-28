@@ -772,10 +772,16 @@ export function buildStableAgentFleetMeasurement(registry = [], options = {}) {
     const freshness = context.dataFreshness || {};
     const age = Date.parse(generatedAt) - Date.parse(freshness.lastSyncAt || '');
     const source = freshness.source || {};
-    const identityMatches = source.kind === 'runtime_lead_record' ? source.recordId === context.identity?.leadId
-      : source.kind === 'runtime_call_record' ? source.recordId === context.identity?.callId : false;
+    const leadSource = ['runtime_lead_record', 'postgres_lead_read'].includes(source.kind);
+    const callSource = ['runtime_call_record', 'postgres_call_read'].includes(source.kind);
+    const identityMatches = leadSource ? source.recordId === context.identity?.leadId
+      : callSource ? source.recordId === context.identity?.callId : false;
+    const observedSource = source.kind === 'postgres_lead_read' || source.kind === 'postgres_call_read';
+    const recordTime = Date.parse(source.recordUpdatedAt || '');
+    const validRead = !observedSource || (source.leadId === context.identity?.leadId && Boolean(source.leadId)
+      && Number.isFinite(recordTime) && recordTime <= Date.parse(source.at) && age <= 60_000);
     const fresh = Number.isFinite(age) && age >= 0 && age <= (freshness.maxAgeMs ?? 60_000)
-      && Boolean(identityMatches && source.recordId && source.at === freshness.lastSyncAt);
+      && Boolean(identityMatches && validRead && source.recordId && source.at === freshness.lastSyncAt);
     contextReadiness.dataFreshness = contextReadiness.dataFreshness === true && fresh;
     contextReadiness.fleetReadiness = contextReadiness.fleetReadiness === true && fresh;
   }

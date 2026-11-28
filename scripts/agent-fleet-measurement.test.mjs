@@ -195,3 +195,24 @@ test('explicit phone speech and provider/research completions retain their own t
   assert.equal(result.latencyObservations.ava.find(({ channel }) => channel === 'research').kind, 'completion');
   assert.equal(result.latencyObservations.ava.find(({ channel }) => channel === 'provider').kind, 'completion');
 });
+
+test('strict Fleet requires an exact current Postgres observation and retains the age limit', () => {
+  const registry = buildDefaultAgentRegistry({ env: {} });
+  const source = {
+    kind: 'postgres_call_read', recordId: 'saved-call', leadId: 'saved-lead', at,
+    recordUpdatedAt: new Date(now - 86_400_000).toISOString(),
+  };
+  const view = (evidence = source, measuredAt = now) => buildStableAgentFleetMeasurement(registry, {
+    now: measuredAt, requireSourceProvenance: true,
+    intelligenceContext: {
+      identity: { leadId: 'saved-lead', callId: 'saved-call' },
+      dataFreshness: { ready: true, lastSyncAt: at, source: evidence }, readiness: { ready: true },
+    },
+  }).agents[0];
+  assert(!view().blockers.includes('dataFreshness_not_ready'));
+  assert(view(source, now + 60_001).blockers.includes('dataFreshness_not_ready'));
+  for (const invalid of [{ leadId: 'different-lead' }, { recordId: 'different-call' },
+    { recordUpdatedAt: '' }, { recordUpdatedAt: new Date(now + 1_000).toISOString() }]) {
+    assert(view({ ...source, ...invalid }).blockers.includes('dataFreshness_not_ready'));
+  }
+});

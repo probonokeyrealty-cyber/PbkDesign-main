@@ -98,3 +98,66 @@ test('runtime refresh respects an explicitly missing timestamp in replacement da
   assert.equal(refreshed.dataFreshness.lastSyncAt, null);
   assert.equal(refreshed.dataFreshness.ready, false);
 });
+
+test('Fleet rechecks the exact durable call with a SELECT and retains its modification time', async () => {
+  const now = Date.now();
+  const context = {
+    identity: { leadId: 'saved-lead', callId: 'saved-call' },
+    dataFreshness: {
+      leadStale: false, memoryStale: false, skillsStale: false, ready: false,
+      lastSyncAt: oldAt, maxAgeMs: 60_000,
+      source: { kind: 'runtime_call_record', recordId: 'saved-call', at: oldAt },
+    },
+    readiness: { ready: false, required: {
+      leadIdentity: true, memory: true, skills: true, turnContract: true,
+      dataFreshness: false, agentCoverage: true,
+    } },
+  };
+  const readStart = source.indexOf('async function refreshFleetSourceContext(');
+  const readEnd = source.indexOf('function buildAgentOrchestrationSnapshot(', readStart);
+  const matchStart = source.indexOf('function findRuntimeContextSourceEvidence(');
+  const matchEnd = source.indexOf('function buildRuntimePBKIntelligenceContext(', matchStart);
+  const record = { id: 'saved-call', leadId: 'saved-lead', updatedAt: oldAt };
+  let results = { ok: true, rows: [{ record }] };
+  let duringRead = () => {};
+  const fleet = vm.createContext({
+    state: { status: { pbkIntelligenceContext: context } },
+    Date: class extends Date { static now() { return now; } },
+    getPgPool: () => ({}),
+    getCachedReadResponse: async (_name, ttl, read) => { assert(ttl <= 20_000); return read(); },
+    queryPgRows: async (sql, params) => {
+      assert.match(sql.trim(), /^SELECT /);
+      assert.match(sql, /FROM public\.bridge_state/);
+      assert.equal(JSON.stringify(params), '[["calls"],"saved-lead","saved-call"]');
+      duringRead();
+      return results;
+    },
+    isNonOperationalAgentEvidence,
+  });
+  vm.runInContext(source.slice(matchStart, matchEnd) + source.slice(readStart, readEnd), fleet);
+  const refreshed = await fleet.refreshFleetSourceContext();
+  assert.equal(refreshed.dataFreshness.ready, true);
+  assert.equal(refreshed.dataFreshness.source.kind, 'postgres_call_read');
+  assert.equal(refreshed.dataFreshness.source.recordUpdatedAt, oldAt);
+  assert.equal(refreshed.dataFreshness.lastSyncAt, new Date(now).toISOString());
+  assert.equal(refreshed.readiness.ready, true);
+  assert.equal(context.dataFreshness.lastSyncAt, oldAt);
+  assert.equal(fleet.state.status.pbkIntelligenceContext, context);
+  const staleMemory = { ...context, readiness: { required: { ...context.readiness.required, memory: false } } };
+  fleet.state.status.pbkIntelligenceContext = staleMemory;
+  assert.equal((await fleet.refreshFleetSourceContext()).readiness.ready, false);
+  fleet.state.status.pbkIntelligenceContext = context;
+  for (const result of [
+    { ok: false, rows: [{ record }] },
+    { ok: true, rows: [] },
+    { ok: true, rows: [{ record: { ...record, updatedAt: new Date(now - 100).toISOString() } }] },
+    { ok: true, rows: [{ record: { ...record, diagnostic: true } }] },
+    { ok: true, rows: [{ record: { ...record, leadId: 'other-lead' } }] },
+  ]) {
+    results = result;
+    assert.equal(await fleet.refreshFleetSourceContext(), context);
+  }
+  results = { ok: true, rows: [{ record }] };
+  duringRead = () => { fleet.state.status.pbkIntelligenceContext = staleMemory; };
+  assert.equal(await fleet.refreshFleetSourceContext(), staleMemory);
+});

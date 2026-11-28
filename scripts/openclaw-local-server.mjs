@@ -3145,7 +3145,7 @@ async function buildProductionReadinessSnapshot({
 } = {}) {
   ensureAgentFleetCollections();
   const commandCenterHealth = health || (await buildCommandCenterHealthSnapshot(runtimeMeta));
-  const intelligenceContext = state.status?.pbkIntelligenceContext || {
+  const intelligenceContext = (await refreshFleetSourceContext()) || {
     memory: { ready: Boolean(state.status?.pbkIntelligenceReadiness?.required?.memory) },
     skills: { ready: Boolean(state.status?.pbkIntelligenceReadiness?.required?.skills) },
     dataFreshness: { ready: Boolean(state.status?.pbkIntelligenceReadiness?.required?.dataFreshness) },
@@ -45866,12 +45866,85 @@ function buildAgentHealthProbe(agent = {}) {
   };
 }
 
-function buildAgentOrchestrationSnapshot() {
+async function refreshFleetSourceContext() {
+  const context = state.status?.pbkIntelligenceContext;
+  const source = context?.dataFreshness?.source;
+  const leadId = context?.identity?.leadId;
+  const callId = context?.identity?.callId;
+  const recordId = callId || leadId;
+  const kind = callId ? 'runtime_call_record' : 'runtime_lead_record';
+  if (!leadId || context?.diagnostic || source?.kind !== kind || source.recordId !== recordId
+    || !Number.isFinite(Date.parse(source.at)) || !getPgPool()) return context;
+
+  const cacheKey = JSON.stringify([leadId, callId, source.at]);
+  const observation = await getCachedReadResponse('fleet-source-observation', 20_000, async () => {
+    const startedAt = Date.now();
+    // Read the committed singleton and return only exact, PBK-owned records.
+    const result = await queryPgRows(`
+      SELECT item.record
+        FROM public.bridge_state AS snapshot
+        CROSS JOIN LATERAL unnest($1::text[]) AS collection(name)
+        CROSS JOIN LATERAL jsonb_array_elements(
+          CASE WHEN jsonb_typeof(snapshot.data->collection.name) = 'array'
+            THEN snapshot.data->collection.name ELSE '[]'::jsonb END
+        ) AS item(record)
+       WHERE snapshot.id = 'singleton'
+         AND COALESCE(item.record->>'workspaceId', item.record->>'workspace_id',
+                      item.record->>'tenantId', item.record->>'tenant_id', 'pbk') = 'pbk'
+         AND COALESCE(NULLIF(item.record->>'leadId', ''), NULLIF(item.record->>'lead_id', ''),
+                      CASE WHEN $3::text IS NULL THEN item.record->>'id' END) = $2
+         AND ($3::text IS NULL OR COALESCE(NULLIF(item.record->>'id', ''),
+                      NULLIF(item.record->>'callId', ''), item.record->>'call_id') = $3)
+    `, [callId ? ['calls'] : ['leadImports', 'leads'], leadId, callId || null]);
+    if (!result.ok) return null;
+    const records = result.rows.map(row => row.record);
+    const found = findRuntimeContextSourceEvidence({
+      leadId, callId, calls: records, leads: records, now: startedAt,
+    });
+    if (!found || found.recordId !== recordId || found.at !== source.at) return null;
+    return { at: new Date(startedAt).toISOString(), recordUpdatedAt: found.at };
+  }, cacheKey);
+
+  // A newer turn may replace the context while the Postgres read is in flight.
+  if (state.status?.pbkIntelligenceContext !== context) return state.status?.pbkIntelligenceContext;
+  return applyFleetSourceObservation(context, observation);
+}
+
+function applyFleetSourceObservation(context, observation, now = Date.now()) {
+  const freshness = context.dataFreshness;
+  const required = context.readiness?.required;
+  const ageMs = now - Date.parse(observation?.at);
+  if (!observation || !required || !Number.isFinite(freshness.maxAgeMs)
+    || !Number.isFinite(ageMs) || ageMs < 0 || ageMs > Math.min(freshness.maxAgeMs, 60_000)
+    || observation.recordUpdatedAt !== freshness.source.at || freshness.leadStale !== false
+    || freshness.memoryStale !== false || freshness.skillsStale !== false) return context;
+  const nextRequired = { ...required, dataFreshness: true };
+  const ready = ['leadIdentity', 'memory', 'skills', 'turnContract', 'dataFreshness', 'agentCoverage']
+    .every(check => nextRequired[check] === true);
+  return {
+    ...context,
+    dataFreshnessReady: true,
+    dataFreshness: {
+      ...freshness, lastSyncAt: observation.at, ageMs, ageStatus: 'fresh', ready: true,
+      source: {
+        ...freshness.source,
+        kind: freshness.source.kind === 'runtime_call_record' ? 'postgres_call_read' : 'postgres_lead_read',
+        leadId: context.identity.leadId,
+        at: observation.at,
+        recordUpdatedAt: observation.recordUpdatedAt,
+      },
+    },
+    readiness: {
+      ...context.readiness, required: nextRequired, ready, checkedAt: new Date(now).toISOString(),
+      result: ready ? 'pbk_intelligence_context_ready' : 'pbk_intelligence_context_incomplete',
+    },
+  };
+}
+
+function buildAgentOrchestrationSnapshot(intelligenceContext = state.status?.pbkIntelligenceContext || {}) {
   ensureAgentFleetCollections();
   const registryStatus = buildAgentRegistrySnapshot(getCurrentAgentRegistry());
   const probes = (state.agents || []).map(buildAgentHealthProbe);
-  // Never combine readiness from a different context with this packet.
-  const intelligenceContext = state.status?.pbkIntelligenceContext || {};
   const measurementNow = Date.now();
   const revision = process.env.RENDER_GIT_COMMIT || BUILD_REVISION;
   const latencyPolicy = getAgentLatencyPolicy(process.env, { requireVersion2: true });
@@ -45913,11 +45986,11 @@ function buildAgentOrchestrationSnapshot() {
     supervisor,
     workers,
     intelligenceContext: {
-      ready: Boolean(state.status?.pbkIntelligenceReadiness?.ready),
-      latest: state.status?.pbkIntelligenceContext || null,
-      readiness: state.status?.pbkIntelligenceReadiness || null,
+      ready: Boolean(intelligenceContext.readiness?.ready),
+      latest: intelligenceContext.contextId ? intelligenceContext : null,
+      readiness: intelligenceContext.readiness || null,
       lastUpdatedAt: state.status?.lastPBKIntelligenceContextAt || '',
-      source: state.status?.pbkIntelligenceContext ? 'pbk_intelligence_context' : 'not_observed_yet',
+      source: intelligenceContext.contextId ? 'pbk_intelligence_context' : 'not_observed_yet',
     },
     registry: {
       ready: registryReady && registryStatus.ok,
@@ -75230,8 +75303,8 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'GET' && matchesPath(pathname, ['/api/agents/orchestration', '/api/agent-orchestration'])) {
-      const payload = await getCachedReadResponse('agent-orchestration', BRIDGE_READ_CACHE_TTL_MS.agentOrchestration, () => {
-        const orchestration = buildAgentOrchestrationSnapshot();
+      const payload = await getCachedReadResponse('agent-orchestration', BRIDGE_READ_CACHE_TTL_MS.agentOrchestration, async () => {
+        const orchestration = buildAgentOrchestrationSnapshot(await refreshFleetSourceContext());
         return {
           ok: Boolean(orchestration.ok),
           result: orchestration.result,
@@ -75260,8 +75333,8 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'GET' && matchesPath(pathname, ['/api/agents/measurement', '/api/agent-fleet/measurement'])) {
-      const payload = await getCachedReadResponse('agent-measurement', BRIDGE_READ_CACHE_TTL_MS.agentMeasurement, () => {
-        const orchestration = buildAgentOrchestrationSnapshot();
+      const payload = await getCachedReadResponse('agent-measurement', BRIDGE_READ_CACHE_TTL_MS.agentMeasurement, async () => {
+        const orchestration = buildAgentOrchestrationSnapshot(await refreshFleetSourceContext());
         return {
           ok: Boolean(orchestration.measurement?.ready),
           result: orchestration.measurement?.result || 'stable_agent_fleet_measurement_unavailable',
@@ -75375,8 +75448,8 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'GET' && matchesPath(pathname, ['/api/agents/health', '/api/agent-health'])) {
-      const payload = await getCachedReadResponse('agent-health', BRIDGE_READ_CACHE_TTL_MS.agentHealth, () => {
-        const orchestration = buildAgentOrchestrationSnapshot();
+      const payload = await getCachedReadResponse('agent-health', BRIDGE_READ_CACHE_TTL_MS.agentHealth, async () => {
+        const orchestration = buildAgentOrchestrationSnapshot(await refreshFleetSourceContext());
         return {
           ok: Boolean(orchestration.ok),
           result: orchestration.result,
@@ -77797,9 +77870,9 @@ const server = createServer(async (request, response) => {
     }
 
     if (request.method === 'GET' && matchesPath(pathname, ['/api/agents/fleet', '/api/agents'])) {
-      const payload = await getCachedReadResponse('agent-fleet', BRIDGE_READ_CACHE_TTL_MS.agentFleet, () => {
+      const payload = await getCachedReadResponse('agent-fleet', BRIDGE_READ_CACHE_TTL_MS.agentFleet, async () => {
         ensureAgentFleetCollections();
-        const intelligenceContext = state.status?.pbkIntelligenceContext || {
+        const intelligenceContext = (await refreshFleetSourceContext()) || {
           memory: { ready: Boolean(state.status?.pbkIntelligenceReadiness?.required?.memory) },
           skills: { ready: Boolean(state.status?.pbkIntelligenceReadiness?.required?.skills) },
           dataFreshness: {
@@ -77814,7 +77887,7 @@ const server = createServer(async (request, response) => {
           latencySamples: buildProductionAgentLatencySamples(),
           lastActions: buildProductionLastAgentActions(),
         });
-        const orchestration = buildAgentOrchestrationSnapshot();
+        const orchestration = buildAgentOrchestrationSnapshot(intelligenceContext);
         return {
           ok: true,
           result: 'live',

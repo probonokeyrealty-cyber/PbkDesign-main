@@ -313,6 +313,9 @@ test.each([{}, { PBK_AGENT_LATENCY_POLICY_V2: '' },
       buildProductionMaturitySnapshot: async () => ({ summary: { ready: true, blockers: [] } }),
       productionIdempotencyStore: { status: () => ({}) },
     });
+    const refreshStart = source.indexOf('async function refreshFleetSourceContext(');
+    const refreshEnd = source.indexOf('\n}\n', refreshStart) + 2;
+    vm.runInContext(source.slice(refreshStart, refreshEnd), context);
     for (const name of ['buildProductionReadinessSnapshot', 'buildAgentOrchestrationSnapshot']) {
       const start = source.indexOf(`function ${name}(`);
       const finish = source.indexOf('\n}\n', source.indexOf(') {', start)) + 2;

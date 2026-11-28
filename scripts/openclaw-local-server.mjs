@@ -164,7 +164,7 @@ import {
   projectContractEvent,
   projectMessageEvent,
 } from './conversation-projector.mjs';
-import { createLiveConversationProjector } from './conversation-live-projector.mjs';
+import { createLiveConversationProjector, projectTelnyxSmsReceipt } from './conversation-live-projector.mjs';
 import { ensureConversationSchema } from './conversation-schema.mjs';
 import { createConversationStore as createConversationStoreBase } from './conversation-store.mjs';
 import { captureRuntimeSourceWriteBinding, runtimeSourceWriteReturning, recordRuntimeSourceEvidence } from './runtime-source-evidence.mjs';
@@ -38190,6 +38190,76 @@ async function getTelnyxMessageDeliveryStatus(messageId = '') {
   };
 }
 
+async function matchStoredOutboundTelnyxSms(messageId) {
+  if (!messageId) return null;
+  const matching = (state.messages || []).filter((message) =>
+    String(message.providerMessageId || '') === messageId && message.channel === 'sms' &&
+    message.direction === 'outbound' && String(message.provider || '').toLowerCase() === 'telnyx'
+  );
+  if (matching.length) return matching.length === 1 ? matching[0] : null;
+  const result = await queryPgRows(
+    `SELECT id, lead_id AS "leadId", channel, direction, provider, status, subject, body, intent, sentiment,
+            from_phone AS "fromPhone", to_phone AS "toPhone", payload,
+            created_at AS "createdAt", updated_at AS "updatedAt"
+       FROM public.unified_messages
+      WHERE id = $1 AND workspace_id = 'pbk' AND channel = 'sms'
+        AND direction = 'outbound' AND LOWER(provider) = 'telnyx'`,
+    [messageId]
+  );
+  const row = result.ok && result.rows.length === 1 ? result.rows[0] : null;
+  if (!row || (row.payload?.providerMessageId && row.payload.providerMessageId !== messageId)) return null;
+  return { ...row, providerMessageId: messageId, deliveryStatus: row.status };
+}
+
+function smsEndpointNumbers(record) {
+  return {
+    from: normalizePhone(record.fromPhone || record.senderAddress || record.from || record.fromNumber),
+    to: normalizePhone(record.toPhone || record.recipientAddress || record.to || record.phone),
+  };
+}
+
+async function reconcileStoredTelnyxSms(messageId, approvalId) {
+  const record = await matchStoredOutboundTelnyxSms(messageId);
+  if (!record?.leadId) return { ok: false, status: 409, result: 'unique_stored_sms_required' };
+  const approval = (state.approvals || []).find((item) => item.id === approvalId);
+  const params = approval?.metadata?.executionParams || {};
+  const { from: sender, to: destination } = smsEndpointNumbers(record);
+  const bound = smsEndpointNumbers(params);
+  if (!sender || !destination || approval?.status !== 'approved' ||
+      approval.type !== 'provider-action' || approval.approvalAction !== 'telnyx_sms' ||
+      approval.leadId !== record.leadId || params.leadId !== record.leadId ||
+      bound.from !== sender || bound.to !== destination ||
+      !record.body || record.body !== String(params.body || params.message || '').trim()) {
+    return { ok: false, status: 409, result: 'exact_sms_approval_binding_required' };
+  }
+  const pool = getPgPool();
+  if (!pool) return { ok: false, status: 503, result: 'postgres_unavailable' };
+
+  const provider = await fireTelnyxRequest('GET', `/messages/${encodeURIComponent(messageId)}`, undefined);
+  if (!provider.ok) return { ok: false, status: 502, result: 'telnyx_receipt_unavailable' };
+  const data = provider.body?.data;
+  const recipients = Array.isArray(data?.to) ? data.to : [];
+  if (data?.id !== messageId || !['outbound', 'outgoing'].includes(data.direction) ||
+      sender !== normalizePhone(data.from?.phone_number) ||
+      recipients.length !== 1 || destination !== normalizePhone(recipients[0]?.phone_number)) {
+    return { ok: false, status: 409, result: 'telnyx_receipt_identity_mismatch' };
+  }
+
+  const status = recipients[0].status || data.status;
+  const result = await projectTelnyxSmsReceipt(
+    createConversationStore(pool), record, status, recipients[0].updated_at || data.updated_at
+  );
+  if (!result) return { ok: false, status: 409, result: 'telnyx_receipt_not_projectable' };
+  return {
+    ok: true,
+    result: result.result,
+    providerMessageId: messageId,
+    threadId: result.thread.id,
+    eventId: result.event.id,
+    deliveryStatus: result.event.status,
+  };
+}
+
 async function searchAvailableTelnyxNumbers(params = {}) {
   const quantity = Number(params.quantity || 1);
   const query = {
@@ -60200,6 +60270,35 @@ const toolHandlers = {
 
   async telnyx_sms(params = {}) {
     recordToolUse('telnyx_sms');
+    if (params._fromTelnyxWebhook && params.direction === 'outbound') {
+      const providerId = String(params.providerMessageId || params.id || '');
+      const existing = await matchStoredOutboundTelnyxSms(providerId);
+      if (!existing) return { ok: true, skipped: true, result: 'unmatched_outbound_telnyx_receipt' };
+      const prior = smsEndpointNumbers(existing);
+      const incoming = smsEndpointNumbers(params);
+      if (!prior.from || !prior.to || prior.from !== incoming.from || prior.to !== incoming.to) {
+        return { ok: true, skipped: true, result: 'telnyx_receipt_identity_mismatch' };
+      }
+      const status = String(params.deliveryStatus || params.providerStatus || params.status || '').trim().toLowerCase();
+      const previous = String(existing.deliveryStatus || existing.status || '').trim().toLowerCase();
+      const terminal = ['delivered', 'delivery_failed', 'delivery_unconfirmed', 'sending_failed', 'failed'];
+      if (!['sent', ...terminal].includes(status) || (terminal.includes(previous) && status === 'sent')) {
+        return { ok: true, skipped: true, result: 'non_advancing_outbound_telnyx_receipt' };
+      }
+      const message = {
+        ...existing,
+        status,
+        providerStatus: status,
+        deliveryStatus: status,
+        rawProviderEventType: params.rawProviderEventType || existing.rawProviderEventType,
+        payload: { ...existing.payload, providerStatus: status, deliveryStatus: status },
+        updatedAt: isoNow(),
+      };
+      upsertMessage(state, message);
+      const persisted = await persistUnifiedMessageRecord(message);
+      await persistState(state);
+      return { ok: persisted, message };
+    }
     const context = findLeadContext(params);
     const direction = params.direction || 'outbound';
     const phone = normalizePhone(params.phone || params.to || context.phone || inferSkipTraceContact(context).phone);
@@ -81481,6 +81580,18 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    const telnyxSmsReconcileMatch = matchPath(pathname, '/api/admin/telnyx/messages/:id/reconcile');
+    if (request.method === 'POST' && telnyxSmsReconcileMatch) {
+      if (!BRIDGE_API_KEY || request.headers.authorization !== `Bearer ${BRIDGE_API_KEY}`) {
+        json(response, 403, { ok: false, result: 'bridge_admin_required' });
+        return;
+      }
+      const body = await readBody(request);
+      const result = await reconcileStoredTelnyxSms(telnyxSmsReconcileMatch.groups.id, String(body.approvalId || ''));
+      json(response, result.status || 200, result);
+      return;
+    }
+
     const telnyxCallReconcileMatch = matchPath(pathname, '/api/admin/telnyx/calls/:id/reconcile');
     if (request.method === 'POST' && telnyxCallReconcileMatch) {
       if (!BRIDGE_API_KEY || request.headers.authorization !== `Bearer ${BRIDGE_API_KEY}`) {
@@ -81595,6 +81706,17 @@ const server = createServer(async (request, response) => {
         statusFilter,
         limit,
       });
+      if (url.searchParams.get('persistedOnly') === '1') {
+        if (!postgresApprovals.ok) {
+          json(response, 503, { ok: false, result: 'postgres_approvals_unavailable' });
+          return;
+        }
+        const approvals = (postgresApprovals.rows || []).filter((approval) =>
+          includeDemo || !isDemoRuntimeApproval(approval)
+        );
+        json(response, 200, { ok: true, source: 'postgres:approvals', approvals });
+        return;
+      }
       const stateApprovals = sortNewest(Array.isArray(state.approvals) ? state.approvals : []);
       const mergedApprovalMap = new Map();
       for (const approval of stateApprovals) {

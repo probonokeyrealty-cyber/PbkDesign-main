@@ -254,9 +254,12 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Fleet matches exact saved source records. Ava times the first safety-checked content emitted.
   // Fleet verifies the exact committed source with a bounded Postgres read.
   // The exact Call Analyzer path reads the selected saved conversation.
-  // Autopilot modes retain the provider guard and use verified one-to-one eligibility.
+  // Staff approvals can refresh from the persisted pending queue independently of /state.
+  // Exact SMS receipt repairs verify the stored approval and carrier record, without dispatch.
+  // Verified outbound callbacks retain the original message lead instead of resolving the phone again.
+  // Direct Autopilot SMS requires verified consent; reviewable consent still requires approval.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '657a38b805a0762236acdbd2ed86b1754f7ea3c0b32c2bf3fe06e92a6fe3bed2');
+    '6e1f5c7e303b11635441a8a15348d11941652e1e32b90253d1933c04c062b3a4');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

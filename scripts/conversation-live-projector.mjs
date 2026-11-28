@@ -1,4 +1,5 @@
 import { createConversationStore } from './conversation-store.mjs';
+import { projectMessageEvent } from './conversation-projector.mjs';
 
 export function sellerContactFromEvent(event = {}) {
   const payload = event.payload && typeof event.payload === 'object' ? event.payload : {};
@@ -68,6 +69,45 @@ async function projectAnchoredCallCompletion(store, event) {
   return { ok: true, result: 'conversation_event_projected', thread, event: projected };
 }
 
+export function buildTelnyxSmsReceiptEvent(record, status, occurredAt) {
+  const event = projectMessageEvent(record);
+  const providerMessageId = String(record.providerMessageId || record.providerAttemptId || '');
+  const deliveryStatus = String(status || '').trim().toLowerCase();
+  if (event.eventType !== 'message.sms' || event.direction !== 'outbound' ||
+      String(event.provider).toLowerCase() !== 'telnyx' || !event.leadId || !providerMessageId ||
+      !['sent', 'delivered', 'delivery_failed', 'delivery_unconfirmed', 'sending_failed', 'failed'].includes(deliveryStatus)) return null;
+  return {
+    ...event,
+    sourceTable: 'telnyx_message_receipts',
+    sourceId: providerMessageId,
+    senderAddress: '',
+    recipientAddress: '',
+    actorName: '',
+    subject: '',
+    body: 'Telnyx SMS receipt',
+    status: deliveryStatus,
+    occurredAt: occurredAt || event.occurredAt,
+    payload: { providerMessageId, deliveryStatus },
+  };
+}
+
+export async function projectTelnyxSmsReceipt(store, record, status, occurredAt) {
+  const event = buildTelnyxSmsReceiptEvent(record, status, occurredAt);
+  if (!event) return null;
+  const thread = await store.resolveThread({
+    workspaceId: event.workspaceId,
+    leadId: event.leadId,
+    title: conversationThreadTitle(record),
+    source: 'telnyx-sms-receipt',
+  });
+  const projected = await store.upsertEvent({
+    ...event,
+    threadId: thread.id,
+    expectedLeadThread: event.leadId,
+  });
+  return { ok: true, result: 'conversation_receipt_projected', thread, event: projected };
+}
+
 export function createLiveConversationProjector({
   pool,
   createStore = createConversationStore,
@@ -123,6 +163,13 @@ export function createLiveConversationProjector({
         if (allowExistingCallThread && /^Conversation identity belongs to a different lead on thread /.test(error?.message || '')) {
           const anchored = await projectAnchoredCallCompletion(store, event);
           if (anchored) return anchored;
+        }
+        if (event.eventType === 'message.sms' &&
+            /^Conversation identity belongs to a different lead on thread /.test(error?.message || '')) {
+          const receipt = await projectTelnyxSmsReceipt(
+            store, record, record.deliveryStatus || record.providerStatus || event.status
+          );
+          if (receipt) return receipt;
         }
         const code = String(error?.code || error?.cause?.code || '');
         if (

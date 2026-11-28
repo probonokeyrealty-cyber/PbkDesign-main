@@ -2557,9 +2557,10 @@ export async function fetchSystemSourceLabelsRequest() {
   });
 }
 
-export async function fetchReleaseStatusRequest() {
+export async function fetchReleaseStatusRequest(signal?: AbortSignal) {
   return bridgeRequest<ReleaseStatusResponse>({
     path: '/api/release/status',
+    signal,
   });
 }
 
@@ -2575,15 +2576,17 @@ export async function fetchBridgeConnectionRequest() {
   });
 }
 
-export async function fetchObservabilityStatusRequest() {
+export async function fetchObservabilityStatusRequest(signal?: AbortSignal) {
   return bridgeRequest<ObservabilityStatusResponse>({
     path: '/api/observability/status',
+    signal,
   });
 }
 
-export async function fetchVectorCapacityStatusRequest() {
+export async function fetchVectorCapacityStatusRequest(signal?: AbortSignal) {
   return bridgeRequest<VectorCapacityStatusResponse>({
     path: '/api/vector/capacity',
+    signal,
   });
 }
 
@@ -2679,6 +2682,24 @@ export async function confirmOutlookDeliveryRequest(approvalId: string, receiptU
     throw new Error(response.error || 'The bridge did not confirm Outlook delivery.');
   }
   return response.record;
+}
+
+export async function fetchRuntimeApprovalRoster() {
+  const result = await bridgeRequest<{
+    ok: boolean;
+    approvals?: NonNullable<RuntimeSnapshot['approvals']>;
+    source?: string;
+  }>({
+    path: '/api/approvals?status=pending&limit=100&persistedOnly=1',
+  });
+  if (
+    result?.ok !== true ||
+    !Array.isArray(result.approvals) ||
+    result.source !== 'postgres:approvals'
+  ) {
+    throw new Error('The saved approval queue is unavailable.');
+  }
+  return result.approvals;
 }
 
 export async function updateApprovalDecision(approvalId: string, status: string) {
@@ -3507,11 +3528,18 @@ export type HighLevelTaskReview = {
 );
 
 export async function fetchHighLevelLeadTasks(leadId: string) {
-  const { ok, taskReview } = await bridgeRequest<{ ok?: boolean; taskReview?: HighLevelTaskReview }>({
+  const { ok, taskReview } = await bridgeRequest<{
+    ok?: boolean;
+    taskReview?: HighLevelTaskReview;
+  }>({
     path: `/api/leads/${encodeURIComponent(leadId)}/full?tasks=highlevel`,
   });
-  if (ok !== true || taskReview?.leadId !== leadId || taskReview.source !== 'highlevel' ||
-      taskReview.writeMode !== 'read_only') {
+  if (
+    ok !== true ||
+    taskReview?.leadId !== leadId ||
+    taskReview.source !== 'highlevel' ||
+    taskReview.writeMode !== 'read_only'
+  ) {
     throw new Error('Could not read tasks for this lead.');
   }
   return taskReview;

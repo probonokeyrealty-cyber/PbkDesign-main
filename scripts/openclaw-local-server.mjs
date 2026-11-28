@@ -109,6 +109,13 @@ import {
 } from './pbk-intelligence-context.mjs';
 import { withPBKIntelligenceContext } from './pbk-intelligence-context-runtime.mjs';
 import { validateProviderActionSafety as validateProviderActionSafetyCore } from './safety-validator.mjs';
+import {
+  getAutopilotDispatch,
+  hasVerifiedConversationConsent,
+  isEligibleOneToOneAutomation,
+  normalizeOperatingMode,
+  OPERATING_MODES,
+} from './autopilot-mode-policy.mjs';
 import { runAvaCanonicalEvalSuite as runAvaCanonicalEvalSuiteCore } from './ava-eval-suite.mjs';
 import { buildCoworkerHeartbeatPlan, summarizeHeartbeatPlan } from './coworker-heartbeat.mjs';
 import { buildSlackMentionAck, classifySlackMentionIntent } from './slack-mention-router.mjs';
@@ -12925,8 +12932,7 @@ function updateDerivedStatus(nextState) {
   // Status reads must not rewrite stored call history or its lead context.
   const calls = normalizeStaleLiveCalls(nextState.calls || []);
   const settings = nextState.settings && typeof nextState.settings === 'object' ? nextState.settings : {};
-  const operatingMode = String(settings.operatingMode || settings.ui?.operatingMode || nextState.status.mode || 'approval').trim();
-  nextState.status.mode = ['autopilot', 'approval', 'manual'].includes(operatingMode) ? operatingMode : 'approval';
+  nextState.status.mode = normalizeOperatingMode(settings.ui?.operatingMode || settings.operatingMode || nextState.status.mode);
   nextState.status.sourcesIndexed = nextState.brainDocs.length + (nextState.brainBlogPosts || []).length;
   nextState.status.brainBlogPosts = (nextState.brainBlogPosts || []).length;
   nextState.status.marketIntelCount = (nextState.marketIntel || []).length;
@@ -38046,7 +38052,9 @@ async function fireTelnyxRequest(method, endpoint, payload, options = {}) {
         leadId: options.leadId,
         isLocallyDnc: (phone) => Boolean(findDncEntryByPhone(phone)),
         isPersistedDnc: readPersistedPhoneDnc,
-        dispatch: () => fetch(url, {
+        dispatch: () => method === 'POST' && endpoint === '/messages' && getRuntimeOperatingMode() === 'autopilot_no_texts'
+          ? Response.json({ pbkDraftOnly: true }, { status: 409 })
+          : fetch(url, {
           method: String(method || 'POST').toUpperCase(),
           headers: {
             Authorization: `Bearer ${TELNYX_API_KEY}`,
@@ -38078,6 +38086,7 @@ async function fireTelnyxRequest(method, endpoint, payload, options = {}) {
       status: response.status,
       body,
       ...(body?.batchPhoneGuard ? { batchPhoneGuard: body.batchPhoneGuard } : {}),
+      ...(body?.pbkDraftOnly ? { draftOnly: true } : {}),
       error: response.ok ? '' : extractTelnyxError(body),
     };
   } catch (error) {
@@ -44020,8 +44029,16 @@ function recordAvaMissionLedger({
 
 function getRuntimeOperatingMode() {
   const settings = ensureRuntimeSettings(state);
-  const mode = String(settings.ui?.operatingMode || settings.operatingMode || state.status?.mode || 'approval').toLowerCase();
-  return ['autopilot', 'approval', 'manual'].includes(mode) ? mode : 'approval';
+  return normalizeOperatingMode(settings.ui?.operatingMode || settings.operatingMode || state.status?.mode);
+}
+
+function autopilotDraftOnly(toolName) {
+  return {
+    ok: false, blocked: true, result: 'draft_only', code: 'draft_only', toolName, providerAttempted: false,
+    message: toolName === 'sendColdEmail'
+      ? 'Autopilot is off. Review this draft and send it manually.'
+      : 'This mode does not send this text. It can be kept as a draft.',
+  };
 }
 
 function getProviderKillSwitch() {
@@ -44133,6 +44150,11 @@ function isTrustedManualOperatorAction(params = {}) {
   ].includes(source);
 }
 
+function isSignedOperatorSend(request, body) {
+  return body.manual === true && body.manualSend === true &&
+    getTeamAuthMeta(request).source === 'session-token';
+}
+
 function isTrustedManualConversationProviderSend(toolName = '', params = {}) {
   if (
     !(
@@ -44161,7 +44183,7 @@ function normalizeApprovalCreationResult(result = {}) {
   };
 }
 
-async function enforceOperatingModeForTool(toolName, params = {}, { staffManualCall = false } = {}) {
+async function enforceOperatingModeForTool(toolName, params = {}, { staffManualCall = false, operatorSend = false, eligibleAutomation = false } = {}) {
   if (!OPERATING_MODE_GATED_TOOLS.has(toolName)) return null;
   if (isProfileOnlyCrmUpdate(toolName, params)) return null;
   if (isDirectProtectedEnvUpdate(toolName, params)) return null;
@@ -44211,7 +44233,6 @@ async function enforceOperatingModeForTool(toolName, params = {}, { staffManualC
       message: 'Provider writes are disabled by the PBK kill switch.',
     };
   }
-  const mode = getRuntimeOperatingMode();
   const approvalReplayId = String(params.approvalId || params.approval_id || '').trim();
   if (OUTLOOK_LEAD_EMAIL_ENABLED && toolName === 'sendColdEmail' && params.provider === 'outlook') {
     const lead = params.leadId ? await loadExactPropertyLead(params.leadId) : null;
@@ -44222,7 +44243,11 @@ async function enforceOperatingModeForTool(toolName, params = {}, { staffManualC
   const forceApproval = params.forceApproval === true || params.force_approval === true ||
     (toolName === 'sendColdEmail' && params.provider === 'outlook');
   const label = toolName.replace(/_/g, ' ');
-  const safetyValidation = await preValidateToolSafety(toolName, params, 'operating-mode-guard');
+  const contactPhone = toolName === 'telnyx_sms' ? (params.phone || params.to) : params.phone;
+  const savedOptOut = (operatorSend || eligibleAutomation) && contactPhone && findDncEntryByPhone(contactPhone);
+  const safetyValidation = await preValidateToolSafety(
+    toolName, savedOptOut ? { ...params, dnc: true } : params, 'operating-mode-guard'
+  );
   if (safetyValidation?.blocked) {
     return buildSafetyBlockedToolResult(toolName, safetyValidation);
   }
@@ -44248,6 +44273,11 @@ async function enforceOperatingModeForTool(toolName, params = {}, { staffManualC
     };
   }
 
+  const mode = getRuntimeOperatingMode();
+  const dispatch = getAutopilotDispatch({ mode, toolName, safety: safetyValidation, forceApproval, operatorSend, eligibleAutomation });
+  if (dispatch === 'execute') return null;
+  if (dispatch === 'draft') return autopilotDraftOnly(toolName);
+
   const safetyReviewRequired = Boolean(
     safetyValidation?.approvalRequired &&
       Array.isArray(safetyValidation?.warnings) &&
@@ -44257,6 +44287,7 @@ async function enforceOperatingModeForTool(toolName, params = {}, { staffManualC
     safetyValidation?.providerWrite === true && safetyValidation?.approvalRequired !== false
   );
   if (
+    dispatch === 'legacy' &&
     staffManualCall &&
     toolName === 'telnyx_call' &&
     !forceApproval &&
@@ -44266,6 +44297,7 @@ async function enforceOperatingModeForTool(toolName, params = {}, { staffManualC
     return null;
   }
   if (
+    dispatch === 'legacy' &&
     isTrustedManualConversationProviderSend(toolName, params) &&
     !forceApproval &&
     !safetyReviewRequired &&
@@ -44622,9 +44654,9 @@ async function invokeToolWithOperatingGuard(toolName, params = {}) {
   return result;
 }
 
-async function executeRouteToolHandler(toolName, params = {}, source = 'http-route') {
+async function executeRouteToolHandler(toolName, params = {}, source = 'http-route', options) {
   const startedAt = Date.now();
-  return (await prepareRouteToolGuard(toolName, params, startedAt)) ||
+  return (await prepareRouteToolGuard(toolName, params, startedAt, options)) ||
     executePermittedRouteTool(toolName, params, source, startedAt);
 }
 
@@ -44815,6 +44847,8 @@ async function executeManualProviderRouteWithOutbox({
   subject = '',
   requestedBy = '',
   staffManualCall = false,
+  operatorSend = false,
+  eligibleAutomation = false,
 } = {}) {
   const idempotencyKey = String(
     params.idempotencyKey ||
@@ -44850,7 +44884,7 @@ async function executeManualProviderRouteWithOutbox({
 
   const routeParams = { ...params, idempotencyKey, outboxId: idempotencyKey, manualSendOutbox: queuedOutbox };
   const startedAt = Date.now();
-  const guardedRoute = await prepareRouteToolGuard(toolName, routeParams, startedAt, { staffManualCall });
+  const guardedRoute = await prepareRouteToolGuard(toolName, routeParams, startedAt, { staffManualCall, operatorSend, eligibleAutomation });
   if (guardedRoute) {
     const response = buildRouteToolResponse(guardedRoute);
     const awaitingApproval = response.result === 'queued_for_approval';
@@ -49737,7 +49771,7 @@ function buildManualControlStatus() {
   return {
     ok: true,
     mode: getRuntimeOperatingMode(),
-    operatingModes: ['manual', 'approval', 'autopilot'],
+    operatingModes: OPERATING_MODES,
     principle: 'Human-initiated work stays available; AI-initiated provider writes stay approval-gated unless autopilot is explicitly enabled.',
     teamAccess: {
       configured: Boolean(TEAM_PASSCODE),
@@ -60153,6 +60187,9 @@ const toolHandlers = {
     const fromNumber = getTelnyxFromNumber(params, { sms: true });
     const telnyxMeta = getTelnyxProviderMeta();
     const fromWebhook = Boolean(params._fromTelnyxWebhook);
+    if (direction === 'outbound' && !fromWebhook && getRuntimeOperatingMode() === 'autopilot_no_texts') {
+      return autopilotDraftOnly('telnyx_sms');
+    }
     const dnc = direction === 'outbound' && !fromWebhook ? findDncEntryByPhone(phone) : null;
 
     if (dnc) {
@@ -60222,6 +60259,7 @@ const toolHandlers = {
       if (TELNYX_MESSAGING_PROFILE_ID) requestPayload.messaging_profile_id = TELNYX_MESSAGING_PROFILE_ID;
 
       const telnyxResponse = await fireTelnyxRequest('POST', '/messages', requestPayload, { leadId: context.leadId });
+      if (telnyxResponse.draftOnly) return autopilotDraftOnly('telnyx_sms');
       if (telnyxResponse.smsSenderHeld) {
         return { ok: false, blocked: true, result: 'sms_sender_held', error: telnyxResponse.error, providerAttempted: false };
       }
@@ -68767,6 +68805,19 @@ function getConversationConsentStatus(runtimeLead = {}) {
     .replace(/[\s-]+/g, '_');
 }
 
+function isEligibleConversationAutomation(channel, recipientContext) {
+  const lead = recipientContext.runtimeLead;
+  if (!lead) return false;
+  return isEligibleOneToOneAutomation({
+    consentStatus: channel === 'sms'
+      ? getConversationConsentStatus(lead)
+      : String(lead.compliance?.emailConsentStatus || '').trim().toLowerCase(),
+    timezone: lead.timezone || lead.metadata?.timezone,
+    dncBlocked: getConversationDncStatus(recipientContext).blocked,
+    inSendWindow: () => isWithinCampaignWindow({}, lead).ok,
+  });
+}
+
 function getConversationDncStatus(recipientContext = {}) {
   const runtimeLead = recipientContext.runtimeLead || {};
   const dncStatus = String(
@@ -69483,9 +69534,7 @@ async function runDueConversationMessages({ limit = 25, actor = 'PBK Conversatio
       let execution;
       if (
         scheduledMessage.channel === 'sms' &&
-        !['true', 'yes', 'valid', 'granted', 'consented', 'opted_in', 'verified'].includes(
-          providerParams.consentStatus
-        )
+        !hasVerifiedConversationConsent(providerParams.consentStatus)
       ) {
         const guarded = await enforceOperatingModeForTool('telnyx_sms', {
           ...providerParams,
@@ -69501,6 +69550,9 @@ async function runDueConversationMessages({ limit = 25, actor = 'PBK Conversatio
             },
         };
       } else {
+        const options = {
+          eligibleAutomation: isEligibleConversationAutomation(scheduledMessage.channel, recipientContext),
+        };
         execution =
           scheduledMessage.channel === 'sms'
             ? await executeRouteToolHandler(
@@ -69510,7 +69562,8 @@ async function runDueConversationMessages({ limit = 25, actor = 'PBK Conversatio
                   from: senderIdentity.address,
                   fromNumber: senderIdentity.address,
                 },
-                'unified-conversation-scheduled-send'
+                'unified-conversation-scheduled-send',
+                options
               )
             : await executeRouteToolHandler(
                 'sendColdEmail',
@@ -69520,7 +69573,8 @@ async function runDueConversationMessages({ limit = 25, actor = 'PBK Conversatio
                   senderEmail: senderIdentity.address,
                   requireSelectedProvider: true,
                 },
-                'unified-conversation-scheduled-send'
+                'unified-conversation-scheduled-send',
+                options
               );
       }
       const providerResult = execution.result;
@@ -75804,6 +75858,17 @@ const server = createServer(async (request, response) => {
       const body = await readBody(request);
       const current = ensureRuntimeSettings(state);
       const patch = normalizeSettingsPatch(body);
+      const operatingModes = [patch, patch.ui].filter((item) => item && Object.hasOwn(item, 'operatingMode'))
+        .map((item) => item.operatingMode);
+      if (operatingModes.length) {
+        const [operatingMode] = operatingModes;
+        if (!OPERATING_MODES.includes(operatingMode) || operatingModes.some((value) => value !== operatingMode)) {
+          json(response, 400, { ok: false, error: 'Supply one valid and consistent operating mode.' });
+          return;
+        }
+        patch.operatingMode = operatingMode;
+        patch.ui = { ...patch.ui, operatingMode };
+      }
       const next = {
         ...current,
         ...patch,
@@ -79954,7 +80019,8 @@ const server = createServer(async (request, response) => {
         const threadId = decodeConversationPathId(
           conversationMessagesMatch.groups.threadId
         );
-        const parsed = parseConversationSendBody(await readBody(request));
+        const body = await readBody(request);
+        const parsed = parseConversationSendBody(body);
         const store = createConversationStore(pool);
         const thread = await store.getThread(threadId, {
           workspaceId: CONVERSATION_WORKSPACE_ID,
@@ -80155,6 +80221,10 @@ const server = createServer(async (request, response) => {
             forceApproval: true,
           });
           if (guarded) {
+            if (guarded.result === 'draft_only') {
+              json(response, 409, guarded);
+              return;
+            }
             let event = await projectConversationSendOutcome(store, {
               thread,
               requestId,
@@ -80187,6 +80257,10 @@ const server = createServer(async (request, response) => {
         }
 
         if (parsed.scheduledFor) {
+          if (parsed.channel === 'sms' && getRuntimeOperatingMode() === 'autopilot_no_texts') {
+            json(response, 409, autopilotDraftOnly('telnyx_sms'));
+            return;
+          }
           const message = createMessageRecord({
             id: `conversation-scheduled-${requestId}`,
             leadId: thread.leadId || '',
@@ -80324,8 +80398,14 @@ const server = createServer(async (request, response) => {
           messageBody: parsed.body,
           subject: parsed.subject,
           requestedBy: parsed.requestedBy || actor,
+          operatorSend: isSignedOperatorSend(request, body),
+          eligibleAutomation: !parsed.manual && isEligibleConversationAutomation(parsed.channel, recipientContext),
         });
         const providerResult = send.response || {};
+        if (providerResult.result === 'draft_only') {
+          json(response, 409, autopilotDraftOnly(parsed.channel === 'sms' ? 'telnyx_sms' : 'sendColdEmail'));
+          return;
+        }
         const qaValidation = providerResult.qaValidation || providerResult.qa || null;
         const safetyValidation = providerResult.safetyValidation || providerResult.safety || null;
         const classification = classifyConversationSendResult(
@@ -82018,6 +82098,7 @@ const server = createServer(async (request, response) => {
             templateId: body.templateId || 'custom',
           },
           source: 'messages-route',
+          operatorSend: isSignedOperatorSend(request, body),
           leadId: context.leadId,
           recipient,
           messageBody: cleanText,
@@ -82047,6 +82128,7 @@ const server = createServer(async (request, response) => {
           body: messageBody,
         },
         source: 'messages-route',
+        operatorSend: isSignedOperatorSend(request, body),
         leadId: context.leadId,
         recipient: smsRecipient,
         messageBody,
@@ -83898,6 +83980,7 @@ const server = createServer(async (request, response) => {
             body: messageBody,
           },
           source: 'lead-send-message',
+          operatorSend: isSignedOperatorSend(request, body),
           leadId: context.leadId,
           recipient: body.phone || context.phone || '',
           messageBody,
@@ -83932,6 +84015,7 @@ const server = createServer(async (request, response) => {
           templateId: body.templateId || 'custom',
         },
         source: 'lead-send-message',
+        operatorSend: isSignedOperatorSend(request, body),
         leadId: context.leadId,
         recipient,
         messageBody: cleanText,

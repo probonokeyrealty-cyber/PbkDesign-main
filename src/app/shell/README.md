@@ -6,7 +6,7 @@ Outer chrome of the Paradise UI. Wraps the engine; never modifies it.
 
 - `ParadiseLayout.tsx` — sidebar + topbar + `<Outlet />`
 - `Sidebar.tsx` — left nav rail (Command Center, Leads, Deal, Inbox, Settings)
-- `ShellTopbar.tsx` — global search, Autopilot toggle stub, account chip
+- `ShellTopbar.tsx` — global search, bridge-backed Autopilot mode selector, account chip
 - `router.tsx` — React Router 7 `createBrowserRouter` config + `ParadiseRouter`
 
 ## Routes (live at `src/app/routes/`)

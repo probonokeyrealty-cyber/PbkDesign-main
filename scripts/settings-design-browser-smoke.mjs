@@ -19,6 +19,7 @@ async function verify(engine, options, label) {
     let stateReads = 0;
     let verifies = 0;
     let operatingMode = 'approval';
+    let rejectModeSave = false;
     let taskStatus = 'pending';
     let emailReady = false;
     let offline = false;
@@ -85,6 +86,7 @@ async function verify(engine, options, label) {
         }
         if (path === '/api/settings' && method === 'PATCH') {
           const body = request.postDataJSON();
+          if (rejectModeSave) return answer({ ok: false, error: 'Mode change rejected' }, 409);
           saves.push(body);
           operatingMode = body.operatingMode;
           return answer({ ok: true, settings: { operatingMode } });
@@ -153,13 +155,24 @@ async function verify(engine, options, label) {
     await expect(provider('Instantly')).toContainText('Ready');
     await expect(page.getByText('Showing last known settings. Refresh failed.')).toBeHidden();
 
-    const autopilot = page.locator('.pbk-shell-autopilot');
-    await expect(autopilot).toHaveAttribute('aria-pressed', 'false');
-    await autopilot.click();
-    await expect(autopilot).toHaveAttribute('aria-pressed', 'true');
-    await expect.poll(() => saves.length).toBe(1);
-    assert.equal(saves[0].operatingMode, 'autopilot');
-    assert.equal(saves[0].ui.operatingMode, 'autopilot');
+    const autopilot = page.getByRole('combobox', { name: 'Autopilot mode' });
+    await expect(autopilot).toHaveValue('');
+    for (const [index, mode] of ['off', 'autopilot_no_texts', 'autopilot_full'].entries()) {
+      await autopilot.selectOption(mode);
+      await expect.poll(() => saves.length).toBe(index + 1);
+      await expect(autopilot).toBeEnabled();
+      await expect(autopilot).toHaveValue(mode);
+      assert.equal(saves[index].operatingMode, mode);
+      assert.equal(saves[index].ui.operatingMode, mode);
+    }
+    rejectModeSave = true;
+    await autopilot.selectOption('off');
+    await expect(page.getByText('Autopilot update failed', { exact: true })).toBeVisible();
+    await expect(autopilot).toHaveValue('autopilot_full');
+    const autopilotBox = await autopilot.boundingBox();
+    const topbarBox = await page.locator('.pbk-shell-topbar').boundingBox();
+    assert.ok(autopilotBox.width >= 115 && autopilotBox.x >= topbarBox.x);
+    assert.ok(autopilotBox.x + autopilotBox.width <= topbarBox.x + topbarBox.width);
 
     const queue = page.getByRole('region', { name: 'Admin approvals' });
     const approve = queue.getByRole('button', { name: 'Approve', exact: true });
@@ -215,10 +228,10 @@ async function verify(engine, options, label) {
     await page.reload();
     await expect(title).toBeVisible();
     await expect(passcode).toBeHidden();
-    await expect(autopilot).toHaveAttribute('aria-pressed', 'true');
+    await expect(autopilot).toHaveValue('autopilot_full');
     await expect(queue.getByText('Approved', { exact: true })).toBeVisible();
     assert.equal(verifies, 1);
-    assert.equal(saves.length, 1);
+    assert.equal(saves.length, 3);
     assert.deepEqual(decisions, ['approved']);
     await diagnostics.click();
     await expect(marketWorker).toContainText('Current readiness: Connected, execution unverified');

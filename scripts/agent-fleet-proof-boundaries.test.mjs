@@ -96,9 +96,10 @@ test('caller full context cannot bypass authoritative rebuilding or diagnostic m
 for (const flags of [{ synthetic: true }, { source: 'synthetic-fleet-verification' }, { smoke: true }]) {
   test(`stored synthetic source cannot certify freshness: ${JSON.stringify(flags)}`, () => {
     const source = readFileSync(new URL('./openclaw-local-server.mjs', import.meta.url), 'utf8');
-    const start = source.indexOf('function buildRuntimePBKIntelligenceContext(');
-    const end = source.indexOf('\n}', start) + 2;
-    assert(start >= 0 && end > start);
+    const start = source.indexOf('function findRuntimeContextSourceEvidence(');
+    const contextStart = source.indexOf('function buildRuntimePBKIntelligenceContext(', start);
+    const end = source.indexOf('\n}', contextStart) + 2;
+    assert(start >= 0 && contextStart > start && end > contextStart);
     const sandbox = vm.createContext({
       buildPBKIntelligenceContext, isNonOperationalAgentEvidence,
       ensureAgentFleetCollections() {}, sortNewest: (items) => items,

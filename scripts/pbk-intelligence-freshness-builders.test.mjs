@@ -10,9 +10,10 @@ import { isNonOperationalAgentEvidence } from './agent-fleet-measurement.mjs';
 const agents = requiredAgentRegistryIds.map((id) => ({ id }));
 const oldAt = '2026-07-14T12:00:00.000Z';
 const source = readFileSync(new URL('./openclaw-local-server.mjs', import.meta.url), 'utf8');
-const start = source.indexOf('function buildRuntimePBKIntelligenceContext(');
-const end = source.indexOf('\n}', start) + 2;
-assert(start >= 0 && end > start);
+const start = source.indexOf('function findRuntimeContextSourceEvidence(');
+const contextStart = source.indexOf('function buildRuntimePBKIntelligenceContext(', start);
+const end = source.indexOf('\n}', contextStart) + 2;
+assert(start >= 0 && contextStart > start && end > contextStart);
 const sandbox = vm.createContext({
   buildPBKIntelligenceContext,
   isNonOperationalAgentEvidence,

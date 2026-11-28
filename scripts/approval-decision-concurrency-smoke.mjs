@@ -18,7 +18,7 @@ await writeFile(join(stateDir, 'openclaw-state.json'), JSON.stringify({
   leadImports: [{
     id: deniedLeadId,
     leadId: deniedLeadId,
-    seller: { name: 'Fictional seller', phone: deniedPhone },
+    seller: { name: 'Fictional seller', phone: deniedPhone, email: 'unapproved@example.invalid' },
     compliance: { dncStatus: 'clear', tcpaConsent: 'denied' },
   }, {
     id: consentedLeadId,
@@ -32,10 +32,11 @@ let phoneProviderAttempts = 0;
 const slackUpdates = [];
 const provider = createServer(async (req, res) => {
   assert.equal(req.method, 'POST');
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const payload = JSON.parse(Buffer.concat(chunks));
   if (req.url === '/fixture/slack-update') {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    slackUpdates.push(JSON.parse(Buffer.concat(chunks)));
+    slackUpdates.push(payload);
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end('{"ok":true}');
     return;
@@ -43,7 +44,7 @@ const provider = createServer(async (req, res) => {
   providerRequests++;
   await delay(200);
   res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ id: 'fixture-campaign' }));
+  res.end(JSON.stringify(payload.name === 'Fixture missing provider receipt' ? {} : { id: 'fixture-campaign' }));
 });
 await new Promise((resolve) => provider.listen(0, '127.0.0.1', resolve));
 const providerUrl = `http://127.0.0.1:${provider.address().port}`;
@@ -526,6 +527,47 @@ try {
       assert.equal(campaignResult.providerAttempted, false);
     }
     assert.equal(providerRequests, before);
+  });
+
+  await test('A missing or empty approved audience never falls back to saved leads', async () => {
+    const before = providerRequests;
+    for (const selectedLeads of [undefined, [], [null]]) {
+      const { campaign } = await createDraft();
+      const { approval } = await request('/api/approvals', 'POST', {
+        type: 'campaign',
+        approvalAction: 'start_campaign',
+        notes: 'Fictional seller',
+        metadata: { campaignId: campaign.id, campaignChannel: 'email', selectedLeads },
+      });
+      const { campaignResult } = await decide(approval.id);
+      assert.equal(campaignResult.result, 'campaign_audience_not_approved');
+      assert.equal(campaignResult.providerAttempted, false);
+    }
+    assert.equal(providerRequests, before);
+  });
+
+  await test('An Instantly response without a campaign ID requires reconciliation and cannot re-dispatch', async () => {
+    const before = providerRequests;
+    const { campaign } = await createDraft({}, undefined, {
+      name: 'Fixture missing provider receipt',
+      selectedLeads: [{ leadId: 'receipt-lead', leadName: 'Fictional receipt lead', email: 'receipt@example.invalid' }],
+    });
+    const path = `/api/campaigns/${campaign.id}`;
+    const { approval } = await request(`${path}/approval`, 'POST', {});
+    const { campaignResult } = await decide(approval.id);
+    assert.equal(campaignResult.result, 'campaign_dispatch_unconfirmed');
+    assert.equal(campaignResult.reconciliationRequired, true);
+    assert.equal((await request(path)).campaign.status, 'provider_missing');
+    const retry = await request('/api/campaigns/execute-approved', 'POST', { approvalId: approval.id });
+    assert.equal(retry.result, 'campaign_dispatch_unconfirmed');
+    assert.equal(retry.reconciliationRequired, true);
+    assert.equal(retry.replayed, true);
+    assert.equal((await request(`${path}/approval`, 'POST', {})).result, 'campaign_dispatch_unconfirmed');
+    // Simulate a legacy row that was marked active despite the unconfirmed receipt.
+    assert.equal((await request(path, 'PATCH', { status: 'active' })).ok, true);
+    const { run } = await runDue({ dryRun: false, confirmProviderWrites: true });
+    assert(run.skipped.some((step) => step.campaignId === campaign.id && step.result === 'campaign_channel_not_approved'));
+    assert.equal(providerRequests - before, 1);
   });
 
   await test('Ambiguous legacy start cards block without creating a provider dispatch', async () => {

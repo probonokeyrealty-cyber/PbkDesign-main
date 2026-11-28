@@ -13274,6 +13274,33 @@ html[data-theme='light'] .pbk-lead-edit-modal-footer {
   line-height: 1.45;
 }
 
+.pbk-settings-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: var(--s-3);
+}
+
+.pbk-settings-shortcuts a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 12px;
+  border-radius: var(--radius-lg);
+  color: var(--text-secondary);
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.pbk-settings-shortcuts a:is(:hover, :focus-visible) {
+  color: var(--sky);
+  background: var(--bg-hover);
+}
+
+.pbk-settings-surface :is(#settings-provider-title, #settings-admin-title, #phone-numbers, #settings-diagnostics) {
+  scroll-margin-top: 16px;
+}
+
 .pbk-settings-workspace {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -13655,7 +13682,7 @@ html[data-theme='light'] .pbk-lead-edit-modal-footer {
   border-block: 1px solid var(--border);
 }
 
-.pbk-settings-diagnostics summary {
+.pbk-settings-diagnostics > summary {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -13667,12 +13694,46 @@ html[data-theme='light'] .pbk-lead-edit-modal-footer {
   font-weight: 600;
 }
 
-.pbk-settings-diagnostics summary::-webkit-details-marker {
+.pbk-settings-diagnostics > summary::-webkit-details-marker {
   display: none;
 }
 
 .pbk-settings-diagnostics[open] {
   padding-bottom: 16px;
+}
+
+.pbk-settings-diagnostic-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 0 14px;
+}
+
+.pbk-settings-diagnostic-controls p,
+.pbk-settings-diagnostic-empty {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.pbk-settings-diagnostic-controls .pbk-settings-refresh {
+  min-height: 44px;
+}
+
+.pbk-settings-diagnostic-warning {
+  display: block;
+  margin-top: 4px;
+  color: var(--amber);
+}
+
+.pbk-settings-previous-report {
+  margin: 0 0 10px;
+  color: var(--amber);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .pbk-settings-chevron {

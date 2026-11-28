@@ -16,11 +16,15 @@ async function verify(engine, options, label) {
     const saves = [];
     const decisions = [];
     const passiveCloudRequests = [];
+    const diagnosticReads = { release: 0, observability: 0, vector: 0 };
+    let vectorUnavailable = false;
+    let releaseRevision = 'fixture-release-first';
     let stateReads = 0;
     let verifies = 0;
     let operatingMode = 'approval';
     let taskStatus = 'pending';
     let emailReady = false;
+    let telnyxVoiceReady = true;
     let offline = false;
     let savedCloudFixture = false;
     const completedAt = '2026-11-20T09:25:41.515Z';
@@ -78,7 +82,14 @@ async function verify(engine, options, label) {
           return answer({
             ok: true,
             settings: { operatingMode },
-            status: { stateBackend: 'postgres', pendingApprovals: 2 },
+            status: {
+              stateBackend: 'postgres',
+              pendingApprovals: 2,
+              providers: {
+                telnyx: { configured: true, ready: telnyxVoiceReady, voiceReady: telnyxVoiceReady, messagingReady: true },
+                instantly: { configured: emailReady, ready: emailReady },
+              },
+            },
             adminTasks: [{ ...task, status: taskStatus }, ...(savedCloudFixture ? [marketTask] : [])],
             ...(savedCloudFixture ? { browserResearchJobs: [marketJob] } : {}),
           });
@@ -95,13 +106,28 @@ async function verify(engine, options, label) {
           return answer({ ok: true });
         }
         if (method !== 'GET') return answer({ ok: false, error: 'Unmocked mutation' }, 405);
+        if (path === '/api/release/status') {
+          diagnosticReads.release++;
+          return answer({ ok: true, release: { bridgeRevision: releaseRevision } });
+        }
+        if (path === '/api/observability/status') {
+          diagnosticReads.observability++;
+          return answer({ ok: true, enabled: true, otelReady: true });
+        }
+        if (path === '/api/vector/capacity') {
+          diagnosticReads.vector++;
+          return vectorUnavailable
+            ? answer({ ok: false, error: 'Fixture catalog offline' }, 503)
+            : answer({ ok: true, source: 'fixture', backend: 'postgres', summary: { estimatedEmbeddedRows: 42 } });
+        }
         return answer(
           {
             '/api/quotas': {
               ok: true,
               quotas: {
-                telnyx: { ready: true },
-                instantly: { ready: emailReady, note: 'Fixture email account' },
+                telnyx: { configured: true },
+                instantly: { configured: emailReady, note: 'Fixture email account' },
+                docs: { deliveredToday: 0 },
               },
             },
             '/api/tooling/status': { ok: true, tooling: {
@@ -112,8 +138,6 @@ async function verify(engine, options, label) {
               } } : {}),
             } },
             '/api/settings': { ok: true, settings: { operatingMode } },
-            '/api/release/status': { ok: true, source: 'fixture' },
-            '/api/vector/capacity': { ok: true, source: 'fixture' },
           }[path] || { ok: true }
         );
       }
@@ -149,8 +173,13 @@ async function verify(engine, options, label) {
     await expect(provider('Telnyx')).toContainText('Ready');
     offline = false;
     emailReady = true;
+    telnyxVoiceReady = false;
     await refresh.click();
     await expect(provider('Instantly')).toContainText('Ready');
+    await expect(provider('Telnyx')).toContainText('Setup incomplete');
+    await expect(provider('Telnyx')).toContainText('Calls need setup');
+    await expect(provider('Telnyx')).toContainText('SMS ready');
+    await expect(provider('Document Sends')).toContainText('0 document deliveries recorded today');
     await expect(page.getByText('Showing last known settings. Refresh failed.')).toBeHidden();
 
     const autopilot = page.locator('.pbk-shell-autopilot');
@@ -181,9 +210,31 @@ async function verify(engine, options, label) {
     await expect(approve).toHaveCount(0);
 
     const diagnostics = page.getByText('System diagnostics', { exact: true });
+    const diagnosticStatus = page.getByRole('status', { name: 'Diagnostic freshness' });
     await expect(page.getByRole('heading', { name: 'Agent tools' })).toBeHidden();
-    await diagnostics.click();
+    assert.deepEqual(diagnosticReads, { release: 0, observability: 0, vector: 0 });
+    const sections = page.getByRole('navigation', { name: 'Settings sections' });
+    assert(await sections.evaluate((nav) => nav.scrollWidth <= nav.clientWidth + 1));
+    await sections.getByRole('link', { name: 'Diagnostics', exact: true }).press('Enter');
+    await expect(diagnostics.locator('..')).toBeFocused();
     await expect(page.getByRole('heading', { name: 'Agent tools' })).toBeVisible();
+    await expect(diagnosticStatus).toContainText('Last checked');
+    await expect(page.getByText('fixture-release-first', { exact: true })).toBeVisible();
+    assert.deepEqual(diagnosticReads, { release: 1, observability: 1, vector: 1 });
+
+    releaseRevision = 'fixture-release-second';
+    vectorUnavailable = true;
+    await refresh.click();
+    await expect(page.getByText('fixture-release-second', { exact: true })).toBeVisible();
+    await expect(diagnosticStatus).toContainText('Vector capacity unavailable');
+    await expect(page.getByText('Last successful vector report', { exact: false })).toBeVisible();
+    await expect(page.getByText('42', { exact: true })).toBeVisible();
+
+    vectorUnavailable = false;
+    await page.getByRole('button', { name: 'Refresh diagnostics' }).click();
+    await expect(diagnosticStatus).toContainText('Last checked');
+    await expect(diagnosticStatus).not.toContainText('unavailable');
+    assert.deepEqual(diagnosticReads, { release: 3, observability: 3, vector: 3 });
     const marketWorker = page.locator('.pbk-settings-tool-card').filter({ hasText: 'Public market worker' });
     await expect(marketWorker).toContainText('Current readiness: Not reported by this bridge');
     await expect(marketWorker).toContainText('No saved E2B run reported');
@@ -225,6 +276,8 @@ async function verify(engine, options, label) {
     await expect(marketWorker.locator(':scope > p > time')).toHaveAttribute('datetime', completedAt);
     assert.deepEqual(passiveCloudRequests, []);
     if (process.env.PBK_SETTINGS_SCREENSHOTS === '1') {
+      await expect(diagnosticStatus).toContainText('Last checked');
+      await title.evaluate((heading) => heading.scrollIntoView({ block: 'start' }));
       await page.screenshot({ path: `.pbk-local/settings-${label}.png`, fullPage: true });
     }
     console.log(`settings-design-browser: ${label} passed`);
@@ -236,6 +289,7 @@ async function verify(engine, options, label) {
 try {
   await verify(chromium, { viewport: { width: 1440, height: 900 } }, 'desktop');
   await verify(webkit, devices['iPhone 13'], 'iphone');
+  await verify(webkit, { ...devices['iPhone 13'], viewport: { width: 320, height: 740 } }, 'compact');
 } finally {
   await new Promise((resolve) => server.httpServer.close(resolve));
 }

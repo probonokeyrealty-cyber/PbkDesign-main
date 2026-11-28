@@ -2557,9 +2557,10 @@ export async function fetchSystemSourceLabelsRequest() {
   });
 }
 
-export async function fetchReleaseStatusRequest() {
+export async function fetchReleaseStatusRequest(signal?: AbortSignal) {
   return bridgeRequest<ReleaseStatusResponse>({
     path: '/api/release/status',
+    signal,
   });
 }
 
@@ -2575,15 +2576,17 @@ export async function fetchBridgeConnectionRequest() {
   });
 }
 
-export async function fetchObservabilityStatusRequest() {
+export async function fetchObservabilityStatusRequest(signal?: AbortSignal) {
   return bridgeRequest<ObservabilityStatusResponse>({
     path: '/api/observability/status',
+    signal,
   });
 }
 
-export async function fetchVectorCapacityStatusRequest() {
+export async function fetchVectorCapacityStatusRequest(signal?: AbortSignal) {
   return bridgeRequest<VectorCapacityStatusResponse>({
     path: '/api/vector/capacity',
+    signal,
   });
 }
 

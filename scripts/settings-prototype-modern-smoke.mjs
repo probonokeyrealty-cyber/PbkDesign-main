@@ -92,9 +92,9 @@ assert(
   'runtimeBridge must contain the Settings endpoint helpers.'
 );
 assert(
-  /function readinessForProvider/.test(settings) &&
-    /meta\.ready \|\| meta\.configured \|\| meta\.deliveredToday !== undefined/.test(settings),
-  'Settings provider cards must treat quota-backed configured providers as ready.'
+  /runtimeProviders\.telnyx \|\| quotas\?\.telnyx/.test(settings) &&
+    /runtimeProviders\.docusign \|\| quotas\?\.docs/.test(settings),
+  'Settings should use provider readiness ahead of quota reporting.'
 );
 assert(
   /const state = readinessForProvider\(card\.meta\)/.test(settings),

@@ -254,8 +254,11 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Fleet matches exact saved source records. Ava times the first safety-checked content emitted.
   // Fleet verifies the exact committed source with a bounded Postgres read.
   // The exact Call Analyzer path reads the selected saved conversation.
+  // Staff approvals can refresh from the persisted pending queue independently of /state.
+  // Exact SMS receipt repairs verify the stored approval and carrier record, without dispatch.
+  // Verified outbound callbacks retain the original message lead instead of resolving the phone again.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    'b86edff3cfda9283c9293676567be0b49b01876399a1af0069c6e4df1666ae31');
+    '2706af230378a9b354057756a963fe09d0d85a717673fd262a95f0972c5bef9e');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

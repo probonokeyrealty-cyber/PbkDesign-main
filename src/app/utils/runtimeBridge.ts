@@ -2681,6 +2681,16 @@ export async function confirmOutlookDeliveryRequest(approvalId: string, receiptU
   return response.record;
 }
 
+export async function fetchRuntimeApprovalRoster() {
+  const result = await bridgeRequest<{ ok: boolean; approvals?: NonNullable<RuntimeSnapshot['approvals']>; warning?: string }>({
+    path: '/api/approvals?status=pending&limit=100',
+  });
+  if (result?.ok !== true || !Array.isArray(result.approvals) || result.warning) {
+    throw new Error('The saved approval queue is unavailable.');
+  }
+  return result.approvals;
+}
+
 export async function updateApprovalDecision(approvalId: string, status: string) {
   const response = await bridgeRequest<Record<string, unknown>>({
     method: 'PUT',

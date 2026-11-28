@@ -27,6 +27,7 @@ import { StatusColorLegend } from '../components/StatusColorLegend';
 import { LiveCallWidget } from '../components/shell/LiveCallWidget';
 import type { LiveCallState, TranscriptLine } from '../components/shell/LiveCallWidget';
 import { useRuntimeSnapshot } from '../hooks/useRuntimeSnapshot';
+import { useForegroundRefresh } from '../hooks/useForegroundRefresh';
 import { PbkDataSource, PbkPanel, PbkPulseDot } from '../../components/pbk/index';
 import {
   controlRuntimeCall,
@@ -37,6 +38,7 @@ import {
   fetchIntelligenceStreamRequest,
   fetchProductionGapsRequest,
   fetchRuntimeState,
+  fetchRuntimeApprovalRoster,
   fetchSystemSourceLabelsRequest,
   fetchWebSearchStatusRequest,
   type FounderWorkQueueItem,
@@ -1900,7 +1902,33 @@ export function CommandCenter() {
   const runtimeActionLock = useRef(false);
   const uncertainApprovalKeys = useRef(new Set<string>());
   const reviewHeadingRef = useRef<HTMLHeadingElement>(null);
-  const approvalsAvailable = Boolean(!error && Array.isArray(snapshot?.approvals));
+  const [approvalRoster, setApprovalRoster] = useState<NonNullable<RuntimeSnapshot['approvals']> | null>(null);
+  const [approvalRosterFailed, setApprovalRosterFailed] = useState(false);
+  const approvalRequestSequence = useRef(0);
+  const loadApprovalRoster = useCallback(async () => {
+    const request = ++approvalRequestSequence.current;
+    try {
+      const records = await fetchRuntimeApprovalRoster();
+      if (request !== approvalRequestSequence.current) return;
+      setApprovalRoster(records);
+      setApprovalRosterFailed(false);
+    } catch {
+      if (request === approvalRequestSequence.current) setApprovalRosterFailed(true);
+    }
+  }, []);
+  useEffect(() => {
+    void loadApprovalRoster();
+    const onDecision = () => void loadApprovalRoster();
+    window.addEventListener('pbk:approval-decision', onDecision);
+    return () => {
+      approvalRequestSequence.current += 1;
+      window.removeEventListener('pbk:approval-decision', onDecision);
+    };
+  }, [loadApprovalRoster]);
+  useForegroundRefresh(loadApprovalRoster, 12_000);
+  const approvalsAvailable = approvalRoster !== null
+    ? !approvalRosterFailed
+    : !error && Array.isArray(snapshot?.approvals);
   const [activityPage, setActivityPage] = useState(0);
   const [approvalPage, setApprovalPage] = useState(0);
   const [adminPage, setAdminPage] = useState(0);
@@ -1974,10 +2002,10 @@ export function CommandCenter() {
   const activityItems = intelligenceStreamItems || fallbackActivityItems;
   const pendingApprovals = useMemo(
     () =>
-      getPendingApprovals(approvals).filter(
+      getPendingApprovals(approvalRoster ?? approvals).filter(
         (item) => !approvalRecordKeys(item).some((key) => resolvedApprovalIds.has(key))
       ),
-    [approvals, resolvedApprovalIds]
+    [approvalRoster, approvals, resolvedApprovalIds]
   );
   const visibleApprovals = useMemo(
     () => getPageSlice(pendingApprovals, approvalPage, OPERATOR_LIST_PAGE_SIZE),

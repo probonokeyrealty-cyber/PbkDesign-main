@@ -1486,7 +1486,11 @@ export function createConversationStore(pool, { captureSourceWrite, onSourceWrit
       );
       const lockedEvent = await findSourceEvent(client, eventIdentity, { lock: true });
       if (event.expectedLeadThread && lockedEvent && lockedEvent.thread_id !== threadId) {
-        throw new Error('Call completion already belongs to another conversation thread');
+        throw new Error('Receipt already belongs to another conversation thread');
+      }
+      if (sourceTable === 'telnyx_message_receipts' && lockedEvent &&
+          event.status === 'sent' && lockedEvent.status !== 'sent') {
+        return { event: { ...mapConversationEventRow(lockedEvent), inserted: false } };
       }
       if (lockedEvent && !lockedThreadIds.includes(lockedEvent.thread_id)) {
         throw new Error('Conversation event moved during lock acquisition; retry the operation');

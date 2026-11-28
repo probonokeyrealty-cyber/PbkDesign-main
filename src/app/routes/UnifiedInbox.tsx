@@ -22,6 +22,7 @@ import { LiveCallPip } from '../components/inbox/LiveCallPip';
 import { LeadContextInspector } from '../components/inbox/LeadContextInspector';
 import { NewConversationDialog } from '../components/inbox/NewConversationDialog';
 import { useRuntimeSnapshot } from '../hooks/useRuntimeSnapshot';
+import { useForegroundRefresh } from '../hooks/useForegroundRefresh';
 import {
   fetchConversationRequest,
   fetchConversationsRequest,
@@ -250,20 +251,21 @@ export function UnifiedInbox() {
   }, [requestedLeadId, selectedThreadId, setSelectedThreadInUrl]);
 
   const loadThreadPage = useCallback(
-    async ({ append = false, cursor = '' }: { append?: boolean; cursor?: string } = {}) => {
+    async ({ append = false, cursor = '', quiet = false }: { append?: boolean; cursor?: string; quiet?: boolean } = {}) => {
       const requestId = ++threadRequestSequence.current;
       if (append) {
         setThreadLoadingMore(true);
-      } else {
+      } else if (!quiet) {
         setThreadLoading(true);
       }
-      if (!append) setThreadError('');
+      if (!append && !quiet) setThreadError('');
       try {
         const response = await fetchConversationsRequest(
           buildThreadFilters(search, activeFilter, cursor)
         );
         if (requestId !== threadRequestSequence.current) return;
         const nextItems = response.items || [];
+        setThreadError('');
         setThreads((current) => (append ? [...current, ...nextItems] : nextItems));
         setThreadCursor(response.nextCursor || null);
         setDegradedReason(response.result && response.result !== 'postgres' ? response.result : '');
@@ -276,7 +278,7 @@ export function UnifiedInbox() {
             title: 'More conversations not loaded',
             desc: message,
           });
-        } else {
+        } else if (!quiet) {
           setThreadError(message);
         }
         if (/postgres|database|unavailable/i.test(message)) setDegradedReason(message);
@@ -296,6 +298,12 @@ export function UnifiedInbox() {
     }, 220);
     return () => window.clearTimeout(timer);
   }, [loadThreadPage]);
+
+  const refreshFirstThreadPage = useCallback(async () => {
+    if (threadLoading || threadLoadingMore || threads.length > THREAD_PAGE_SIZE) return;
+    await loadThreadPage({ quiet: true });
+  }, [loadThreadPage, threadLoading, threadLoadingMore, threads.length]);
+  useForegroundRefresh(refreshFirstThreadPage, 18_000);
 
   useEffect(() => {
     if (

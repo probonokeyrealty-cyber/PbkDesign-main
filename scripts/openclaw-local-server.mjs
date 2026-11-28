@@ -157,7 +157,7 @@ import {
   projectContractEvent,
   projectMessageEvent,
 } from './conversation-projector.mjs';
-import { createLiveConversationProjector } from './conversation-live-projector.mjs';
+import { createLiveConversationProjector, projectTelnyxSmsReceipt } from './conversation-live-projector.mjs';
 import { ensureConversationSchema } from './conversation-schema.mjs';
 import { createConversationStore as createConversationStoreBase } from './conversation-store.mjs';
 import { captureRuntimeSourceWriteBinding, runtimeSourceWriteReturning, recordRuntimeSourceEvidence } from './runtime-source-evidence.mjs';
@@ -38164,6 +38164,44 @@ async function getTelnyxMessageDeliveryStatus(messageId = '') {
     deliveryStatus: mdr.status,
     messageId: mdr.id || id,
     mdr,
+  };
+}
+
+async function reconcileStoredTelnyxSms(messageId) {
+  const matching = (state.messages || []).filter((message) =>
+    String(message.providerMessageId || '') === messageId && message.channel === 'sms' &&
+    message.direction === 'outbound' && String(message.provider || '').toLowerCase() === 'telnyx' &&
+    Boolean(message.leadId)
+  );
+  if (matching.length !== 1) return { ok: false, status: 409, result: 'unique_stored_sms_required' };
+  const pool = getPgPool();
+  if (!pool) return { ok: false, status: 503, result: 'postgres_unavailable' };
+
+  const record = matching[0];
+  const provider = await fireTelnyxRequest('GET', `/messages/${encodeURIComponent(messageId)}`, undefined);
+  if (!provider.ok) return { ok: false, status: 502, result: 'telnyx_receipt_unavailable' };
+  const data = provider.body?.data;
+  const recipients = Array.isArray(data?.to) ? data.to : [];
+  const destination = normalizePhone(record.toPhone || record.recipientAddress || record.to || record.phone);
+  const sender = normalizePhone(record.fromPhone || record.senderAddress || record.from);
+  if (data?.id !== messageId || !['outbound', 'outgoing'].includes(data.direction) ||
+      !destination || !sender || sender !== normalizePhone(data.from?.phone_number) ||
+      recipients.length !== 1 || destination !== normalizePhone(recipients[0]?.phone_number)) {
+    return { ok: false, status: 409, result: 'telnyx_receipt_identity_mismatch' };
+  }
+
+  const status = recipients[0].status || data.status;
+  const result = await projectTelnyxSmsReceipt(
+    createConversationStore(pool), record, status, recipients[0].updated_at || data.updated_at
+  );
+  if (!result) return { ok: false, status: 409, result: 'telnyx_receipt_not_projectable' };
+  return {
+    ok: true,
+    result: result.result,
+    providerMessageId: messageId,
+    threadId: result.thread.id,
+    eventId: result.event.id,
+    deliveryStatus: result.event.status,
   };
 }
 
@@ -81377,6 +81415,17 @@ const server = createServer(async (request, response) => {
           status: buildStateSnapshot().status,
         },
       });
+      return;
+    }
+
+    const telnyxSmsReconcileMatch = matchPath(pathname, '/api/admin/telnyx/messages/:id/reconcile');
+    if (request.method === 'POST' && telnyxSmsReconcileMatch) {
+      if (!BRIDGE_API_KEY || request.headers.authorization !== `Bearer ${BRIDGE_API_KEY}`) {
+        json(response, 403, { ok: false, result: 'bridge_admin_required' });
+        return;
+      }
+      const result = await reconcileStoredTelnyxSms(telnyxSmsReconcileMatch.groups.id);
+      json(response, result.status || 200, result);
       return;
     }
 

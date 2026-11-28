@@ -25,6 +25,7 @@ import { PbkDataSource } from '../../components/pbk/index';
 import { CompactPager, getPageSlice, OPERATOR_LIST_PAGE_SIZE } from '../components/CompactPager';
 import { AttomPropertyPreview } from '../components/leads/AttomPropertyPreview';
 import { useRuntimeSnapshot } from '../hooks/useRuntimeSnapshot';
+import { useForegroundRefresh } from '../hooks/useForegroundRefresh';
 import {
   OutboundTelnyxLinePicker,
   useOutboundTelnyxLines,
@@ -1433,24 +1434,33 @@ export function Leads() {
     setLeadActionPending('');
     setSaving(false);
   }, []);
-  const loadLeadRoster = useCallback(async () => {
-    setLeadRosterStatus('loading');
-    setLeadRosterError('');
+  const rosterRequestSequence = useRef(0);
+  const loadLeadRoster = useCallback(async (background = false) => {
+    const request = ++rosterRequestSequence.current;
+    if (!background) {
+      setLeadRosterStatus('loading');
+      setLeadRosterError('');
+    }
     try {
       const roster = await fetchLeadsRequest();
+      if (request !== rosterRequestSequence.current) return;
       setLeadRoster(
         Array.isArray(roster)
           ? (roster as BridgeRecord[]).map((lead) => unwrapLeadResponse(lead))
           : []
       );
       setLeadRosterStatus('ready');
+      setLeadRosterError('');
     } catch (nextError) {
+      if (request !== rosterRequestSequence.current) return;
       setLeadRosterStatus('error');
       setLeadRosterError(
         nextError instanceof Error ? nextError.message : 'GET /api/leads unavailable.'
       );
     }
   }, []);
+  const refreshLeadRosterInBackground = useCallback(() => loadLeadRoster(true), [loadLeadRoster]);
+  useForegroundRefresh(refreshLeadRosterInBackground, 30_000);
   const rosterSourceLabel =
     leadRosterStatus === 'ready'
       ? 'Live roster synced'

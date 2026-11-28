@@ -2681,6 +2681,24 @@ export async function confirmOutlookDeliveryRequest(approvalId: string, receiptU
   return response.record;
 }
 
+export async function fetchRuntimeApprovalRoster() {
+  const result = await bridgeRequest<{
+    ok: boolean;
+    approvals?: NonNullable<RuntimeSnapshot['approvals']>;
+    source?: string;
+  }>({
+    path: '/api/approvals?status=pending&limit=100&persistedOnly=1',
+  });
+  if (
+    result?.ok !== true ||
+    !Array.isArray(result.approvals) ||
+    result.source !== 'postgres:approvals'
+  ) {
+    throw new Error('The saved approval queue is unavailable.');
+  }
+  return result.approvals;
+}
+
 export async function updateApprovalDecision(approvalId: string, status: string) {
   const response = await bridgeRequest<Record<string, unknown>>({
     method: 'PUT',
@@ -3507,11 +3525,18 @@ export type HighLevelTaskReview = {
 );
 
 export async function fetchHighLevelLeadTasks(leadId: string) {
-  const { ok, taskReview } = await bridgeRequest<{ ok?: boolean; taskReview?: HighLevelTaskReview }>({
+  const { ok, taskReview } = await bridgeRequest<{
+    ok?: boolean;
+    taskReview?: HighLevelTaskReview;
+  }>({
     path: `/api/leads/${encodeURIComponent(leadId)}/full?tasks=highlevel`,
   });
-  if (ok !== true || taskReview?.leadId !== leadId || taskReview.source !== 'highlevel' ||
-      taskReview.writeMode !== 'read_only') {
+  if (
+    ok !== true ||
+    taskReview?.leadId !== leadId ||
+    taskReview.source !== 'highlevel' ||
+    taskReview.writeMode !== 'read_only'
+  ) {
     throw new Error('Could not read tasks for this lead.');
   }
   return taskReview;

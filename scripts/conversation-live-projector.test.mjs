@@ -1,6 +1,8 @@
 import { describe, expect, jest, test } from '@jest/globals';
 
-import { createLiveConversationProjector } from './conversation-live-projector.mjs';
+import { buildTelnyxSmsReceiptEvent, createLiveConversationProjector } from './conversation-live-projector.mjs';
+
+import { projectMessageEvent } from './conversation-projector.mjs';
 
 function projectedEvent(overrides = {}) {
   return {
@@ -336,4 +338,34 @@ describe('live conversation projection adapter', () => {
       })
     );
   });
+});
+
+test('an outbound Telnyx identity conflict preserves a contact-free receipt on the exact lead', async () => {
+  const resolveThread = jest.fn()
+    .mockRejectedValueOnce(new Error('Conversation identity belongs to a different lead on thread other'))
+    .mockResolvedValueOnce({ id: 'thread-1', leadId: 'lead-1' });
+  const upsertEvent = jest.fn(async (event) => event);
+  const adapter = createLiveConversationProjector({
+    pool: {}, createStore: () => ({ resolveThread, upsertEvent }),
+  });
+  const record = {
+    id: 'message-1', providerMessageId: 'carrier-1', provider: 'Telnyx',
+    channel: 'sms', direction: 'outbound', leadId: 'lead-1', status: 'sent',
+    fromPhone: '+16145550101', toPhone: '+16145550199', body: 'private',
+    createdAt: '2026-06-06T20:00:00.000Z',
+  };
+
+  const result = await adapter.project({ record, projector: projectMessageEvent });
+  expect(result.result).toBe('conversation_receipt_projected');
+  expect(resolveThread.mock.calls[1][0]).toEqual(expect.objectContaining({ leadId: 'lead-1' }));
+  expect(resolveThread.mock.calls[1][0]).not.toHaveProperty('phone');
+  expect(upsertEvent).toHaveBeenCalledWith(expect.objectContaining({
+    threadId: 'thread-1', expectedLeadThread: 'lead-1', sourceId: 'carrier-1',
+    sourceTable: 'telnyx_message_receipts', status: 'sent',
+    senderAddress: '', recipientAddress: '', body: 'Telnyx SMS receipt',
+    payload: { providerMessageId: 'carrier-1', deliveryStatus: 'sent' },
+  }));
+  expect(buildTelnyxSmsReceiptEvent({ ...record, direction: 'inbound' }, 'sent')).toBeNull();
+  expect(buildTelnyxSmsReceiptEvent({ ...record, providerMessageId: '' }, 'sent')).toBeNull();
+  expect(buildTelnyxSmsReceiptEvent(record, 'queued')).toBeNull();
 });

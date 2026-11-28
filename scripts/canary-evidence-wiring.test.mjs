@@ -253,8 +253,9 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Ava Chat shares the staff portal's exact saved lead review and does not dispatch provider actions.
   // Fleet matches exact saved source records. Ava times the first safety-checked content emitted.
   // Fleet verifies the exact committed source with a bounded Postgres read.
+  // The exact Call Analyzer path reads the selected saved conversation.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    'c21432e8a49ded4264e8766ab9bf607c30b05483a0f204111a2bbc62a9fca9b2');
+    'b86edff3cfda9283c9293676567be0b49b01876399a1af0069c6e4df1666ae31');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

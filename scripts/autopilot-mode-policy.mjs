@@ -22,7 +22,7 @@ export function isEligibleOneToOneAutomation({ consentStatus, timezone, dncBlock
   }
 }
 
-export function getAutopilotDispatch({ mode, toolName, safety, forceApproval, operatorSend, eligibleAutomation }) {
+export function getAutopilotDispatch({ mode, toolName, safety, forceApproval, operatorSend, eligibleAutomation, verifiedSmsConsent }) {
   if (!['off', 'autopilot_no_texts', 'autopilot_full'].includes(mode)) return 'legacy';
   if (safety?.blocked) return 'blocked';
 
@@ -32,6 +32,7 @@ export function getAutopilotDispatch({ mode, toolName, safety, forceApproval, op
     return 'draft';
   }
   if (safety?.result !== 'safety_passed' || forceApproval || safety.warnings?.length) return 'approval';
+  if (toolName === 'telnyx_sms' && verifiedSmsConsent !== true) return 'approval';
   const oneToOne = toolName === 'telnyx_sms' || email;
   if (oneToOne && (operatorSend || (mode !== 'off' && eligibleAutomation))) return 'execute';
   return 'approval';

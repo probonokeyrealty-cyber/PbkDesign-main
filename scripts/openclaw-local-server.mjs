@@ -44197,7 +44197,7 @@ function normalizeApprovalCreationResult(result = {}) {
   };
 }
 
-async function enforceOperatingModeForTool(toolName, params = {}, { staffManualCall = false, operatorSend = false, eligibleAutomation = false } = {}) {
+async function enforceOperatingModeForTool(toolName, params = {}, { staffManualCall = false, operatorSend = false, eligibleAutomation = false, verifiedSmsConsent = false } = {}) {
   if (!OPERATING_MODE_GATED_TOOLS.has(toolName)) return null;
   if (isProfileOnlyCrmUpdate(toolName, params)) return null;
   if (isDirectProtectedEnvUpdate(toolName, params)) return null;
@@ -44288,7 +44288,9 @@ async function enforceOperatingModeForTool(toolName, params = {}, { staffManualC
   }
 
   const mode = getRuntimeOperatingMode();
-  const dispatch = getAutopilotDispatch({ mode, toolName, safety: safetyValidation, forceApproval, operatorSend, eligibleAutomation });
+  const dispatch = getAutopilotDispatch({
+    mode, toolName, safety: safetyValidation, forceApproval, operatorSend, eligibleAutomation, verifiedSmsConsent,
+  });
   if (dispatch === 'execute') return null;
   if (dispatch === 'draft') return autopilotDraftOnly(toolName);
 
@@ -44863,6 +44865,7 @@ async function executeManualProviderRouteWithOutbox({
   staffManualCall = false,
   operatorSend = false,
   eligibleAutomation = false,
+  verifiedSmsConsent = false,
 } = {}) {
   const idempotencyKey = String(
     params.idempotencyKey ||
@@ -44898,7 +44901,9 @@ async function executeManualProviderRouteWithOutbox({
 
   const routeParams = { ...params, idempotencyKey, outboxId: idempotencyKey, manualSendOutbox: queuedOutbox };
   const startedAt = Date.now();
-  const guardedRoute = await prepareRouteToolGuard(toolName, routeParams, startedAt, { staffManualCall, operatorSend, eligibleAutomation });
+  const guardedRoute = await prepareRouteToolGuard(toolName, routeParams, startedAt, {
+    staffManualCall, operatorSend, eligibleAutomation, verifiedSmsConsent,
+  });
   if (guardedRoute) {
     const response = buildRouteToolResponse(guardedRoute);
     const awaitingApproval = response.result === 'queued_for_approval';
@@ -69566,6 +69571,7 @@ async function runDueConversationMessages({ limit = 25, actor = 'PBK Conversatio
       } else {
         const options = {
           eligibleAutomation: isEligibleConversationAutomation(scheduledMessage.channel, recipientContext),
+          verifiedSmsConsent: hasVerifiedConversationConsent(providerParams.consentStatus),
         };
         execution =
           scheduledMessage.channel === 'sms'
@@ -80414,6 +80420,7 @@ const server = createServer(async (request, response) => {
           requestedBy: parsed.requestedBy || actor,
           operatorSend: isSignedOperatorSend(request, body),
           eligibleAutomation: !parsed.manual && isEligibleConversationAutomation(parsed.channel, recipientContext),
+          verifiedSmsConsent: parsed.channel === 'sms' && hasVerifiedConversationConsent(consentStatus),
         });
         const providerResult = send.response || {};
         if (providerResult.result === 'draft_only') {

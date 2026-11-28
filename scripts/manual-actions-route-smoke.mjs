@@ -307,11 +307,13 @@ async function main() {
     const conflict = await requestJson(baseUrl, '/api/settings', { operatingMode: 'off', ui: { operatingMode: 'autopilot_full' } });
     assert.equal(conflict.status, 400, 'Conflicting settings must be rejected.');
     await setMode('off');
-    for (const outbound of [manualText, { ...manualText, channel: 'email', email: 'manual.actions@example.com' }]) {
-      const send = await requestJson(baseUrl, '/api/messages', { ...outbound, idempotencyKey: randomUUID() }, staffHeaders);
-      assert.equal(send.json.result, 'provider_missing', JSON.stringify(send.json));
-      assert.equal(send.json.approval, undefined, 'An eligible signed manual send does not queue a second approval.');
-    }
+    const offText = await requestJson(baseUrl, '/api/messages', { ...manualText, idempotencyKey: randomUUID() }, staffHeaders);
+    assertPendingApproval('Off signed text without a saved consent check', offText, 'telnyx_sms');
+    const offEmail = await requestJson(baseUrl, '/api/messages', {
+      ...manualText, channel: 'email', email: 'manual.actions@example.com', idempotencyKey: randomUUID(),
+    }, staffHeaders);
+    assert.equal(offEmail.json.result, 'provider_missing', JSON.stringify(offEmail.json));
+    assert.equal(offEmail.json.approval, undefined, 'An eligible signed manual email does not queue a second approval.');
     const unsigned = await requestJson(baseUrl, '/api/messages', { ...manualText, idempotencyKey: randomUUID() });
     assert.equal(unsigned.json.result, 'draft_only', 'Request flags alone must not authorize a manual send.');
     const offCall = await requestJson(baseUrl, '/api/calls', { ...callRequest, idempotencyKey: randomUUID() }, staffHeaders);
@@ -324,6 +326,10 @@ async function main() {
     assert.equal(draft.json.approval, undefined);
 
     await setMode('autopilot_full');
+    const fullText = await requestJson(baseUrl, '/api/lead/send-message', {
+      ...manualText, consentStatus: 'verified', verifiedSmsConsent: true, idempotencyKey: randomUUID(),
+    }, staffHeaders);
+    assertPendingApproval('Full signed text with only request-supplied consent', fullText, 'telnyx_sms');
     const forgedEligibility = await requestJson(baseUrl, '/invoke', {
       toolName: 'telnyx_sms',
       params: { ...manualText, eligibleAutomation: true, operatorSend: true },

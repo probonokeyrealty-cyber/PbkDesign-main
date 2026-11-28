@@ -51046,8 +51046,21 @@ function normalizeCampaignLead(input = {}) {
 
 function getApprovalCampaignLeads(approval = {}) {
   const selected = approval.metadata?.selectedLeads;
-  return Array.isArray(selected)
-    ? selected.filter(lead => lead && typeof lead === 'object').map(normalizeCampaignLead) : [];
+  return Array.isArray(selected) && selected.every(lead => lead && typeof lead === 'object' && !Array.isArray(lead))
+    ? selected.map(normalizeCampaignLead) : [];
+}
+
+function hasCampaignChannelRecipients(leads, channel) {
+  return leads.some(lead => channel === 'email' ? Boolean(String(lead.email || '').trim()) : Boolean(lead.leadId && lead.phone));
+}
+
+function campaignRecipientKey(lead) {
+  return JSON.stringify([lead.leadId, lead.email, lead.phone, lead.address]);
+}
+
+function approvalIncludesCampaignRecipient(approval, lead) {
+  const key = campaignRecipientKey(normalizeCampaignLead(lead));
+  return getApprovalCampaignLeads(approval).some(recipient => campaignRecipientKey(recipient) === key);
 }
 
 function campaignAudienceNotApproved() {
@@ -51983,6 +51996,7 @@ async function prepareCampaignApproval(campaignId, params) {
       if (getCampaignOutreachChannel(approval.metadata?.campaignChannel) !== channel) {
         return campaignChannelNotApproved();
       }
+      if (!hasCampaignChannelRecipients(getApprovalCampaignLeads(approval), channel)) return campaignAudienceNotApproved();
       const scheduled = approval.status === 'approved' && getCampaignStartNotBefore(campaign, approval) !== null;
       return {
         ok: true,
@@ -51995,7 +52009,9 @@ async function prepareCampaignApproval(campaignId, params) {
     }
   }
   const selectedLeads = getCampaignLeads(campaignId).map(normalizeCampaignLead);
-  if (normalizedAction === 'start_campaign' && !selectedLeads.length) return campaignAudienceNotApproved();
+  if (normalizedAction === 'start_campaign' && !hasCampaignChannelRecipients(selectedLeads, campaign.channel)) {
+    return campaignAudienceNotApproved();
+  }
   const previousCampaignStatus = normalizeCampaignStatus(campaign.status || 'draft');
   const deferredStart = ['campaign_cancel', 'campaign_pause', 'campaign_resume'].includes(normalizedAction)
     ? getBoundScheduledCampaignStart(campaign)
@@ -52684,16 +52700,20 @@ async function getActiveCampaignApprovedChannel(campaign, lead, now, leaseClient
       (campaign.approvalStatus || campaign.approval_status) !== 'approved') return null;
 
   let start;
+  let recipientApproval;
   let instantlyLaunch = Boolean(campaign.providerCampaignId);
   if (DATABASE_URL) {
     const query = leaseClient ? leaseClient.query.bind(leaseClient) : queryPgRows;
     const { rows } = await query(
-      `SELECT a.type, a.status, a.payload, c.schedule, e.provider AS execution_provider, e.status AS execution_status
+      `SELECT a.type, a.status, a.payload, c.schedule, e.provider AS execution_provider, e.status AS execution_status,
+              r.payload AS recipient_payload
        FROM public.campaigns c
        JOIN public.campaign_leads l ON l.campaign_id = c.id AND l.id = $2
        JOIN public.approvals b ON b.id = c.approval_id
        LEFT JOIN public.campaign_executions e ON e.id = c.execution_id AND e.campaign_id = c.id
        JOIN public.approvals a ON a.id = COALESCE(e.approval_id, b.id) AND a.workspace_id = b.workspace_id
+       LEFT JOIN public.approvals r ON r.id = COALESCE(l.metadata->>'campaignRecipientApprovalId', b.id)
+         AND r.workspace_id = b.workspace_id AND r.status = 'approved' AND r.type = 'campaign'
        WHERE c.id = $1 AND c.status = 'active' AND c.channel = $3
          AND c.approval_id = $4 AND c.approval_status = 'approved'
          AND c.provider_campaign_id IS NOT DISTINCT FROM $5::text
@@ -52710,6 +52730,7 @@ async function getActiveCampaignApprovedChannel(campaign, lead, now, leaseClient
     if (!row || getCampaignStartNotBefore({ schedule: row.schedule }) > now.getTime()) return null;
     instantlyLaunch ||= row.execution_provider === 'instantly' && row.execution_status === 'provider-started';
     start = normalizePgApprovalRecord(row);
+    if (row.recipient_payload) recipientApproval = { ...row.recipient_payload, type: 'campaign', status: 'approved' };
   } else {
     const bound = state.approvals.find((approval) => approval.id === approvalId);
     if (bound?.type !== 'campaign' || bound.status !== 'approved' || getApprovalCampaignId(bound) !== campaign.id) return null;
@@ -52718,13 +52739,25 @@ async function getActiveCampaignApprovedChannel(campaign, lead, now, leaseClient
     const execution = (state.campaignExecutions || []).find((item) => item.id === campaign.executionId && item.campaignId === campaign.id);
     instantlyLaunch ||= Boolean(execution?.instantly?.endpoint || execution?.status === 'provider-started');
     start = execution ? state.approvals.find((approval) => approval.id === execution.approvalId) : bound;
+    const recipientApprovalId = lead.metadata?.campaignRecipientApprovalId;
+    recipientApproval = recipientApprovalId ? state.approvals.find(approval => approval.id === recipientApprovalId) : bound;
   }
   if (start?.status !== 'approved' || !isCampaignStartApproval(start) || getApprovalCampaignId(start) !== campaign.id ||
       getCampaignStartNotBefore(campaign, start) > now.getTime()) return null;
 
   const channel = getCampaignOutreachChannel(start.metadata?.campaignChannel);
-  if (channel !== getCampaignOutreachChannel(campaign.channel)) return null;
-  return (channel === 'email' ? Boolean(campaign.providerCampaignId) : !instantlyLaunch) ? channel : null;
+  if (channel !== getCampaignOutreachChannel(campaign.channel) ||
+      !hasCampaignChannelRecipients(getApprovalCampaignLeads(start), channel)) return null;
+
+  const approvedAtStart = approvalIncludesCampaignRecipient(start, lead);
+  if (channel === 'email') return campaign.providerCampaignId && approvedAtStart ? channel : null;
+  if (instantlyLaunch) return null;
+  if (approvedAtStart) return channel;
+  return recipientApproval?.type === 'campaign' && recipientApproval.status === 'approved' &&
+    getApprovalCampaignId(recipientApproval) === campaign.id &&
+    normalizeCampaignApprovalAction(recipientApproval) === 'campaign_add_leads' &&
+    getCampaignOutreachChannel(recipientApproval.metadata?.campaignChannel) === channel &&
+    approvalIncludesCampaignRecipient(recipientApproval, lead) ? channel : null;
 }
 
 async function runCampaignScheduler(options = {}) {
@@ -53074,13 +53107,17 @@ async function createInstantlyCampaignForApproval({ approval = {}, leads = [] } 
 }
 
 async function releaseApprovedCampaignLeads(campaignId, approval) {
-  const selected = approval.metadata?.selectedLeads;
-  if (!campaignId || !Array.isArray(selected)) return true;
-  const recipientKey = (lead) => JSON.stringify([lead.leadId, lead.email, lead.phone, lead.address]);
-  const approvedRecipients = new Set(selected.map(lead => recipientKey(normalizeCampaignLead(lead))));
+  const selected = getApprovalCampaignLeads(approval);
+  if (!campaignId || !selected.length) return true;
+  const approvedRecipients = new Set(selected.map(campaignRecipientKey));
   for (const lead of getCampaignLeads(campaignId)) {
-    if (lead.status !== 'pending_approval' || !approvedRecipients.has(recipientKey(normalizeCampaignLead(lead)))) continue;
-    const next = { ...lead, status: 'pending', updatedAt: isoNow() };
+    if (lead.status !== 'pending_approval' || !approvedRecipients.has(campaignRecipientKey(normalizeCampaignLead(lead)))) continue;
+    const next = {
+      ...lead,
+      status: 'pending',
+      metadata: { ...lead.metadata, campaignRecipientApprovalId: approval.id },
+      updatedAt: isoNow(),
+    };
     if (DATABASE_URL && !(await persistCampaignLeadRecord(next))) return false;
     upsertById(state, 'campaignLeads', next);
   }
@@ -53445,7 +53482,7 @@ async function executeCampaignUnderBinding(approval, options, campaignId) {
     return blockedCampaignStart();
   }
   const leads = getApprovalCampaignLeads(approval);
-  if (!leads.length) return campaignAudienceNotApproved();
+  if (!hasCampaignChannelRecipients(leads, channel)) return campaignAudienceNotApproved();
   const firstSendAt = getCampaignStartNotBefore(campaign, approval);
   if (firstSendAt !== null && firstSendAt > Date.now()) {
     if (campaign && (!campaign.approvalId || campaign.approvalId === approval.id) &&
@@ -53499,7 +53536,7 @@ async function executeCampaignUnderBinding(approval, options, campaignId) {
         return { campaignResult: campaignChannelNotApproved() };
       }
       const latestLeads = getApprovalCampaignLeads(latestApproval);
-      if (!latestLeads.length || JSON.stringify(latestLeads) !== JSON.stringify(leads)) {
+      if (JSON.stringify(latestLeads) !== JSON.stringify(leads)) {
         return { campaignResult: campaignAudienceNotApproved() };
       }
       const latestFirstSend = getCampaignStartNotBefore(latestCampaign, latestApproval);

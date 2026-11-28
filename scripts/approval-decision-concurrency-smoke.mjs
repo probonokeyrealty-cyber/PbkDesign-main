@@ -497,7 +497,10 @@ try {
 
   await test('An active campaign holds newly added leads for approval', async () => {
     const id = `campaign-draft-${randomUUID()}`;
-    await createDraft({}, id, { channel: 'sms' });
+    await createDraft({}, id, {
+      channel: 'sms',
+      selectedLeads: [{ leadId: id, leadName: 'Fictional first recipient', phone: '+12025550106' }],
+    });
     const path = `/api/campaigns/${id}`;
     const { approval: start } = await request(`${path}/approval`, 'POST', {});
     assert.equal((await decide(start.id)).campaignResult.result, 'queued_for_worker');
@@ -509,7 +512,15 @@ try {
     assert.equal(addition.status, 'pending');
     assert.equal(leads.find((lead) => lead.leadId === leadId)?.status, 'pending_approval');
     assert.equal((await decide(addition.id)).campaignResult.ok, true);
-    assert.equal((await request(path)).leads.find((lead) => lead.leadId === leadId)?.status, 'pending');
+    const approvedLead = (await request(path)).leads.find((lead) => lead.leadId === leadId);
+    assert.equal(approvedLead.status, 'pending');
+    assert.equal(approvedLead.metadata.campaignRecipientApprovalId, addition.id);
+    for (const action of ['pause', 'resume']) {
+      const { approval } = await request(`${path}/actions`, 'POST', { action });
+      assert.equal((await decide(approval.id)).campaignResult.ok, true);
+    }
+    const { run } = await runDue({ dryRun: true });
+    assert(run.processed.some((step) => step.campaignId === id && step.leadId === leadId && step.dryRun));
     await request(path, 'PATCH', { status: 'paused' });
   });
 
@@ -531,7 +542,7 @@ try {
 
   await test('A missing or empty approved audience never falls back to saved leads', async () => {
     const before = providerRequests;
-    for (const selectedLeads of [undefined, [], [null]]) {
+    for (const selectedLeads of [undefined, [], [null], [{}], [{ email: 'qa@example.invalid' }, null]]) {
       const { campaign } = await createDraft();
       const { approval } = await request('/api/approvals', 'POST', {
         type: 'campaign',
@@ -544,6 +555,28 @@ try {
       assert.equal(campaignResult.providerAttempted, false);
     }
     assert.equal(providerRequests, before);
+  });
+
+  await test('The phone worker skips a campaign lead missing from its approved audience', async () => {
+    const id = `campaign-draft-${randomUUID()}`;
+    await createDraft({}, id, {
+      channel: 'sms',
+      selectedLeads: [{ leadId: id, leadName: 'Fictional attached lead', phone: '+12025550105' }],
+    });
+    const { approval } = await request('/api/approvals', 'POST', {
+      type: 'campaign',
+      approvalAction: 'start_campaign',
+      metadata: {
+        campaignId: id,
+        campaignChannel: 'sms',
+        selectedLeads: [{ leadId: 'other-review', leadName: 'Fictional approved lead', phone: '+12025550104' }],
+      },
+    });
+    assert.equal((await decide(approval.id)).campaignResult.result, 'queued_for_worker');
+    const { run } = await runDue({ dryRun: true });
+    assert(run.skipped.some((step) => step.campaignId === id && step.result === 'campaign_channel_not_approved'));
+    assert(!run.processed.some((step) => step.campaignId === id));
+    await request(`/api/campaigns/${id}`, 'PATCH', { status: 'paused' });
   });
 
   await test('An Instantly response without a campaign ID requires reconciliation and cannot re-dispatch', async () => {

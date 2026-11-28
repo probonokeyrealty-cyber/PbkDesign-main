@@ -676,7 +676,7 @@ databases:
   - name: pbk-openclaw-db
     databaseName: pbk_openclaw
     user: pbk_openclaw_user
-    plan: basic-1gb
+    plan: 1c-2g
     region: ohio
     postgresMajorVersion: "18"
     ipAllowList: []

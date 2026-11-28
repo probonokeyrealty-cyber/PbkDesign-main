@@ -181,13 +181,14 @@ function collectTimingV2(state, { now, policy, secret, revision }) {
       const nonOperational = safe && isNonOperationalAgentEvidence(record);
       // Unsigned classifications cannot suppress contradictory signed organic evidence.
       if (nonOperational && proof === undefined) { diagnostic.excludedRecords++; continue; }
-      const signedExpired = check.reason === 'time_expired';
+      const historical = check.reason === 'time_expired' || check.reason === 'revision_superseded';
+      if (historical) diagnostic.historicalTimingRecords = (diagnostic.historicalTimingRecords || 0) + 1;
       const valid = check.verified;
       const data = valid ? check.data : null;
       const classificationConflict = valid && nonOperational;
       const missingMilestones = valid && REQUIRED_AGENT_LATENCY_MILESTONES[data.channel].some(kind =>
         !Object.entries(TIMING_KINDS).some(([field, timingKind]) => timingKind === kind && Object.hasOwn(data.timings, field)));
-      const at = data?.completedAt || (signedExpired ? proof.completedAt : safe ? record.completedAt || record.completed_at
+      const at = data?.completedAt || (historical ? proof.completedAt : safe ? record.completedAt || record.completed_at
         || metadata.executionEvidence?.completedAt || record.updatedAt || record.updated_at || record.createdAt || record.created_at : '');
       const atMs = typeof at === 'string' ? Date.parse(at) : NaN;
       const rawStatus = safe ? record.status || record.result : null;
@@ -219,11 +220,12 @@ function collectTimingV2(state, { now, policy, secret, revision }) {
         diagnostics.push({ recordId: runId, reason, at: Number.isFinite(atMs) ? new Date(atMs).toISOString() : '' });
         const duration = safe ? record.latencyMs ?? record.latency_ms ?? record.durationMs ?? metadata.executionEvidence?.durationMs : null;
         if (latencyNumber(duration) !== null) (result.unverifiedLatencySamples[id] ||= []).push(latencyNumber(duration));
-        if (conflict || (valid && !success) || (!signedExpired && (proof !== undefined || !safe))) {
+        if (conflict || (valid && !success) || (!historical && (proof !== undefined || !safe))) {
           // Invalid signed claims stay blocking; never use an untrusted timestamp to age them out.
           observations.push({ timingV2: true, verified: false, recordId: runId, reason });
         }
       }
+      if (historical) continue;
       const action = { status: success && !conflict ? 'success' : status === 'failed' ? 'failure' : 'unverified',
         at: Number.isFinite(atMs) ? new Date(atMs).toISOString() : '', recordId: runId,
         source: valid ? 'signed_timing_v2' : '', ...(valid ? { proof: { ...data, signature }, binding: { agentId: id, runId } } : {}) };

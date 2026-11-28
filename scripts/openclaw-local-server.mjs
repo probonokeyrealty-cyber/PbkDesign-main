@@ -12049,7 +12049,8 @@ async function persistCampaignRecord(campaign = {}, { expected } = {}) {
   const pool = getPgPool();
   if (!pool || !campaign.id) return false;
   const channel = normalizeCampaignChannel(campaign.channel || 'email');
-  const dbChannel = ['email', 'call', 'sms', 'mixed'].includes(channel) ? channel : 'mixed';
+  const dbChannel = channel === 'contract' ? 'mixed' : channel;
+  const expectedChannel = normalizeCampaignChannel(expected?.channel);
   try {
     const result = await pool.query(
       `INSERT INTO public.campaigns (
@@ -12093,11 +12094,13 @@ async function persistCampaignRecord(campaign = {}, { expected } = {}) {
         AND campaigns.pending_action IS NOT DISTINCT FROM $28::text
         AND campaigns.approval_status IS NOT DISTINCT FROM $29::text
         AND campaigns.schedule = $30::jsonb
+        AND campaigns.channel = $31::text
       )`,
       [campaign.id, campaign.name || 'Untitled campaign', dbChannel, campaign.provider || getCampaignProvider(channel), normalizeCampaignStatus(campaign.status || 'draft'), campaign.templateId || campaign.template_id || null, campaign.leadSource || campaign.lead_source || null, JSON.stringify(campaign.leadFilter || campaign.lead_filter || {}), JSON.stringify(campaign.schedule || {}), JSON.stringify(campaign.sequence || {}), JSON.stringify(campaign.metrics || {}), campaign.approvalId || campaign.approval_id || null, campaign.approvalStatus || campaign.approval_status || null, campaign.pendingAction || campaign.pending_action || null, campaign.executionId || campaign.execution_id || null, campaign.providerCampaignId || campaign.provider_campaign_id || null, campaign.lastWorkerRunAt || campaign.last_worker_run_at || null, campaign.suppressionMode || campaign.suppression_mode || 'same_channel_active_campaigns', toNumber(campaign.conflictCount ?? campaign.conflict_count, 0), campaign.notes || null, campaign.createdBy || campaign.created_by || 'PBK Command Center', campaign.createdAt || campaign.created_at || isoNow(), campaign.updatedAt || campaign.updated_at || isoNow(), campaign.archivedAt || campaign.archived_at || null,
         Boolean(expected), expected?.approvalId || expected?.approval_id || null,
         expected ? normalizeCampaignStatus(expected.status) : null, expected?.pendingAction || expected?.pending_action || null,
-        expected?.approvalStatus || expected?.approval_status || null, JSON.stringify(expected?.schedule || {})]
+        expected?.approvalStatus || expected?.approval_status || null, JSON.stringify(expected?.schedule || {}),
+        expectedChannel === 'contract' ? 'mixed' : expectedChannel]
     );
     return result.rowCount === 1;
   } catch (error) {
@@ -51853,6 +51856,15 @@ function getCampaignOutreachChannel(value) {
   return ['email', 'sms', 'call'].includes(channel) ? channel : null;
 }
 
+function campaignProviderWritesDisabled() {
+  return {
+    ok: false,
+    result: 'provider_writes_disabled',
+    reason: 'Provider writes are disabled by the PBK kill switch.',
+    providerAttempted: false,
+  };
+}
+
 function isPhoneCampaignProviderReady(channel) {
   const telnyx = getTelnyxProviderMeta();
   return channel === 'sms' ? telnyx.messagingReady : telnyx.voiceReady;
@@ -51862,7 +51874,7 @@ function campaignChannelNotApproved() {
   return {
     ok: false,
     result: 'campaign_channel_not_approved',
-    error: 'A campaign needs an approved start for its current channel: email, SMS, or call.',
+    error: 'A campaign needs an approved start for its current email, SMS, or call channel. If an existing launch card does not match, save a new draft and request approval.',
     providerAttempted: false,
   };
 }
@@ -51919,8 +51931,12 @@ async function prepareCampaignApproval(campaignId, params) {
   const normalizedAction = normalizeCampaignApprovalAction({ approvalAction: action });
   if (normalizedAction === 'campaign_resume' && isCampaignTerminal(campaign)) return blockedCampaignStart();
   if (normalizedAction === 'start_campaign') {
-    if (!getCampaignOutreachChannel(campaign.channel)) return campaignChannelNotApproved();
+    const channel = getCampaignOutreachChannel(campaign.channel);
+    if (!channel) return campaignChannelNotApproved();
     const execution = findCampaignStartExecution(campaignId);
+    if (channel !== 'email' && (campaign.providerCampaignId || execution?.instantly?.endpoint)) {
+      return campaignChannelNotApproved();
+    }
     if (campaign.providerCampaignId || execution) {
       const started = campaign.providerCampaignId || execution?.instantly?.ok || execution?.status === 'provider-started';
       return {
@@ -51943,6 +51959,9 @@ async function prepareCampaignApproval(campaignId, params) {
     const pending = approvals.find((item) => item.status === 'pending');
     const approval = current?.status === 'approved' && campaign.pendingAction ? current : pending;
     if (approval) {
+      if (getCampaignOutreachChannel(approval.metadata?.campaignChannel) !== channel) {
+        return campaignChannelNotApproved();
+      }
       const scheduled = approval.status === 'approved' && getCampaignStartNotBefore(campaign, approval) !== null;
       return {
         ok: true,
@@ -52260,7 +52279,9 @@ function countCampaignEventsToday(campaignId = '', now = new Date()) {
   const today = now.toISOString().slice(0, 10);
   return getCampaignEvents(campaignId).filter((event) => {
     const status = String(event.providerStatus || event.status || event.eventType || '').toLowerCase();
-    return getCampaignEventDay(event) === today && /sent|scheduled|queued|delivered|attempted|dialed|provider_managed/i.test(status);
+    return !['execution_started', 'approval_requested'].includes(event.eventType) &&
+      getCampaignEventDay(event) === today &&
+      /sent|scheduled|queued|delivered|attempted|dialed|provider_managed/i.test(status);
   }).length;
 }
 
@@ -52351,6 +52372,13 @@ function patchCampaignLead(leadId = '', patch = {}) {
   return next;
 }
 
+async function hasVerifiedCampaignPhoneContact(lead, phone) {
+  if (!lead.leadId || !phone) return false;
+  const { lead: savedLead, contactRestricted } = await loadSavedLeadReviewProfile(lead.leadId);
+  return Boolean(savedLead && !contactRestricted && phone === normalizePhone(savedLead.seller?.phone || savedLead.phone) &&
+    getAvaReviewContactStatus(savedLead) === 'recorded');
+}
+
 async function processCampaignLeadStep(campaign, lead, channel, options) {
   const now = options.now || new Date();
   const dryRun = Boolean(options.dryRun);
@@ -52419,6 +52447,10 @@ async function processCampaignLeadStep(campaign, lead, channel, options) {
     };
   }
 
+  if (getProviderKillSwitch().active) {
+    return campaignProviderWritesDisabled();
+  }
+
   let delivery = null;
   if (channel === 'email') {
     if (campaign.providerCampaignId) {
@@ -52467,50 +52499,59 @@ async function processCampaignLeadStep(campaign, lead, channel, options) {
       qa: execution.qaValidation?.qa || null,
       safety: execution.safetyValidation || null,
     };
-  } else if (channel === 'sms') {
-    const execution = await executeToolHandlerWithQa('telnyx_sms', {
+  } else {
+    const phone = normalizePhone(lead.phone);
+    const contactBlock = {
+      ok: false,
+      result: 'campaign_contact_unverified',
+      reason: 'The campaign phone number must match a saved lead with clear DNC status and recorded consent.',
+    };
+    if (!(await hasVerifiedCampaignPhoneContact(lead, phone))) return contactBlock;
+    if (!isPhoneCampaignProviderReady(channel)) {
+      return { ok: false, result: 'provider_missing', reason: 'The approved channel has no configured provider.' };
+    }
+    const text = buildCampaignOutboundText(campaign, lead, channel);
+    const toolName = channel === 'sms' ? 'telnyx_sms' : 'telnyx_call';
+    const params = {
       leadId: lead.leadId,
       leadName: lead.leadName,
       address: lead.address,
-      phone: lead.phone,
+      phone,
+      requireTcpaConsent: true,
+      tcpaConsent: 'yes',
       senderIdentityId: providerConfig.senderIdentityId,
       from: providerConfig.selectedFromNumber,
       fromNumber: providerConfig.selectedFromNumber,
-      body: buildCampaignOutboundText(campaign, lead, channel),
+      ...(channel === 'sms' ? { body: text } : { script: text }),
       campaignId: campaign.id,
       actor: 'Campaign worker',
-    }, 'campaign-due-worker');
-    delivery = {
-      ...execution.result,
-      qa: execution.qaValidation?.qa || null,
-      safety: execution.safetyValidation || null,
     };
-  } else if (channel === 'call') {
-    const execution = await executeToolHandlerWithQa('telnyx_call', {
-      leadId: lead.leadId,
-      leadName: lead.leadName,
-      address: lead.address,
-      phone: lead.phone,
-      senderIdentityId: providerConfig.senderIdentityId,
-      from: providerConfig.selectedFromNumber,
-      fromNumber: providerConfig.selectedFromNumber,
-      script: buildCampaignOutboundText(campaign, lead, channel),
-      campaignId: campaign.id,
-      record: true,
-      transcription: true,
-      actor: 'Campaign worker',
-    }, 'campaign-due-worker');
-    delivery = {
-      ...execution.result,
-      qa: execution.qaValidation?.qa || null,
-      safety: execution.safetyValidation || null,
-    };
-
+    // A shared claim covers overlapping workers and lost responses for the same touch.
+    const dispatch = await executeProviderActionWithSharedLease({
+      approvalId: `campaign-touch:${JSON.stringify([campaign.id, lead.id, toNumber(lead.touchIndex, 0)])}`,
+      toolName,
+      bindingHash: hashProviderActionContext({ channel, leadId: lead.leadId, phone }),
+      readWithLeaseClient: Boolean(DATABASE_URL),
+      execute: async (_context, leaseClient) => {
+        if (await getActiveCampaignApprovedChannel(campaign, lead, new Date(), leaseClient) !== channel) {
+          return { workerBlock: campaignChannelNotApproved() };
+        }
+        if (!(await hasVerifiedCampaignPhoneContact(lead, phone))) return { workerBlock: contactBlock };
+        if (getProviderKillSwitch().active) return { workerBlock: campaignProviderWritesDisabled() };
+        const execution = await executeToolHandlerWithQa(toolName, params, 'campaign-due-worker');
+        return { delivery: { ...execution.result, qa: execution.qaValidation?.qa, safety: execution.safetyValidation } };
+      },
+    });
+    if (!dispatch.value?.delivery) {
+      return dispatch.value?.workerBlock || dispatch.value?.providerActionResult ||
+        { ok: false, result: 'campaign_dispatch_unconfirmed', reason: 'The prior campaign touch needs reconciliation.' };
+    }
+    delivery = dispatch.value.delivery;
   }
 
   const live = Boolean(delivery?.telnyx?.live || delivery?.docusign?.live || delivery?.delivery?.live || delivery?.result === 'live');
   const simulated = Boolean(delivery?.telnyx?.simulated || delivery?.delivery?.live === false || delivery?.docusign?.configured === false);
-  const providerStatus = live && !simulated ? 'sent' : delivery?.blocked ? 'blocked' : delivery?.result === 'provider_missing' || simulated ? 'provider_missing' : delivery?.ok ? 'queued' : 'failed';
+  const providerStatus = delivery?.ok && live && !simulated ? 'sent' : delivery?.blocked ? 'blocked' : delivery?.result === 'provider_missing' || simulated ? 'provider_missing' : delivery?.ok ? 'queued' : 'failed';
   const nextLead = patchCampaignLead(lead.id, {
     status: providerStatus,
     touchIndex: providerStatus === 'sent' || providerStatus === 'queued' ? toNumber(lead.touchIndex, 0) + 1 : toNumber(lead.touchIndex, 0),
@@ -52640,14 +52681,46 @@ async function restoreScheduledCampaignBinding(approval, campaignId) {
   upsertById(state, 'campaigns', restored);
 }
 
-function getActiveCampaignApprovedChannel(campaign, approvalId) {
-  const bound = state.approvals.find((approval) => approval.id === approvalId);
-  if (bound?.type !== 'campaign' || bound.status !== 'approved' || getApprovalCampaignId(bound) !== campaign.id) return null;
+async function getActiveCampaignApprovedChannel(campaign, lead, now, leaseClient) {
+  const approvalId = campaign.approvalId || campaign.approval_id;
+  if ((IS_HOSTED && !DATABASE_URL) || normalizeCampaignStatus(campaign.status) !== 'active' || !approvalId ||
+      (campaign.approvalStatus || campaign.approval_status) !== 'approved') return null;
 
-  // Lifecycle approvals can replace the current binding, but cannot authorize a new outreach channel.
-  const execution = (state.campaignExecutions || []).find((item) => item.id === campaign.executionId && item.campaignId === campaign.id);
-  const start = execution ? state.approvals.find((approval) => approval.id === execution.approvalId) : bound;
-  if (start?.status !== 'approved' || !isCampaignStartApproval(start) || getApprovalCampaignId(start) !== campaign.id) return null;
+  let start;
+  if (DATABASE_URL) {
+    const query = leaseClient ? leaseClient.query.bind(leaseClient) : queryPgRows;
+    const { rows } = await query(
+      `SELECT a.type, a.status, a.payload, c.schedule
+       FROM public.campaigns c
+       JOIN public.campaign_leads l ON l.campaign_id = c.id AND l.id = $2
+       JOIN public.approvals b ON b.id = c.approval_id
+       LEFT JOIN public.campaign_executions e ON e.id = c.execution_id AND e.campaign_id = c.id
+       JOIN public.approvals a ON a.id = COALESCE(e.approval_id, b.id) AND a.workspace_id = b.workspace_id
+       WHERE c.id = $1 AND c.status = 'active' AND c.channel = $3
+         AND c.approval_id = $4 AND c.approval_status = 'approved'
+         AND c.provider_campaign_id IS NOT DISTINCT FROM $5::text
+         AND b.status = 'approved' AND b.type = 'campaign'
+         AND COALESCE(NULLIF(b.payload #>> '{metadata,campaignId}', ''),
+                      NULLIF(b.payload #>> '{metadata,campaign_id}', ''),
+                      b.payload ->> 'campaignId') = c.id
+         AND l.touch_index = $6 AND l.status = $7
+         AND COALESCE(l.phone, '') = $8 AND COALESCE(l.email, '') = $9`,
+      [campaign.id, lead.id, getCampaignOutreachChannel(campaign.channel), approvalId, campaign.providerCampaignId || null,
+        toNumber(lead.touchIndex, 0), lead.status, lead.phone || '', lead.email || '']
+    ).catch(() => ({ rows: [] }));
+    const row = rows[0];
+    if (!row || getCampaignStartNotBefore({ schedule: row.schedule }) > now.getTime()) return null;
+    start = normalizePgApprovalRecord(row);
+  } else {
+    const bound = state.approvals.find((approval) => approval.id === approvalId);
+    if (bound?.type !== 'campaign' || bound.status !== 'approved' || getApprovalCampaignId(bound) !== campaign.id) return null;
+
+    // Lifecycle approvals can replace the current binding, but cannot authorize a new outreach channel.
+    const execution = (state.campaignExecutions || []).find((item) => item.id === campaign.executionId && item.campaignId === campaign.id);
+    start = execution ? state.approvals.find((approval) => approval.id === execution.approvalId) : bound;
+  }
+  if (start?.status !== 'approved' || !isCampaignStartApproval(start) || getApprovalCampaignId(start) !== campaign.id ||
+      getCampaignStartNotBefore(campaign, start) > now.getTime()) return null;
 
   const channel = getCampaignOutreachChannel(start.metadata?.campaignChannel);
   return channel === getCampaignOutreachChannel(campaign.channel) && (!campaign.providerCampaignId || channel === 'email')
@@ -52713,12 +52786,6 @@ async function runCampaignSchedulerPass(options) {
       });
       continue;
     }
-    const channel = getActiveCampaignApprovedChannel(campaign, approvalId);
-    if (!channel) {
-      const blocked = campaignChannelNotApproved();
-      skipped.push({ campaignId: campaign.id, status, result: blocked.result, reason: blocked.error });
-      continue;
-    }
     const dailyCap = getCampaignDailyCap(campaign);
     const usedToday = countCampaignEventsToday(campaign.id, now);
     if (usedToday >= dailyCap) {
@@ -52740,11 +52807,19 @@ async function runCampaignSchedulerPass(options) {
         });
         break;
       }
-      const result = await processCampaignLeadStep(campaign, lead, channel, {
-        now,
-        dryRun,
-        allowProviderWrites,
+      const result = await queueCampaignOperation(`binding:${campaign.id}`, async () => {
+        const latest = (state.campaigns || []).find((item) => item.id === campaign.id);
+        const currentLead = getCampaignLeads(campaign.id).find((item) => item.id === lead.id);
+        if (!currentLead || isCampaignLeadTerminal(currentLead)) return null;
+        const channel = latest && await getActiveCampaignApprovedChannel(latest, currentLead, now);
+        if (!channel) return campaignChannelNotApproved();
+        return processCampaignLeadStep(latest, currentLead, channel, { now, dryRun, allowProviderWrites });
       });
+      if (!result) continue;
+      if (result.result === 'campaign_channel_not_approved') {
+        skipped.push({ campaignId: campaign.id, status, result: result.result, reason: result.error });
+        break;
+      }
       processed.push({
         campaignId: campaign.id,
         campaignName: campaign.name,
@@ -53333,6 +53408,9 @@ async function executeCampaignUnderBinding(approval, options, campaignId) {
   }
   const existing = (state.campaignExecutions || []).find((item) => item.approvalId === approval.id) ||
     findCampaignStartExecution(campaignId);
+  if (channel !== 'email' && (campaign?.providerCampaignId || existing?.instantly?.endpoint)) {
+    return campaignChannelNotApproved();
+  }
   if (existing || campaign?.providerCampaignId) {
     const started = campaign?.providerCampaignId || existing?.instantly?.ok || existing?.status === 'provider-started';
     return {
@@ -53371,6 +53449,7 @@ async function executeCampaignUnderBinding(approval, options, campaignId) {
     return scheduledCampaignStart(firstSendAt);
   }
 
+  if (channel === 'email' && getProviderKillSwitch().active) return campaignProviderWritesDisabled();
   const workspaceId = approval.workspaceId || approval.workspace_id || 'pbk';
   const leads = getApprovalCampaignLeads(approval);
   const canStart = channel === 'email'
@@ -53412,6 +53491,9 @@ async function executeCampaignUnderBinding(approval, options, campaignId) {
       if (DATABASE_URL) {
         const blocked = await checkDurableCampaignStart(leaseClient, latestApproval, latestCampaign, campaignId, workspaceId);
         if (blocked) return { campaignResult: { ...blocked, providerAttempted: false, reconciliationRequired: true } };
+      }
+      if (channel === 'email' && getProviderKillSwitch().active) {
+        return { campaignResult: campaignProviderWritesDisabled() };
       }
       return {
         campaignResult: await startApprovedCampaign(latestApproval, options, leads, latestCampaign?.approvalId, channel),
@@ -53504,7 +53586,7 @@ async function startApprovedCampaign(approval, options, leads, boundApprovalId, 
       eventType: 'execution_started',
       channel,
       provider,
-      providerStatus: result,
+      providerStatus: result === 'queued_for_worker' ? 'worker_ready' : result,
       payload: {
         executionId: execution.id,
         providerCampaignId,
@@ -54039,8 +54121,9 @@ function buildSlackApprovalBlocks(approval = {}) {
   const amount = toNumber(approval.offerPrice, 0) ? currency(approval.offerPrice) : 'n/a';
   const isNegotiation = approval.type === 'negotiation' || approval.metadata?.kind === 'negotiation';
   const campaignName = approval.metadata?.campaignName || approval.metadata?.campaignId || '';
+  const campaignChannel = isCampaignStartApproval(approval) && getCampaignOutreachChannel(approval.metadata?.campaignChannel);
   const actionCopy = getSlackApprovalActionCopy(approval);
-  const summary = [`*Seller:* ${compactSlackText(approval.leadName, 'Unknown seller')}`, `*Property:* ${compactSlackText(approval.address, 'Unknown property')}`, `*Action:* ${actionLabel}`, campaignName ? `*Campaign:* ${compactSlackText(campaignName)}` : '', amount !== 'n/a' ? `*Offer:* ${amount}` : ''].filter(Boolean).join('\n');
+  const summary = [`*Seller:* ${compactSlackText(approval.leadName, 'Unknown seller')}`, `*Property:* ${compactSlackText(approval.address, 'Unknown property')}`, `*Action:* ${actionLabel}`, campaignName ? `*Campaign:* ${compactSlackText(campaignName)}` : '', campaignChannel ? `*Channel:* ${campaignChannel.toUpperCase()}` : '', amount !== 'n/a' ? `*Offer:* ${amount}` : ''].filter(Boolean).join('\n');
   const notes = compactSlackText(approval.notes || approval.metadata?.statusMessage || '');
   if (isNegotiation) {
     const repairBreakdown = compactSlackText(approval.metadata?.repairBreakdown || '', 'No line-item repairs recorded yet.');

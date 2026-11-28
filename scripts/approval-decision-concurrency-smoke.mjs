@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,25 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const stateDir = await mkdtemp(join(tmpdir(), 'pbk-approval-qa-'));
+const deniedLeadId = 'qa-denied-contact';
+const deniedPhone = '+12025550109';
+const consentedPhone = '+12025550108';
+const consentedLeadId = 'qa-verified-contact';
+await writeFile(join(stateDir, 'openclaw-state.json'), JSON.stringify({
+  leadImports: [{
+    id: deniedLeadId,
+    leadId: deniedLeadId,
+    seller: { name: 'Fictional seller', phone: deniedPhone },
+    compliance: { dncStatus: 'clear', tcpaConsent: 'denied' },
+  }, {
+    id: consentedLeadId,
+    leadId: consentedLeadId,
+    seller: { name: 'Fictional seller', phone: consentedPhone },
+    compliance: { dncStatus: 'clear', tcpaConsent: 'yes' },
+  }],
+}));
 let providerRequests = 0;
+let phoneProviderAttempts = 0;
 const slackUpdates = [];
 const provider = createServer(async (req, res) => {
   assert.equal(req.method, 'POST');
@@ -60,6 +78,7 @@ globalThis.fetch = (target, options) => {
   if (url.href === 'https://slack.com/api/chat.update') {
     return realFetch(${JSON.stringify(providerUrl + '/fixture/slack-update')}, options);
   }
+  if (url.hostname === 'api.telnyx.com') process.send('phone-provider-attempt');
   if (url.origin !== ${JSON.stringify(providerUrl)}) {
     throw new Error('Non-fixture HTTP is disabled in approval QA');
   }
@@ -91,6 +110,9 @@ const child = spawn(process.execPath, [
   stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
 });
 const closed = once(child, 'close');
+child.on('message', (message) => {
+  if (message === 'phone-provider-attempt') phoneProviderAttempts++;
+});
 let stderr = '';
 child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-3000); });
 const origin = `http://127.0.0.1:${port}`;
@@ -388,7 +410,7 @@ try {
 
     for (const [index, channel] of ['sms', 'call'].entries()) {
       const id = `campaign-draft-${randomUUID()}`;
-      const { campaign } = await createDraft({}, id, {
+      const { campaign } = await createDraft({ dailyCap: 1 }, id, {
         channel,
         selectedLeads: [{
           leadId: id,
@@ -424,6 +446,52 @@ try {
       assert.equal(providerRequests, before);
       await request(path, 'PATCH', { status: 'paused' });
     }
+  });
+
+  await test('An approved phone campaign cannot contact a saved lead with denied consent', async () => {
+    const before = phoneProviderAttempts;
+    const id = `campaign-draft-${randomUUID()}`;
+    const { campaign } = await createDraft({}, id, {
+      channel: 'sms',
+      selectedLeads: [{ leadId: deniedLeadId, leadName: 'Fictional seller', phone: deniedPhone }],
+    });
+    const path = `/api/campaigns/${campaign.id}`;
+    const { approval } = await request(`${path}/approval`, 'POST', {});
+    assert.equal((await decide(approval.id)).campaignResult.result, 'queued_for_worker');
+    const { run } = await runDue({ dryRun: false, confirmProviderWrites: true });
+    assert(run.processed.some((step) => step.campaignId === id && step.result === 'campaign_contact_unverified'));
+    assert.equal(phoneProviderAttempts, before);
+    await request(path, 'PATCH', { status: 'paused' });
+  });
+
+  await test('A phone campaign honors the kill switch and fails closed without shared phone safety storage', async () => {
+    const before = phoneProviderAttempts;
+    const id = `campaign-draft-${randomUUID()}`;
+    await createDraft({ dailyCap: 1 }, id, {
+      channel: 'sms',
+      selectedLeads: [{ leadId: consentedLeadId, leadName: 'Fictional seller', phone: consentedPhone }],
+      sequence: { steps: [{ channel: 'call' }] },
+    });
+    const path = `/api/campaigns/${id}`;
+    const { approval } = await request(`${path}/approval`, 'POST', {});
+    assert.equal((await decide(approval.id)).campaignResult.result, 'queued_for_worker');
+    assert.equal((await request('/api/safety/kill-switch', 'POST', {})).ok, true);
+    try {
+      const { run } = await runDue({ dryRun: false, confirmProviderWrites: true });
+      assert(run.processed.some((step) => step.campaignId === id && step.result === 'provider_writes_disabled'));
+      assert.equal(phoneProviderAttempts, before);
+    } finally {
+      assert.equal((await request('/api/safety/kill-switch', 'POST', {
+        action: 'restore', confirm: 'RESTORE_PROVIDER_WRITES',
+      })).ok, true);
+    }
+    await runDue({ dryRun: false, confirmProviderWrites: true });
+    const { events } = await request(path);
+    const blocked = events.find((event) => event.campaignLeadId && event.payload?.delivery?.blocked);
+    assert.equal(blocked?.channel, 'sms');
+    assert.match(blocked?.payload?.delivery?.error || '', /Shared phone safety storage is unavailable/);
+    assert.equal(phoneProviderAttempts, before);
+    await request(path, 'PATCH', { status: 'paused' });
   });
 
   await test('An invalid or changed approved channel never starts outreach', async () => {

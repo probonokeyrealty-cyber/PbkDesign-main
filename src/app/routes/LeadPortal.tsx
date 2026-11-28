@@ -13,6 +13,7 @@ import '../../styles/fleet-context.css';
 import '../../styles/faster-triage.css';
 import { PbkDataSource } from '../../components/pbk/index';
 import { AvaLeadReviewCard } from '../components/leads/AvaLeadReviewCard';
+import { AvaAppointmentSetter } from '../components/leads/AvaAppointmentSetter';
 import { GhlLeadPipeline, type GhlPipeline } from '../components/leads/GhlLeadPipeline';
 import { LeadPortalContactability } from '../components/leads/LeadPortalContactability';
 import { LeadPortalHighLevelTasks } from '../components/leads/LeadPortalHighLevelTasks';
@@ -940,6 +941,7 @@ export function LeadPortal() {
           )}
           <LeadPortalDealContext lead={lead} />
           <LeadPortalContactability lead={lead} />
+          {!loading && lead.id === leadId && <AvaAppointmentSetter key={leadId} />}
           {!loading && lead.id === leadId && <LeadPortalHighLevelTasks key={leadId} leadId={leadId} />}
         </div>
       </div>

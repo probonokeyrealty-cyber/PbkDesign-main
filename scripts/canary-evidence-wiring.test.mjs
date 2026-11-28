@@ -252,8 +252,9 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Staff Ava reads the existing Today queue and plans from the same turn used for permission checks.
   // Ava Chat shares the staff portal's exact saved lead review and does not dispatch provider actions.
   // Fleet matches exact saved source records. Ava times the first safety-checked content emitted.
+  // Fleet verifies the exact committed source with a bounded Postgres read.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '895b5bc68b58076a7443f60944c631ad57a42666c3d2b47c7482c0154c79f922');
+    'c21432e8a49ded4264e8766ab9bf607c30b05483a0f204111a2bbc62a9fca9b2');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

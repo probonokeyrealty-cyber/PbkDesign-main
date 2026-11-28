@@ -658,7 +658,7 @@ async function findSourceEvent(client, event, { lock = false } = {}) {
   if (!event.sourceTable || !event.sourceId) return null;
   const result = await client.query(
     `
-      SELECT id, thread_id
+      SELECT ${lock && event.sourceTable === 'telnyx_message_receipts' ? '*' : 'id, thread_id'}
       FROM public.conversation_events
       WHERE workspace_id = $1
         AND source_table = $2

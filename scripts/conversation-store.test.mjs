@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 import { CONVERSATION_SCHEMA_SQL, ensureConversationSchema } from './conversation-schema.mjs';
+import { projectTelnyxSmsReceipt } from './conversation-live-projector.mjs';
 import {
   chooseSyncedLifecycle,
   createConversationStore,
@@ -3122,3 +3123,37 @@ describe('conversation store Postgres integration', () => {
     30_000
   );
 });
+
+postgresIntegrationTest('Telnyx receipt replay keeps the phone owner and cannot regress delivered to sent', async () => {
+  const { Pool } = await import('pg');
+  const pool = new Pool({ connectionString: process.env.PBK_TEST_DATABASE_URL });
+  const leadId = randomUUID();
+  const ownerLeadId = randomUUID();
+  const workspace = `receipt-${randomUUID()}`;
+  try {
+    await pool.query('CREATE TABLE IF NOT EXISTS public.lead_profiles (id TEXT PRIMARY KEY)');
+    await pool.query(CONVERSATION_SCHEMA_SQL);
+    await pool.query('INSERT INTO public.lead_profiles (id) VALUES ($1), ($2)', [leadId, ownerLeadId]);
+    const store = createConversationStore(pool);
+    const phone = '+16145550199';
+    const owner = await store.resolveThread({ workspaceId: workspace, leadId: ownerLeadId, phone });
+    const record = {
+      workspaceId: workspace, leadId, id: randomUUID(), providerMessageId: randomUUID(),
+      provider: 'Telnyx', channel: 'sms', direction: 'outbound', body: 'private', toPhone: phone,
+    };
+    const delivered = await projectTelnyxSmsReceipt(store, record, 'delivered');
+    const replay = await projectTelnyxSmsReceipt(store, record, 'sent');
+    expect(delivered.thread.leadId).toBe(leadId);
+    expect(replay.event.id).toBe(delivered.event.id);
+    expect(replay.event.status).toBe('delivered');
+    expect((await store.resolveThread({ workspaceId: workspace, phone })).id).toBe(owner.id);
+    expect((await store.listTimeline(owner.id, { workspaceId: workspace })).items).toEqual([]);
+    const { items } = await store.listTimeline(delivered.thread.id, { workspaceId: workspace });
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ body: 'Telnyx SMS receipt', recipientAddress: '', status: 'delivered' });
+  } finally {
+    await pool.query('DELETE FROM public.conversation_threads WHERE workspace_id = $1', [workspace]);
+    await pool.query('DELETE FROM public.lead_profiles WHERE id = ANY($1::text[])', [[leadId, ownerLeadId]]);
+    await pool.end();
+  }
+}, 30_000);

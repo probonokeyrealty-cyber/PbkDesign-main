@@ -3150,7 +3150,7 @@ postgresIntegrationTest('Telnyx receipt replay keeps the phone owner and cannot 
     expect((await store.listTimeline(owner.id, { workspaceId: workspace })).items).toEqual([]);
     const { items } = await store.listTimeline(delivered.thread.id, { workspaceId: workspace });
     expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({ body: 'Telnyx SMS receipt', recipientAddress: '', status: 'delivered' });
+    expect(items[0]).toMatchObject({ body: 'Telnyx SMS receipt', status: 'delivered', payload: { providerMessageId: record.providerMessageId, deliveryStatus: 'delivered' } });
   } finally {
     await pool.query('DELETE FROM public.conversation_threads WHERE workspace_id = $1', [workspace]);
     await pool.query('DELETE FROM public.lead_profiles WHERE id = ANY($1::text[])', [[leadId, ownerLeadId]]);

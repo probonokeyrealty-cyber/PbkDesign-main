@@ -632,7 +632,7 @@ function measureLatencyV2(observations, options, nowMs, minSamples, agentId) {
     const runId = row.recordId;
     const check = verifyAgentTimingProof(row.proof, { secret: options.timingEvidenceSecret, revision: options.revision,
       policy: options.latencyPolicy, agentId, runId, now: nowMs });
-    if (check.reason === 'time_expired') { ignored++; continue; }
+    if (check.reason === 'time_expired' || check.reason === 'revision_superseded') { ignored++; continue; }
     if (!check.verified) { invalid++; blockers.push('latency_proof_invalid'); continue; }
     const data = check.data;
     const age = nowMs - Date.parse(data.completedAt);

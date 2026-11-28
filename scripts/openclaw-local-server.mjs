@@ -22917,7 +22917,21 @@ function buildCallFailureAnalysis(call = {}, params = {}) {
 async function analyzeRecentAvaCalls(params = {}) {
   const limit = Math.max(1, Math.min(80, Math.round(toNumber(params.limit || params.count, 12))));
   const scope = controlledExecution.getStore();
-  const calls = sortNewest(state.calls || []).filter(call => !scope || call.id === scope.fixture.callId).slice(0, limit);
+  const callId = String(params.callId || params.call_id || '').trim();
+  const leadId = String(params.leadId || params.lead_id || '').trim();
+  const targets = sortNewest(state.calls || []);
+  const calls = scope
+    ? targets.filter(call => call.id === scope.fixture.callId).slice(0, 1)
+    : callId
+      ? targets.filter(call => call.id === callId && (!leadId || call.leadId === leadId)
+        && !isNonOperationalAgentEvidence(call)
+        && !/(?:^|[-_:])(canary|controlled|fixture|synthetic|smoke|diagnostic|test)(?:$|[-_:])/i.test(
+          [call.id, call.leadId, call.source].filter(Boolean).join('-'))
+        && getCallTranscriptTurns(call).some(turn => !isOperationalCallTranscriptNoise(turn.text))).slice(0, 1)
+      : targets.slice(0, limit);
+  if (!scope && callId && !calls.length) {
+    return { ok: false, result: 'saved_call_not_analyzable', analyzed: 0, analyses: [], providerWritesBlocked: true };
+  }
   const analyses = [];
   for (const call of calls) {
     const analysis = buildCallFailureAnalysis(call, params);

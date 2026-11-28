@@ -294,3 +294,37 @@ for (const [label, classify] of [
     assert(!s.evidence.latencyObservations.ava.some(row => row.recordId === controlled.id));
   });
 }
+
+test('authenticated proof from a prior release stays visible without blocking a current run', () => {
+  const previous = record('previous');
+  previous.metadata.timingProof = timing.buildAgentTimingProof({
+    secret, revision: '2'.repeat(40), policy: policyFor(), agentId: 'ava', runId: previous.id,
+    channel: 'chat', startedAt: now - 3000, completedAt: now,
+    timings: { firstTokenMs: 800, completionMs: 3000 }, answer: 'Previous answer',
+    provenance: 'organic', successful: true, origin: 'accepted_turn',
+  });
+  const current = record('current');
+  for (const records of [[previous, current], [current, previous]]) {
+    const s = setup(records);
+    assert.equal(measure(s).ready, true);
+    assert.equal(s.evidence.lastActions.ava.recordId, current.id);
+    assert.equal(s.evidence.diagnostics.ava.historicalTimingRecords, 1);
+    assert.equal(s.evidence.latencyDiagnostics.ava[0].reason, 'revision_superseded');
+    assert.equal(s.evidence.latencySamples.ava.length, 1);
+  }
+  assert.equal(measure(setup([previous])).ready, false);
+  const scoring = setup([current]);
+  scoring.options.latencyObservations.ava.push({
+    ...scoring.options.latencyObservations.ava[0], recordId: previous.id,
+    proof: previous.metadata.timingProof, binding: { agentId: 'ava', runId: previous.id },
+  });
+  assert.equal(measure(scoring).ready, true);
+  assert.equal(measure(scoring).agents[0].metrics.latencyIgnoredObservations, 1);
+
+  const altered = clone(previous);
+  altered.metadata.timingProof.timings.firstTokenMs++;
+  const replay = { ...previous, id: 'copied-run' };
+  for (const row of [altered, replay]) {
+    assert(measure(setup([current, row])).agents[0].blockers.includes('latency_proof_invalid'));
+  }
+});

@@ -140,3 +140,35 @@ test('diagnostic and operational contexts with identical identities remain isola
     clearPBKIntelligenceContextSessions();
   }
 });
+
+test('Call Analyzer uses an exact owned saved conversation when an ID is supplied', async () => {
+  const source = readFileSync(new URL('./openclaw-local-server.mjs', import.meta.url), 'utf8');
+  const start = source.indexOf('async function analyzeRecentAvaCalls(');
+  const end = source.indexOf('function summarizeFailureTags(', start);
+  const real = { id: 'saved', leadId: 'lead-owned', transcript: [{ text: 'We are considering selling.' }] };
+  const canary = { ...real, id: 'saved-canary-run' };
+  const disconnected = { ...real, id: 'disconnected', transcript: [{ text: 'carrier diagnostic' }] };
+  const state = { calls: [canary, disconnected, real], callAnalyses: [] };
+  const stored = [];
+  const harness = vm.createContext({
+    state, sortNewest: rows => rows, toNumber: n => Number(n),
+    controlledExecution: { getStore: () => null }, isNonOperationalAgentEvidence,
+    getCallTranscriptTurns: call => call.transcript,
+    isOperationalCallTranscriptNoise: text => text === 'carrier diagnostic',
+    buildCallFailureAnalysis: call => ({ id: 'analysis-' + call.id, callId: call.id }),
+    upsertById() {}, persistCallAnalysisToPg: analysis => stored.push(analysis.callId),
+    limitStateArrays() {}, addActivity() {}, makeActivity: item => item,
+    persistState: async () => {}, summarizeFailureTags: () => [],
+  });
+  vm.runInContext(source.slice(start, end), harness);
+  const analyze = harness.analyzeRecentAvaCalls;
+  for (const request of [{ callId: 'missing' }, { callId: 'saved', leadId: 'different' },
+    { callId: canary.id, leadId: canary.leadId }, { callId: disconnected.id }]) {
+    assert.equal((await analyze(request)).result, 'saved_call_not_analyzable');
+  }
+  assert.deepEqual(stored, []);
+  const result = await analyze({ callId: real.id, leadId: real.leadId, limit: 20 });
+  assert.equal(result.analyzed, 1);
+  assert.equal(result.analyses[0].callId, real.id);
+  assert.deepEqual(stored, [real.id]);
+});

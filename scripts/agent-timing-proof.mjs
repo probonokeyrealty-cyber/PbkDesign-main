@@ -109,7 +109,8 @@ export function verifyAgentTimingProof(proof, { secret, revision, policy, agentI
   const completed = timeOf(data.completedAt);
   if (completed > now) return unverified('time_future');
   if (now - completed > MAX_AGE_MS) return unverified('time_expired');
-  if (proof.revision !== revision) return unverified('binding_mismatch');
+  // Only an authenticated proof can be identified as belonging to a prior release.
+  if (proof.revision !== revision) return unverified('revision_superseded');
   if (policy === null || !dataValid(data, policy)) return unverified('measurement_unverified');
   return { verified: true, reason: 'verified', data: JSON.parse(canonicalJson(data)) };
 }

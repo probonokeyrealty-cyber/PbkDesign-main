@@ -941,7 +941,9 @@ export function LeadPortal() {
           )}
           <LeadPortalDealContext lead={lead} />
           <LeadPortalContactability lead={lead} />
-          {!loading && lead.id === leadId && <AvaAppointmentSetter key={leadId} />}
+          {!loading && lead.id === leadId && (
+            <AvaAppointmentSetter key={leadId} leadId={leadId} leadName={lead.name} />
+          )}
           {!loading && lead.id === leadId && <LeadPortalHighLevelTasks key={leadId} leadId={leadId} />}
         </div>
       </div>

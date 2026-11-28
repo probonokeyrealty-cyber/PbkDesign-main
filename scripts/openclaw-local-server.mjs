@@ -159,6 +159,7 @@ import {
 } from './conversation-projector.mjs';
 import { createLiveConversationProjector, projectTelnyxSmsReceipt } from './conversation-live-projector.mjs';
 import { ensureConversationSchema } from './conversation-schema.mjs';
+import { ensureSetterHandoffSchema, setterHandoffRequest } from './setter-handoffs.mjs';
 import { createConversationStore as createConversationStoreBase } from './conversation-store.mjs';
 import { captureRuntimeSourceWriteBinding, runtimeSourceWriteReturning, recordRuntimeSourceEvidence } from './runtime-source-evidence.mjs';
 import {
@@ -8093,6 +8094,9 @@ async function ensurePbkOperationalTables(pool) {
       ON public.pbk_research_additive_provider_checks (tenant_id, additive_id, provider_id, created_at DESC);
   `);
   await ensureConversationSchema(pool);
+  await ensureSetterHandoffSchema(pool).catch((error) => {
+    console.warn('[postgres] setter handoff schema ensure skipped', error?.message || error);
+  });
   await ensureProviderActionDispatchSchemaCore(pool);
   await ensureBatchPhoneSchema(pool);
   await ensureRexLeadImportEventSchema(pool);
@@ -75009,6 +75013,31 @@ const server = createServer(async (request, response) => {
   try {
     if (shouldBlockForRuntimeStateBootstrap(request.method, pathname)) {
       sendRuntimeStateBootstrapUnavailable(response);
+      return;
+    }
+
+    const setterHandoffMatch = matchPath(pathname, '/api/ava/setter-handoffs/:id');
+    if (pathname === '/api/ava/setter-handoffs' || setterHandoffMatch) {
+      response.setHeader('Cache-Control', 'no-store');
+      const session = verifyTeamSessionToken(request.headers['x-pbk-team-token']);
+      try {
+        const method = request.method;
+        const result = await setterHandoffRequest(getPgPool(), {
+          method,
+          session,
+          id: setterHandoffMatch?.groups.id,
+          leadId: url.searchParams.get('leadId') || '',
+          body: session.ok && (method === 'POST' || method === 'PATCH') ? await readBody(request) : {},
+        });
+        json(response, result.status, result.body);
+      } catch (error) {
+        const status = Number(error?.statusCode) === 400 || Number(error?.statusCode) === 413
+          ? Number(error.statusCode) : 503;
+        json(response, status, {
+          ok: false,
+          error: status === 503 ? 'Shared Inbox handoffs are temporarily unavailable.' : 'Invalid handoff request.',
+        });
+      }
       return;
     }
 

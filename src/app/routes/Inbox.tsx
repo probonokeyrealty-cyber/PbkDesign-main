@@ -19,6 +19,7 @@ import {
 import { PbkDataSource } from '../../components/pbk/index';
 import { CompactPager, getPageSlice, OPERATOR_LIST_PAGE_SIZE } from '../components/CompactPager';
 import { InboxSignalLanes, type InboxSignalLane } from '../components/inbox/InboxSignalLanes';
+import { SetterHandoffInbox } from '../components/inbox/SetterHandoffInbox';
 import { beginInboxSubmission, isInboxSubmissionHeld } from '../components/inbox/inboxSubmission';
 import { useRuntimeSnapshot } from '../hooks/useRuntimeSnapshot';
 import {
@@ -1691,6 +1692,7 @@ export function Inbox() {
           </div>
         )}
 
+        <SetterHandoffInbox />
         <section className="pbk-inbox-layout">
           <InboxThreadRail
             stats={inboxStats}

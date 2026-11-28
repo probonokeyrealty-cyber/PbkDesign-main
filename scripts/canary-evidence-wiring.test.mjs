@@ -257,8 +257,9 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Staff approvals can refresh from the persisted pending queue independently of /state.
   // Exact SMS receipt repairs verify the stored approval and carrier record, without dispatch.
   // Verified outbound callbacks retain the original message lead instead of resolving the phone again.
+  // Campaign launch and worker dispatch use the exact approval channel. See the reviewed validation receipt.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '2706af230378a9b354057756a963fe09d0d85a717673fd262a95f0972c5bef9e');
+    '8463e63c29c1df16c3147c63ffc499db164e693717f1f83f7e4075574574f2a0');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

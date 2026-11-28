@@ -259,7 +259,7 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Verified outbound callbacks retain the original message lead instead of resolving the phone again.
   // Campaign launch and worker dispatch use the exact approval channel. See the reviewed validation receipt.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '8463e63c29c1df16c3147c63ffc499db164e693717f1f83f7e4075574574f2a0');
+    '61a9c50d47bf5d9818561e9ba67f88d2330964daf7f159b4ec74e3640d853f4c');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

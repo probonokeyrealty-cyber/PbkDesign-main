@@ -562,7 +562,7 @@ try {
     const approvedLead = { leadId: 'other-review', leadName: 'Fictional approved lead', phone: '+12025550104' };
     const { leads } = await request('/api/campaigns', 'POST', {
       id, name: 'Fictional audience mismatch', channel: 'sms',
-      selectedLeads: [{ leadId: id, leadName: 'Fictional attached lead', phone: '+12025550105' }, approvedLead],
+      selectedLeads: [approvedLead, { leadId: id, leadName: 'Fictional attached lead', phone: '+12025550105' }],
     });
     assert.deepEqual(leads.map(lead => lead.leadId), [id, approvedLead.leadId]);
     const { approval } = await request('/api/approvals', 'POST', {

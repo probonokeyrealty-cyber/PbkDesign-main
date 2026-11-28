@@ -30,11 +30,15 @@ const handoffsPath = '/api/ava/setter-handoffs';
 export const setterHandoffInbox = (id: string) =>
   `/inbox?setterHandoff=${encodeURIComponent(id)}#inbox-setter-handoffs`;
 
-export function listSetterHandoffs(leadId?: string, signal?: AbortSignal) {
-  return bridgeRequest<{ handoffs: SetterHandoff[] }>({
+export async function listSetterHandoffs(leadId?: string, signal?: AbortSignal) {
+  const result = await bridgeRequest<{ handoffs: SetterHandoff[] }>({
     path: leadId ? `${handoffsPath}?leadId=${encodeURIComponent(leadId)}` : handoffsPath,
     signal,
   });
+  if (!Array.isArray(result?.handoffs)) {
+    throw new Error('The bridge did not return appointment handoffs.');
+  }
+  return result;
 }
 
 export function readSetterHandoff(id: string, signal?: AbortSignal) {

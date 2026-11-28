@@ -46,15 +46,28 @@ function readinessFor(meta: Record<string, unknown> | undefined): ReadinessState
 
 function readinessForProvider(meta: Record<string, unknown> | undefined): ReadinessState {
   if (!meta) return 'unknown';
-  if (meta.ready || meta.configured || meta.deliveredToday !== undefined) return 'ready';
-  return readinessFor(meta);
+  if (typeof meta.voiceReady === 'boolean' || typeof meta.messagingReady === 'boolean') {
+    if (meta.voiceReady === true && meta.messagingReady === true) return 'ready';
+    if (meta.configured === true || meta.voiceReady === true || meta.messagingReady === true) {
+      return 'partial';
+    }
+    return 'missing';
+  }
+  if (meta.ready === true) return 'ready';
+  if (meta.configured === true) return 'partial';
+  if (meta.ready === false || meta.configured === false) return 'missing';
+  return 'unknown';
 }
 
 function describeProvider(meta: Record<string, unknown> | undefined) {
   const state = readinessForProvider(meta);
   if (state === 'unknown') return 'Status unavailable';
   if (state === 'ready') return 'Ready';
-  if (state === 'partial') return 'Connected, not tested';
+  if (state === 'partial') {
+    return meta?.ready === false || meta?.voiceReady === false || meta?.messagingReady === false
+      ? 'Setup incomplete'
+      : 'Configured';
+  }
   return 'Needs setup';
 }
 
@@ -145,7 +158,10 @@ type SettingsRuntimeCard = {
   savedCompletion?: { checked: boolean; completedAt: string | null };
 };
 
-type SettingsProvider = SettingsRuntimeCard & { id: keyof typeof PROVIDER_ICONS };
+type SettingsProvider = SettingsRuntimeCard & {
+  id: keyof typeof PROVIDER_ICONS;
+  note?: string;
+};
 
 type SettingsStat = {
   label: string;
@@ -153,6 +169,44 @@ type SettingsStat = {
   detail: string;
   tone?: 'sky' | 'lime' | 'amber';
 };
+
+type DiagnosticReport<T> = {
+  data: T | null;
+  checkedAt: string;
+  unavailable: boolean;
+};
+
+const EMPTY_REPORT = { data: null, checkedAt: '', unavailable: false };
+
+function updateDiagnosticReport<T extends { ok: boolean }>(
+  previous: DiagnosticReport<T>,
+  result: PromiseSettledResult<T>,
+  checkedAt: string
+): DiagnosticReport<T> {
+  if (result.status !== 'fulfilled' || result.value?.ok !== true) {
+    return { ...previous, unavailable: true };
+  }
+  return { data: result.value, checkedAt, unavailable: false };
+}
+
+function DiagnosticTime({ value }: { value: string }) {
+  return <time dateTime={value}>{new Date(value).toLocaleString()}</time>;
+}
+
+function PreviousDiagnosticNote({
+  label,
+  report,
+}: {
+  label: string;
+  report: DiagnosticReport<unknown>;
+}) {
+  if (!report.unavailable || !report.checkedAt) return null;
+  return (
+    <p className="pbk-settings-previous-report">
+      Last successful {label} report <DiagnosticTime value={report.checkedAt} />
+    </p>
+  );
+}
 
 function StatusDot({ state }: { state: ReadinessState }) {
   return (
@@ -251,7 +305,11 @@ function SettingsHero({
 function SettingsProviderCard({ card }: { card: SettingsProvider }) {
   const state = readinessForProvider(card.meta);
   const Icon = PROVIDER_ICONS[card.id];
-  const note = String(card.meta?.note || '');
+  const note = card.note || String(card.meta?.note || '');
+  const capabilities = [
+    typeof card.meta?.voiceReady === 'boolean' && (card.meta.voiceReady ? 'Calls ready' : 'Calls need setup'),
+    typeof card.meta?.messagingReady === 'boolean' && (card.meta.messagingReady ? 'SMS ready' : 'SMS needs setup'),
+  ].filter(Boolean);
   return (
     <section className="pbk-settings-provider-card">
       <div className="pbk-settings-provider-name">
@@ -260,6 +318,7 @@ function SettingsProviderCard({ card }: { card: SettingsProvider }) {
         </span>
         <div>
           <h3>{card.label}</h3>
+          {capabilities.length > 0 && <p>{capabilities.join(' · ')}</p>}
           {note && <p>{note}</p>}
         </div>
       </div>
@@ -375,12 +434,14 @@ function SettingsSafetyRail({ status }: { status: Record<string, unknown> }) {
 
 function buildFallbackReleaseStatus({
   error,
+  hasSnapshot,
   stateBackend,
   toolingCoreReady,
   toolingCoreTotal,
   metricsUrl,
 }: {
   error: string | null | undefined;
+  hasSnapshot: boolean;
   stateBackend: string;
   toolingCoreReady: number;
   toolingCoreTotal: number;
@@ -390,9 +451,9 @@ function buildFallbackReleaseStatus({
     {
       id: 'runtime-snapshot',
       label: 'Runtime snapshot',
-      status: error ? 'degraded' : 'configured',
-      ready: !error,
-      configured: true,
+      status: error ? 'degraded' : hasSnapshot ? 'configured' : 'unknown',
+      ready: hasSnapshot && !error,
+      configured: hasSnapshot,
       detail: error || stateBackend,
       source: 'GET /state',
     },
@@ -435,13 +496,13 @@ function buildFallbackReleaseStatus({
 }
 
 function SettingsReleasePanel({
-  releaseStatus,
+  report,
   fallback,
 }: {
-  releaseStatus: ReleaseStatusResponse | null;
+  report: DiagnosticReport<ReleaseStatusResponse>;
   fallback: ReleaseStatusResponse;
 }) {
-  const model = releaseStatus || fallback;
+  const model = report.data || fallback;
   const components = Array.isArray(model.components) ? model.components : [];
   const release = model.release || {};
   const summary = model.summary || {};
@@ -463,6 +524,10 @@ function SettingsReleasePanel({
         </div>
         <PbkDataSource endpoint="GET /api/release/status" status="ships" note={model.source} />
       </div>
+      <PreviousDiagnosticNote label="release" report={report} />
+      {!report.data && (
+        <p className="pbk-settings-previous-report">Showing limited checks from the runtime snapshot.</p>
+      )}
 
       <div className="grid gap-3 md:grid-cols-4">
         <div className="rounded-2xl border border-slate-800 bg-slate-950/50 p-3">
@@ -546,15 +611,26 @@ function SettingsReleasePanel({
 }
 
 function SettingsVectorCapacityPanel({
-  capacity,
+  report,
 }: {
-  capacity: VectorCapacityStatusResponse | null;
+  report: DiagnosticReport<VectorCapacityStatusResponse>;
 }) {
-  const summary = capacity?.summary || {};
-  const tables = Array.isArray(capacity?.tables) ? capacity.tables : [];
-  const recommendation = capacity?.recommendation;
-  const rexResearch = capacity?.rexResearch;
-  const embeddingProvider = capacity?.embeddingProvider || rexResearch?.provider;
+  const capacity = report.data;
+  if (!capacity) {
+    return (
+      <section className="pbk-settings-card">
+        <h2>Vector capacity</h2>
+        <p className="pbk-settings-diagnostic-empty">
+          {report.unavailable ? 'Report unavailable.' : 'Checking the vector catalog…'}
+        </p>
+      </section>
+    );
+  }
+  const summary = capacity.summary || {};
+  const tables = Array.isArray(capacity.tables) ? capacity.tables : [];
+  const recommendation = capacity.recommendation;
+  const rexResearch = capacity.rexResearch;
+  const embeddingProvider = capacity.embeddingProvider || rexResearch?.provider;
 
   return (
     <section className="pbk-settings-card">
@@ -570,29 +646,30 @@ function SettingsVectorCapacityPanel({
         <PbkDataSource
           endpoint="GET /api/vector/capacity"
           status="ships"
-          note={capacity?.source || 'waiting for Postgres catalog'}
+          note={capacity.source}
         />
       </div>
+      <PreviousDiagnosticNote label="vector" report={report} />
 
       <div className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
           <div className="pbk-kicker">Embedded rows</div>
           <strong className="mt-1 block text-xl text-sky-200">
-            {capacity ? formatCount(summary.estimatedEmbeddedRows) : '...'}
+            {formatCount(summary.estimatedEmbeddedRows)}
           </strong>
           <div className="mt-1 text-xs text-slate-400">catalog estimate</div>
         </div>
         <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
           <div className="pbk-kicker">Total storage</div>
           <strong className="mt-1 block text-xl text-slate-100">
-            {capacity ? formatBytes(summary.totalBytes) : '...'}
+            {formatBytes(summary.totalBytes)}
           </strong>
           <div className="mt-1 text-xs text-slate-400">tables and indexes</div>
         </div>
         <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
           <div className="pbk-kicker">Live backend</div>
           <strong className="mt-1 block text-xl text-emerald-200">
-            {String(capacity?.backend || 'checking')}
+            {String(capacity.backend || 'Not reported')}
           </strong>
           <div className="mt-1 text-xs text-slate-400">S3: backup only</div>
         </div>
@@ -731,10 +808,16 @@ export function Settings() {
   const [pendingAction, setPendingAction] = useState('');
   const [actionStatus, setActionStatus] = useState('');
   const [refreshingDecision, setRefreshingDecision] = useState(false);
-  const [releaseStatus, setReleaseStatus] = useState<ReleaseStatusResponse | null>(null);
-  const [observabilityStatus, setObservabilityStatus] =
-    useState<ObservabilityStatusResponse | null>(null);
-  const [vectorCapacity, setVectorCapacity] = useState<VectorCapacityStatusResponse | null>(null);
+  const diagnosticsSection = useRef<HTMLDetailsElement>(null);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [diagnosticsRequest, setDiagnosticsRequest] = useState(0);
+  const [checkingDiagnostics, setCheckingDiagnostics] = useState(false);
+  const [diagnostics, setDiagnostics] = useState<{
+    checkedAt: string;
+    release: DiagnosticReport<ReleaseStatusResponse>;
+    observability: DiagnosticReport<ObservabilityStatusResponse>;
+    vector: DiagnosticReport<VectorCapacityStatusResponse>;
+  }>({ checkedAt: '', release: EMPTY_REPORT, observability: EMPTY_REPORT, vector: EMPTY_REPORT });
   const [settingsAdminDecisionDraft, setSettingsAdminDecisionDraft] =
     useState<SettingsAdminDecisionDraft | null>(null);
 
@@ -759,6 +842,12 @@ export function Settings() {
   const toolingOptionalReady = toNumber(toolingSummary.optionalReadyCount);
   const toolingOptionalTotal = toNumber(toolingSummary.optionalCount);
   const metricsUrl = String(toolingSummary.metricsUrl || '').trim();
+  const observabilityStatus = diagnostics.observability.data;
+  const unavailableDiagnostics = [
+    diagnostics.release.unavailable && 'Release readiness',
+    diagnostics.observability.unavailable && 'Observability',
+    diagnostics.vector.unavailable && 'Vector capacity',
+  ].filter(Boolean);
   const observabilitySummary = observabilityStatus
     ? [
         observabilityStatus.enabled ? 'enabled' : 'disabled',
@@ -769,10 +858,28 @@ export function Settings() {
         .join(' - ')
     : '';
 
+  const documentDeliveries = quotas?.docs?.deliveredToday;
   const providerCards: SettingsProvider[] = [
-    { id: 'telnyx', label: 'Telnyx', meta: quotas?.telnyx || runtimeProviders.telnyx },
-    { id: 'instantly', label: 'Instantly', meta: quotas?.instantly || runtimeProviders.instantly },
-    { id: 'docs', label: 'Document Sends', meta: quotas?.docs },
+    {
+      id: 'telnyx',
+      label: 'Telnyx',
+      meta: runtimeProviders.telnyx || quotas?.telnyx,
+    },
+    {
+      id: 'instantly',
+      label: 'Instantly',
+      meta: runtimeProviders.instantly || quotas?.instantly,
+      note: String(quotas?.instantly?.note || ''),
+    },
+    {
+      id: 'docs',
+      label: 'Document Sends',
+      meta: runtimeProviders.docusign || quotas?.docs,
+      note: typeof documentDeliveries === 'number'
+        ? formatCount(documentDeliveries) + ' document ' +
+          (documentDeliveries === 1 ? 'delivery' : 'deliveries') + ' recorded today'
+        : undefined,
+    },
   ];
   const toolingCards: SettingsRuntimeCard[] = [
     {
@@ -879,6 +986,7 @@ export function Settings() {
   ];
   const releaseFallback = buildFallbackReleaseStatus({
     error,
+    hasSnapshot: Boolean(snapshot),
     stateBackend,
     toolingCoreReady,
     toolingCoreTotal,
@@ -892,52 +1000,27 @@ export function Settings() {
   }, [actionStatus]);
 
   useEffect(() => {
-    let cancelled = false;
-    fetchReleaseStatusRequest()
-      .then((response) => {
-        if (cancelled) return;
-        setReleaseStatus(response);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setReleaseStatus(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [stateBackend, toolingCoreReady, toolingCoreTotal]);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetchObservabilityStatusRequest()
-      .then((response) => {
-        if (cancelled) return;
-        setObservabilityStatus(response);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setObservabilityStatus(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [stateBackend]);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetchVectorCapacityStatusRequest()
-      .then((response) => {
-        if (cancelled) return;
-        setVectorCapacity(response);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setVectorCapacity(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [stateBackend]);
+    if (!diagnosticsOpen) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setCheckingDiagnostics(true);
+    void Promise.allSettled([
+      fetchReleaseStatusRequest(signal),
+      fetchObservabilityStatusRequest(signal),
+      fetchVectorCapacityStatusRequest(signal),
+    ]).then(([release, observability, vector]) => {
+      if (signal.aborted) return;
+      const checkedAt = new Date().toISOString();
+      setDiagnostics((previous) => ({
+        checkedAt,
+        release: updateDiagnosticReport(previous.release, release, checkedAt),
+        observability: updateDiagnosticReport(previous.observability, observability, checkedAt),
+        vector: updateDiagnosticReport(previous.vector, vector, checkedAt),
+      }));
+      setCheckingDiagnostics(false);
+    });
+    return () => controller.abort();
+  }, [diagnosticsOpen, diagnosticsRequest]);
 
   const confirmSettingsAdminDecision = (
     task: Record<string, unknown>,
@@ -964,6 +1047,7 @@ export function Settings() {
 
   const refreshSettings = async () => {
     setManualRefresh(true);
+    if (diagnosticsOpen && !checkingDiagnostics) setDiagnosticsRequest((request) => request + 1);
     try {
       await refresh();
     } catch {
@@ -1013,6 +1097,25 @@ export function Settings() {
 
       <SettingsStatRibbon stats={settingsStats} />
 
+      <nav className="pbk-settings-shortcuts" aria-label="Settings sections">
+        <a href="#settings-provider-title">Provider connections</a>
+        <a href="#settings-admin-title">Admin approvals</a>
+        <a href="#phone-numbers">Phone numbers</a>
+        <a
+          href="#settings-diagnostics"
+          onClick={(event) => {
+            const section = diagnosticsSection.current;
+            if (!section) return;
+            event.preventDefault();
+            section.open = true;
+            section.querySelector('summary')?.focus({ preventScroll: true });
+            section.scrollIntoView({ block: 'start' });
+          }}
+        >
+          Diagnostics
+        </a>
+      </nav>
+
       {actionStatus && (
         <div className="pbk-settings-status" aria-live="polite">
           {actionStatus}
@@ -1034,7 +1137,6 @@ export function Settings() {
             ))}
           </div>
         </section>
-        <PhoneNumbersPanel />
         <section
           className="pbk-settings-band pbk-settings-admin-card"
           aria-labelledby="settings-admin-title"
@@ -1094,16 +1196,49 @@ export function Settings() {
             )}
           </div>
         </section>
+        <PhoneNumbersPanel />
       </div>
 
-      <details className="pbk-settings-diagnostics">
-        <summary>
+      <details
+        id="settings-diagnostics"
+        ref={diagnosticsSection}
+        className="pbk-settings-diagnostics"
+        onToggle={(event) => setDiagnosticsOpen(event.currentTarget.open)}
+      >
+        <summary tabIndex={0}>
           <Activity size={17} aria-hidden="true" />
           <span>System diagnostics</span>
           <ChevronDown className="pbk-settings-chevron" size={16} aria-hidden="true" />
         </summary>
+        <div className="pbk-settings-diagnostic-controls">
+          <p role="status" aria-label="Diagnostic freshness">
+            {checkingDiagnostics || !diagnostics.checkedAt ? (
+              'Checking diagnostic reports…'
+            ) : (
+              <>
+                Last checked <DiagnosticTime value={diagnostics.checkedAt} />
+                {unavailableDiagnostics.map((label) => (
+                  <span className="pbk-settings-diagnostic-warning" key={String(label)}>
+                    {label} unavailable
+                  </span>
+                ))}
+              </>
+            )}
+          </p>
+          <button
+            type="button"
+            className="pbk-settings-refresh"
+            disabled={checkingDiagnostics || !diagnostics.checkedAt}
+            onClick={() => setDiagnosticsRequest((request) => request + 1)}
+          >
+            <RefreshCw size={15} aria-hidden="true" />
+            Refresh diagnostics
+          </button>
+        </div>
         <div className="pbk-settings-layout">
-          <SettingsReleasePanel releaseStatus={releaseStatus} fallback={releaseFallback} />
+          {diagnostics.checkedAt && (
+            <SettingsReleasePanel report={diagnostics.release} fallback={releaseFallback} />
+          )}
           <section className="pbk-settings-card span-2">
             <div className="pbk-settings-card-head">
               <h2>Agent tools</h2>
@@ -1123,8 +1258,12 @@ export function Settings() {
                     <ExternalLink size={13} aria-hidden="true" />
                   </a>
                 ) : (
-                  <strong>{observabilitySummary || 'Waiting for bridge connection'}</strong>
+                  <strong>
+                    {observabilitySummary ||
+                      (diagnostics.observability.unavailable ? 'Report unavailable' : 'Checking observability…')}
+                  </strong>
                 )}
+                <PreviousDiagnosticNote label="observability" report={diagnostics.observability} />
               </div>
               <PbkDataSource
                 endpoint="GET /api/observability/status"
@@ -1133,7 +1272,7 @@ export function Settings() {
               />
             </div>
           </section>
-          <SettingsVectorCapacityPanel capacity={vectorCapacity} />
+          <SettingsVectorCapacityPanel report={diagnostics.vector} />
           {snapshot && <SettingsSafetyRail status={status} />}
         </div>
         <SettingsSourceRail />

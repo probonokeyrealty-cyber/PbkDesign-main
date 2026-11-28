@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict';
+import { chromium, expect } from '@playwright/test';
+import { createServer, preview } from 'vite';
+
+process.env.PBK_DEV_BRIDGE_URL = 'http://127.0.0.1:1';
+const address = { host: '127.0.0.1', port: 0 };
+const usePreview = process.argv.includes('--preview');
+const vite = usePreview
+  ? await preview({ preview: address })
+  : await createServer({ server: address });
+const leadId = 'pbk-qa-setter-rehearsal';
+const lead = {
+  id: leadId,
+  leadId,
+  seller: { name: 'Synthetic Seller' },
+  property: { address: '14 Demo Oak Way', city: 'Example City', state: 'CA' },
+};
+let browser;
+try {
+  if (!usePreview) await vite.listen();
+  const origin = 'http://127.0.0.1:' + vite.httpServer.address().port;
+  browser = await chromium.launch({ channel: 'chrome' });
+  for (const width of [1280, 390]) {
+    const context = await browser.newContext({
+      viewport: { width, height: 900 },
+      serviceWorkers: 'block',
+    });
+    const writes = [],
+      external = [],
+      errors = [];
+    try {
+      await context.routeWebSocket('**/*', (socket) => socket.close());
+      await context.route('**/*', (route) => {
+        const req = route.request(),
+          url = new URL(req.url());
+        if (url.origin !== origin) {
+          external.push(url.origin);
+          return route.abort();
+        }
+        // The shell requests a read-stream session on boot. Keep the stream off in rehearsal tests.
+        if (url.pathname === '/api/state/stream/session')
+          return route.fulfill({ json: { ok: false } });
+        if (req.method() !== 'GET') {
+          writes.push(url.pathname);
+          return route.abort();
+        }
+        if (!/^\/(?:api\/|state$|health$|status$|events$)/.test(url.pathname))
+          return route.continue();
+        return route.fulfill({
+          json:
+            url.pathname === '/api/auth/team/status'
+              ? { ok: true, configured: false, authRequired: false }
+              : url.pathname.startsWith('/api/leads/' + leadId)
+                ? { ok: true, lead }
+                : { ok: true, items: [] },
+        });
+      });
+      await context.addInitScript((fixtureOrigin) => {
+        if (location.origin !== fixtureOrigin) return;
+        const config = { endpoint: fixtureOrigin, apiKey: 'sample-only' };
+        window.PBK = { openclaw: { getConfig: () => config } };
+        localStorage.setItem('pbk:local:openclaw-config', JSON.stringify(config));
+      }, origin);
+      const page = await context.newPage();
+      page.on('pageerror', (error) => errors.push(error.message));
+      await page.goto(origin + '/leads/' + leadId, {
+        waitUntil: 'domcontentloaded',
+        timeout: 90_000,
+      });
+      await expect(
+        page.getByRole('heading', { name: 'Synthetic Seller', exact: true })
+      ).toBeVisible({ timeout: 30000 });
+      const setter = page.getByRole('region', { name: 'Ava appointment setter' });
+      await setter.getByText('Start setter rehearsal').click();
+      await expect(setter.getByText('Ava rehearsal prompt')).toBeVisible();
+      const discovery = setter.getByRole('button', { name: 'Continue to discovery' });
+      await expect(discovery).toBeDisabled();
+      await setter.getByLabel('Right person and property confirmed').check();
+      await setter.getByLabel('No contact restriction in this scenario').check();
+      await setter.getByLabel('Seller agreed to talk').check();
+      await discovery.click();
+      await setter.getByLabel('Authority / decision-makers').fill('Seller and co-owner');
+      await setter.getByLabel('Need / reason for selling').fill('Wants a simpler move');
+      await setter.getByLabel('Timing / desired date').fill('Within 90 days');
+      await setter
+        .getByLabel('Condition, occupancy and top concern')
+        .fill('Occupied; concerned about repairs');
+      await setter.getByRole('button', { name: 'Review seller recap' }).click();
+      await expect(setter.getByText('Needs discovery', { exact: true })).toBeVisible();
+      await expect(setter.getByText('Seller and co-owner', { exact: true })).toBeVisible();
+      await setter.getByRole('button', { name: 'Correct the recap' }).click();
+      await setter.getByLabel('Timing / desired date').fill('Within 120 days');
+      await setter.getByRole('button', { name: 'Review seller recap' }).click();
+      await expect(setter.getByText('Within 120 days', { exact: true })).toBeVisible();
+      await setter.getByRole('button', { name: 'Confirm recap and continue' }).click();
+      await setter.getByLabel('Simulated outcome').selectOption('book');
+      await setter.getByLabel('Appointment date and time').fill('2030-02-10T14:30');
+      await setter.getByLabel('Time zone').selectOption('America/Los_Angeles');
+      await setter.getByLabel('Participants').fill('Seller, co-owner and PBK closer');
+      await setter.getByLabel('Who calls whom').fill('PBK closer calls seller');
+      assert.ok(
+        await setter.evaluate((element) => element.scrollWidth <= element.clientWidth),
+        'Booking form must fit its card'
+      );
+      const book = setter.getByRole('button', { name: 'Simulate booking' });
+      const agreement = setter.getByLabel('Seller explicitly agreed to this time and contact plan');
+      await expect(book).toBeDisabled();
+      await agreement.check();
+      await expect(book).toBeEnabled();
+      await setter.getByLabel('Appointment date and time').fill('2030-02-10T15:30');
+      await expect(agreement).not.toBeChecked();
+      await expect(book).toBeDisabled();
+      await agreement.check();
+      await book.click();
+      await expect(setter.getByText('Simulated booking only', { exact: true })).toBeVisible();
+      await expect(setter.getByText('2030-02-10 15:30 (America/Los_Angeles)')).toBeVisible();
+      await expect(setter.getByText('Ava owns the next step', { exact: true })).toBeVisible();
+      await expect(setter.getByText('Within 120 days', { exact: true })).toBeVisible();
+      await setter.getByRole('button', { name: 'Simulate closer acceptance' }).click();
+      await expect(setter.getByText('Closer owns the next step', { exact: true })).toBeVisible();
+      assert.ok(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+        'Viewport must not overflow'
+      );
+      await setter.getByRole('button', { name: 'Start over' }).click();
+      await setter.getByRole('button', { name: 'Stop rehearsal' }).click();
+      await expect(setter.getByText('Rehearsal stopped', { exact: true })).toBeVisible();
+      await expect(book).toHaveCount(0);
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 90_000 });
+      await expect(setter.getByRole('button', { name: 'Start setter rehearsal' })).toBeVisible();
+      assert.deepEqual(writes, [], 'The full rehearsal must make zero write requests');
+      assert.deepEqual(errors, []);
+      assert.ok(
+        external.every(
+          (origin) => !/ghl|highlevel|telnyx|twilio|calendar|leadconnector/i.test(origin)
+        )
+      );
+      console.log(
+        `Setter rehearsal passed at ${width} CSS px in Chrome (${usePreview ? 'built preview' : 'dev server'}). Zero writes.`
+      );
+    } finally {
+      await context.close();
+    }
+  }
+} finally {
+  await browser?.close();
+  await vite.close();
+}

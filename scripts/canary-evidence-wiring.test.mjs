@@ -251,8 +251,9 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Independent review adds exact-call terminal checks and preserves concurrent transcript updates.
   // Staff Ava reads the existing Today queue and plans from the same turn used for permission checks.
   // Ava Chat shares the staff portal's exact saved lead review and does not dispatch provider actions.
+  // Fleet matches exact saved source records. Ava times the first safety-checked content emitted.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '4d70b360b92cced0661cd357ccf97f179f53d1f80a9345445816178ef4c4c175');
+    '895b5bc68b58076a7443f60944c631ad57a42666c3d2b47c7482c0154c79f922');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

@@ -81,6 +81,9 @@ const child = spawn(process.execPath, [
     PBK_BRIDGE_API_KEY: apiKey,
     PBK_INSTANTLY_API_KEY: 'fake',
     PBK_INSTANTLY_BASE_URL: providerUrl,
+    PBK_TELNYX_API_KEY: 'fixture',
+    PBK_TELNYX_FROM_NUMBER: '+12025550100',
+    PBK_TELNYX_CONNECTION_ID: 'fixture-connection',
     PBK_SLACK_BOT_TOKEN: 'fixture',
     PBK_SLACK_SIGNING_SECRET: slackSigningKey,
     PBK_CAMPAIGN_WORKER_ENABLED: 'true',
@@ -101,12 +104,13 @@ async function request(path, method = 'GET', body) {
   return { status: res.status, ...(await res.json()) };
 }
 
-async function createDraft(schedule = {}, id = `campaign-draft-${randomUUID()}`) {
+async function createDraft(schedule = {}, id = `campaign-draft-${randomUUID()}`, overrides = {}) {
   const response = await request('/api/campaigns', 'POST', {
     id,
     name: 'Fixture draft',
     selectedLeads: [{ leadId: id, leadName: 'Fixture seller', email: 'qa@example.invalid' }],
     schedule,
+    ...overrides,
   });
   assert.equal(response.ok, true);
   assert.equal(response.campaign.id, id);
@@ -135,7 +139,7 @@ try {
   const approvalPath = `/api/approvals/${approvalId}`;
   assert.equal((await request('/api/approvals', 'POST', {
     id: approvalId, type: 'campaign', leadName: 'QA Lead',
-    metadata: { selectedLeads: [{ leadId: 'fixture', leadName: 'QA Lead', email: 'qa@example.invalid' }] },
+    metadata: { campaignChannel: 'email', selectedLeads: [{ leadId: 'fixture', leadName: 'QA Lead', email: 'qa@example.invalid' }] },
   })).ok, true);
   const first = request(approvalPath, 'PUT', { status: 'approved', actor: 'QA web' });
   for (let attempt = 0; providerRequests === 0; attempt++) {
@@ -214,7 +218,9 @@ try {
     assert.equal(original.ok, true);
     assert.equal(concurrentReplay.ok, true);
     assert.equal(concurrentReplay.approval.id, original.approval.id, 'Concurrent Start aliases must share one approval');
-    assert.equal((await decide(original.approval.id)).campaignResult.result, 'live');
+    const { campaignResult } = await decide(original.approval.id);
+    assert.equal(campaignResult.result, 'live');
+    assert.deepEqual(campaignResult.execution.steps.map((step) => step.channel), ['email']);
     const replay = await request('/api/campaigns', 'POST', {
       id: campaign.id,
       name: 'Stale retry name',
@@ -249,7 +255,7 @@ try {
       type: 'campaign',
       approvalAction: 'start_campaign',
       leadName: campaign.name,
-      metadata: { campaignId: campaign.id, selectedLeads: leads },
+      metadata: { campaignId: campaign.id, campaignChannel: 'email', selectedLeads: leads },
     })));
     const results = await Promise.all(approvals.map(({ approval }) => decide(approval.id)));
     assert.deepEqual(results.map(({ campaignResult }) => campaignResult.ok), [true, true]);
@@ -374,6 +380,68 @@ try {
     assert.equal(providerRequests, before);
   });
 
+  await test('Launch and worker honor a single approved SMS or call channel for a lead with email', async () => {
+    const before = providerRequests;
+    const clockUpdated = once(child, 'message');
+    child.send(Date.parse('2027-05-05T17:00:00Z'));
+    await clockUpdated;
+
+    for (const [index, channel] of ['sms', 'call'].entries()) {
+      const id = `campaign-draft-${randomUUID()}`;
+      const { campaign } = await createDraft({}, id, {
+        channel,
+        selectedLeads: [{
+          leadId: id,
+          leadName: 'Fictional seller',
+          email: `channel-${index}@example.invalid`,
+          phone: `+1202555010${index + 1}`,
+        }],
+        sequence: { steps: [{ channel: 'email' }] },
+      });
+      const path = `/api/campaigns/${campaign.id}`;
+      const { approval } = await request(`${path}/approval`, 'POST', {});
+      assert.equal(approval.metadata.campaignChannel, channel);
+      const premature = await request('/api/campaigns/execute-approved', 'POST', { approvalId: approval.id });
+      assert.equal(premature.result, 'queued_for_approval');
+
+      const { campaignResult } = await decide(approval.id);
+      assert.equal(providerRequests, before, 'Phone launch must never enroll email leads in Instantly');
+      assert.equal(campaignResult.result, 'queued_for_worker');
+      assert.deepEqual(campaignResult.execution.steps.map((step) => step.channel), [channel]);
+      assert.equal(campaignResult.execution.providerCampaignId, '');
+      const replay = await request('/api/campaigns/execute-approved', 'POST', { approvalId: approval.id });
+      assert.equal(replay.replayed, true);
+      assert.equal(replay.execution.id, campaignResult.execution.id);
+
+      const dryRun = await runDue({ dryRun: true });
+      assert(dryRun.run.processed.some((step) => step.campaignId === id && step.dryRun));
+      const { events } = await request(path);
+      assert.deepEqual(events.filter((event) => event.eventType === 'dry_run_due').map((event) => event.channel), [channel]);
+
+      await request(path, 'PATCH', { channel: 'email' });
+      const mismatched = await runDue({ dryRun: false, confirmProviderWrites: true });
+      assert(mismatched.run.skipped.some((step) => step.campaignId === id && step.result === 'campaign_channel_not_approved'));
+      assert.equal(providerRequests, before);
+      await request(path, 'PATCH', { status: 'paused' });
+    }
+  });
+
+  await test('An invalid or changed approved channel never starts outreach', async () => {
+    const before = providerRequests;
+    for (const campaignChannel of [undefined, 'mixed', 'invalid', 'sms']) {
+      const { campaign, leads } = await createDraft();
+      const { approval } = await request('/api/approvals', 'POST', {
+        type: 'campaign',
+        approvalAction: 'start_campaign',
+        metadata: { campaignId: campaign.id, campaignChannel, selectedLeads: leads },
+      });
+      const { campaignResult } = await decide(approval.id);
+      assert.equal(campaignResult.result, 'campaign_channel_not_approved');
+      assert.equal(campaignResult.providerAttempted, false);
+    }
+    assert.equal(providerRequests, before);
+  });
+
   await test('Ambiguous legacy start cards block without creating a provider dispatch', async () => {
     const before = providerRequests;
     const { campaign, leads } = await createDraft({}, 'legacy-fixture-campaign');
@@ -383,7 +451,7 @@ try {
         id: `${campaign.id}-${suffix}`,
         type: 'campaign',
         approvalAction: 'start_campaign',
-        metadata: { campaignId: campaign.id, selectedLeads: leads },
+        metadata: { campaignId: campaign.id, campaignChannel: 'email', selectedLeads: leads },
       });
       assert.equal(approval.metadata.campaignStartDispatchVersion, undefined);
       cards.push(approval);

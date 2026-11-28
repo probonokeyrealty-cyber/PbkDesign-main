@@ -24045,6 +24045,27 @@ function buildAvaScriptRotationSnapshot(params = {}) {
   };
 }
 
+function findRuntimeContextSourceEvidence({ leadId, callId, calls = [], leadImports = [], leads = [], now = Date.now() }) {
+  const recordId = callId || leadId;
+  if (!recordId) return null;
+  const records = callId ? calls : [...leadImports, ...leads];
+  let latest = -Infinity;
+  for (const record of records) {
+    if (!record) continue;
+    const recordLeadId = record.leadId || record.lead_id || (!callId ? record.id : '');
+    const matching = callId
+      ? (record.id || record.callId || record.call_id) === callId && (!leadId || recordLeadId === leadId)
+      : recordLeadId === leadId;
+    if (!matching || isNonOperationalAgentEvidence(record)) continue;
+    const timestamp = record.updatedAt || record.updated_at;
+    const at = typeof timestamp === 'string' ? Date.parse(timestamp) : NaN;
+    if (Number.isFinite(at) && at <= now && at > latest) latest = at;
+  }
+  return Number.isFinite(latest)
+    ? { kind: callId ? 'runtime_call_record' : 'runtime_lead_record', recordId, at: new Date(latest).toISOString() }
+    : null;
+}
+
 function buildRuntimePBKIntelligenceContext(params = {}) {
   ensureAgentFleetCollections();
   const session = params.session || {};
@@ -24052,15 +24073,10 @@ function buildRuntimePBKIntelligenceContext(params = {}) {
   // Caller timestamps and packet creation are not authoritative source reads.
   const callId = contextCall.id || contextCall.callId || session.callId || params.callId || '';
   const leadId = contextCall.leadId || session.leadId || params.leadId || '';
-  const sourceRecord = callId
-    ? (state.calls || []).find((item) => item.id === callId && (!leadId || item.leadId === leadId))
-    : [...(state.leadImports || []), ...(state.leads || [])].find((item) => item.id === leadId);
-  const sourceAt = sourceRecord && !isNonOperationalAgentEvidence(sourceRecord)
-    ? sourceRecord.updatedAt || sourceRecord.updated_at || null : null;
-  const lastSyncAt = typeof sourceAt === 'string' && Number.isFinite(Date.parse(sourceAt)) ? new Date(sourceAt).toISOString() : null;
-  const sourceEvidence = lastSyncAt && sourceRecord?.id
-    ? { kind: callId ? 'runtime_call_record' : 'runtime_lead_record', recordId: sourceRecord.id, at: lastSyncAt }
-    : null;
+  const sourceEvidence = findRuntimeContextSourceEvidence({
+    leadId, callId, calls: state.calls, leadImports: state.leadImports, leads: state.leads,
+  });
+  const lastSyncAt = sourceEvidence?.at || null;
   const architecture = params.architecture || {};
   const transcript = String(params.transcript || params.query || params.text || '').trim();
   const scripts =
@@ -66676,6 +66692,8 @@ async function handleInternalAvaAssistantChatRequest(request) {
   const assistantOpsStartedAt = Date.now();
   const requestTiming = createAvaRequestTiming();
   const timingTurn = createBridgeAgentTimingTurn('chat');
+  let streamedAnswer = false;
+  let checkedStreamPreview = false;
   const body = await requestTiming.measure('body_read', () => readBody(request));
   const messages = normalizeConversationMessages(body.messages, { assistantMaxChars: 256_000 });
   const sanitizedInput = sanitizePublicAvaChatTurn(readAvaChatCurrentRequest(body));
@@ -67075,9 +67093,11 @@ async function handleInternalAvaAssistantChatRequest(request) {
           if (preview.trim()) {
             requestTiming.markFirstToken();
             markAgentTimingFirstContent(timingTurn, preview);
+            streamedAnswer = true;
           }
         },
         check: async preview => {
+          checkedStreamPreview = true;
           if (!isPublicAvaBrainAnswerSafe(preview)) return false;
           const previewController = await runAvaMissionController({
             controllerStage: 'stream_preview', sessionId, text,
@@ -67243,6 +67263,14 @@ async function handleInternalAvaAssistantChatRequest(request) {
     });
   }
   await requestTiming.measure('session_write', () => writePublicAvaAssistantSession(sessionId, assistantSession));
+
+  // Final-only answers still have a real first-content event on the stream.
+  if (request.avaStream && !streamedAnswer && !checkedStreamPreview && finalControlGate.ok && !safety?.blocked
+    && answer.trim() && isPublicAvaBrainAnswerSafe(answer)) {
+    await request.avaStream.onAnswer(answer);
+    requestTiming.markFirstToken();
+    markAgentTimingFirstContent(timingTurn, answer);
+  }
 
   addActivity(
     state,

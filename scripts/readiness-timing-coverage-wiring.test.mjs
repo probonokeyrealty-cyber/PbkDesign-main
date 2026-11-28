@@ -67,7 +67,7 @@ function extract(name) {
 }
 
 function chatFixture({ answer = 'Actual answer', cancel = false, source = 'forged-diagnostic', failTool = false,
-  delivery, policyReady = true, streaming = true, toolOutcome } = {}) {
+  delivery, policyReady = true, streaming = true, emitPreview = true, toolOutcome } = {}) {
   let clock = 0;
   const ops = [], previews = [];
   const controller = new AbortController();
@@ -96,7 +96,7 @@ function chatFixture({ answer = 'Actual answer', cancel = false, source = 'forge
     isPublicAvaBrainAnswerSafe: () => true,
     runInternalAvaDeepSeekChat: async ({ stream }) => {
       clock = 80;
-      if (stream) await stream.onAnswer('Actual prefix');
+      if (stream && emitPreview) await stream.onAnswer('Actual prefix');
       if (cancel) controller.abort();
       clock = 160;
       return { ok: true, answer, toolResult: toolOutcome || { ok: !failTool } };
@@ -123,6 +123,40 @@ test.each([['short', 'Small answer'], ['long', 'Detailed answer. '.repeat(500) +
   assert.equal(fixture.ops[0].proof.channel, 'chat');
   assert.equal(fixture.ops[0].proof.timings.firstTokenMs, 80);
   assert.equal(fixture.previews.length, 1);
+});
+
+test('a final-only streamed reply emits real first content and signs it after delivery', async () => {
+  let release;
+  const delivery = new Promise(resolve => { release = resolve; });
+  const fixture = chatFixture({ emitPreview: false, delivery });
+  await fixture.run();
+  assert.deepEqual(fixture.previews, ['Actual answer']);
+  assert.equal(fixture.ops.length, 0);
+  release(true);
+  await delivery;
+  await Promise.resolve();
+  assert.equal(fixture.ops[0].proof.timings.firstTokenMs, 170);
+});
+
+test('runtime freshness selects the latest real timestamp for the exact canonical identity', () => {
+  const context = vm.createContext({ Date, isNonOperationalAgentEvidence: record => record.synthetic === true });
+  vm.runInContext(extract('findRuntimeContextSourceEvidence'), context);
+  const age = seconds => new Date(NOW - seconds * 1000).toISOString();
+  const leads = [
+    { id: 'lead-1', updatedAt: age(120) },
+    { id: 'import-row', leadId: 'lead-1', updatedAt: age(9) },
+    { id: 'lead-1', leadId: 'other-lead', updatedAt: age(1) },
+    { id: 'lead-1', synthetic: true, updatedAt: age(1) },
+    { id: 'lead-1', updatedAt: age(-1) },
+  ];
+  const find = options => JSON.parse(JSON.stringify(context.findRuntimeContextSourceEvidence({ now: NOW, ...options })));
+  assert.deepEqual(find({ leadId: 'lead-1', leads }), {
+    kind: 'runtime_lead_record', recordId: 'lead-1', at: age(9),
+  });
+  assert.equal(find({ leadId: 'lead-1', leads: [{ id: 'lead-1', updatedAt: age(120) }] }).at, age(120));
+  assert.equal(find({ leadId: 'lead-1', callId: 'call-1', leads, calls: [
+    { id: 'call-1', leadId: 'other-lead', updatedAt: age(3) },
+  ] }), null);
 });
 
 test('cancelled actual chat never records completed timing', async () => {

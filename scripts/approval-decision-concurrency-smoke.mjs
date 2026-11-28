@@ -494,6 +494,24 @@ try {
     await request(path, 'PATCH', { status: 'paused' });
   });
 
+  await test('An active campaign holds newly added leads for approval', async () => {
+    const id = `campaign-draft-${randomUUID()}`;
+    await createDraft({}, id, { channel: 'sms' });
+    const path = `/api/campaigns/${id}`;
+    const { approval: start } = await request(`${path}/approval`, 'POST', {});
+    assert.equal((await decide(start.id)).campaignResult.result, 'queued_for_worker');
+    const leadId = 'qa-new-recipient';
+    const { approval: addition, leads } = await request(`${path}/actions`, 'POST', {
+      action: 'add_leads',
+      selectedLeads: [{ leadId, leadName: 'Fictional seller', phone: '+12025550107' }],
+    });
+    assert.equal(addition.status, 'pending');
+    assert.equal(leads.find((lead) => lead.leadId === leadId)?.status, 'pending_approval');
+    assert.equal((await decide(addition.id)).campaignResult.ok, true);
+    assert.equal((await request(path)).leads.find((lead) => lead.leadId === leadId)?.status, 'pending');
+    await request(path, 'PATCH', { status: 'paused' });
+  });
+
   await test('An invalid or changed approved channel never starts outreach', async () => {
     const before = providerRequests;
     for (const campaignChannel of [undefined, 'mixed', 'invalid', 'sms']) {

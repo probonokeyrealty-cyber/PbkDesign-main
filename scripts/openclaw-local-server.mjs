@@ -51685,7 +51685,7 @@ async function attachCampaignLeadsToCampaign(campaignId = '', payload = {}) {
       email: lead.email || previous.email || '',
       phone: lead.phone || previous.phone || '',
       tags: lead.tags || previous.tags || [],
-      status: previous.status || 'pending',
+      status: previous.status || 'pending_approval',
       touchIndex: previous.touchIndex || 0,
       createdAt: previous.createdAt || now,
       updatedAt: now,
@@ -52279,7 +52279,7 @@ function countCampaignEventsToday(campaignId = '', now = new Date()) {
   const today = now.toISOString().slice(0, 10);
   return getCampaignEvents(campaignId).filter((event) => {
     const status = String(event.providerStatus || event.status || event.eventType || '').toLowerCase();
-    return !['execution_started', 'approval_requested'].includes(event.eventType) &&
+    return !['execution_started', 'approval_requested', 'campaign_leads_added'].includes(event.eventType) &&
       getCampaignEventDay(event) === today &&
       /sent|scheduled|queued|delivered|attempted|dialed|provider_managed/i.test(status);
   }).length;
@@ -52341,7 +52341,7 @@ function isCampaignLeadContactable(campaign = {}, lead = {}, channel = '', now =
 function isCampaignLeadTerminal(lead = {}) {
   const status = String(lead.status || '').toLowerCase();
   if (CAMPAIGN_WORKER_RETRY_PROVIDER_MISSING && status === 'provider_missing') return false;
-  return ['sent', 'queued', 'scheduled', 'completed', 'blocked', 'dnc_blocked', 'suppressed', 'provider_managed', 'conflict_review'].includes(status) || /delivered|answered|connected|archived/.test(status);
+  return ['sent', 'queued', 'scheduled', 'completed', 'blocked', 'dnc_blocked', 'suppressed', 'provider_managed', 'conflict_review', 'pending_approval'].includes(status) || /delivered|answered|connected|archived/.test(status);
 }
 
 function buildCampaignOutboundText(campaign = {}, lead = {}, channel = 'email') {
@@ -52687,10 +52687,11 @@ async function getActiveCampaignApprovedChannel(campaign, lead, now, leaseClient
       (campaign.approvalStatus || campaign.approval_status) !== 'approved') return null;
 
   let start;
+  let instantlyLaunch = Boolean(campaign.providerCampaignId);
   if (DATABASE_URL) {
     const query = leaseClient ? leaseClient.query.bind(leaseClient) : queryPgRows;
     const { rows } = await query(
-      `SELECT a.type, a.status, a.payload, c.schedule
+      `SELECT a.type, a.status, a.payload, c.schedule, e.provider AS execution_provider, e.status AS execution_status
        FROM public.campaigns c
        JOIN public.campaign_leads l ON l.campaign_id = c.id AND l.id = $2
        JOIN public.approvals b ON b.id = c.approval_id
@@ -52710,6 +52711,7 @@ async function getActiveCampaignApprovedChannel(campaign, lead, now, leaseClient
     ).catch(() => ({ rows: [] }));
     const row = rows[0];
     if (!row || getCampaignStartNotBefore({ schedule: row.schedule }) > now.getTime()) return null;
+    instantlyLaunch ||= row.execution_provider === 'instantly' && row.execution_status === 'provider-started';
     start = normalizePgApprovalRecord(row);
   } else {
     const bound = state.approvals.find((approval) => approval.id === approvalId);
@@ -52717,13 +52719,14 @@ async function getActiveCampaignApprovedChannel(campaign, lead, now, leaseClient
 
     // Lifecycle approvals can replace the current binding, but cannot authorize a new outreach channel.
     const execution = (state.campaignExecutions || []).find((item) => item.id === campaign.executionId && item.campaignId === campaign.id);
+    instantlyLaunch ||= Boolean(execution?.instantly?.endpoint || execution?.status === 'provider-started');
     start = execution ? state.approvals.find((approval) => approval.id === execution.approvalId) : bound;
   }
   if (start?.status !== 'approved' || !isCampaignStartApproval(start) || getApprovalCampaignId(start) !== campaign.id ||
       getCampaignStartNotBefore(campaign, start) > now.getTime()) return null;
 
   const channel = getCampaignOutreachChannel(start.metadata?.campaignChannel);
-  return channel === getCampaignOutreachChannel(campaign.channel) && (!campaign.providerCampaignId || channel === 'email')
+  return channel === getCampaignOutreachChannel(campaign.channel) && (!instantlyLaunch || channel === 'email')
     ? channel : null;
 }
 
@@ -53070,6 +53073,20 @@ async function createInstantlyCampaignForApproval({ approval = {}, leads = [] } 
   };
 }
 
+async function releaseApprovedCampaignLeads(campaignId, approval) {
+  const selected = approval.metadata?.selectedLeads;
+  if (!campaignId || !Array.isArray(selected)) return true;
+  const recipientKey = (lead) => JSON.stringify([lead.leadId, lead.email, lead.phone, lead.address]);
+  const approvedRecipients = new Set(selected.map(lead => recipientKey(normalizeCampaignLead(lead))));
+  for (const lead of getCampaignLeads(campaignId)) {
+    if (lead.status !== 'pending_approval' || !approvedRecipients.has(recipientKey(normalizeCampaignLead(lead)))) continue;
+    const next = { ...lead, status: 'pending', updatedAt: isoNow() };
+    if (DATABASE_URL && !(await persistCampaignLeadRecord(next))) return false;
+    upsertById(state, 'campaignLeads', next);
+  }
+  return true;
+}
+
 async function applyApprovedCampaignLifecycleAction(approval = {}, options = {}) {
   const action = normalizeCampaignApprovalAction(approval);
   if (action === 'start_campaign') return null;
@@ -53198,6 +53215,11 @@ async function applyApprovedCampaignLifecycleAction(approval = {}, options = {})
       providerAttempted: false,
     };
   }
+  if (action === 'campaign_add_leads' &&
+      getCampaignOutreachChannel(approval.metadata?.campaignChannel) !== getCampaignOutreachChannel(campaign.channel)) {
+    return campaignChannelNotApproved();
+  }
+  if (action === 'campaign_add_leads' && !(await releaseApprovedCampaignLeads(campaignId, approval))) return campaignBindingUnavailable();
   const now = isoNow();
   const nextCampaign = {
     ...campaign,
@@ -53511,6 +53533,7 @@ async function executeCampaignUnderBinding(approval, options, campaignId) {
 }
 
 async function startApprovedCampaign(approval, options, leads, boundApprovalId, channel) {
+  if (!(await releaseApprovedCampaignLeads(getApprovalCampaignId(approval), approval))) return campaignBindingUnavailable();
   const instantly = channel === 'email' ? await createInstantlyCampaignForApproval({ approval, leads }) : null;
   const ready = instantly ? instantly.ok : isPhoneCampaignProviderReady(channel);
   const result = instantly ? instantly.result : ready ? 'queued_for_worker' : 'provider_missing';

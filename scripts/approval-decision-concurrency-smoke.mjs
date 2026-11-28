@@ -559,23 +559,25 @@ try {
 
   await test('The phone worker skips a campaign lead missing from its approved audience', async () => {
     const id = `campaign-draft-${randomUUID()}`;
-    await createDraft({}, id, {
-      channel: 'sms',
-      selectedLeads: [{ leadId: id, leadName: 'Fictional attached lead', phone: '+12025550105' }],
+    const approvedLead = { leadId: 'other-review', leadName: 'Fictional approved lead', phone: '+12025550104' };
+    const { leads } = await request('/api/campaigns', 'POST', {
+      id, name: 'Fictional audience mismatch', channel: 'sms',
+      selectedLeads: [{ leadId: id, leadName: 'Fictional attached lead', phone: '+12025550105' }, approvedLead],
     });
+    assert.deepEqual(leads.map(lead => lead.leadId), [id, approvedLead.leadId]);
     const { approval } = await request('/api/approvals', 'POST', {
       type: 'campaign',
       approvalAction: 'start_campaign',
       metadata: {
         campaignId: id,
         campaignChannel: 'sms',
-        selectedLeads: [{ leadId: 'other-review', leadName: 'Fictional approved lead', phone: '+12025550104' }],
+        selectedLeads: [approvedLead],
       },
     });
     assert.equal((await decide(approval.id)).campaignResult.result, 'queued_for_worker');
     const { run } = await runDue({ dryRun: true });
-    assert(run.skipped.some((step) => step.campaignId === id && step.result === 'campaign_channel_not_approved'));
-    assert(!run.processed.some((step) => step.campaignId === id));
+    assert(run.skipped.some((step) => step.campaignId === id && step.leadId === id && step.result === 'campaign_channel_not_approved'));
+    assert.deepEqual(run.processed.filter(step => step.campaignId === id).map(step => step.leadId), [approvedLead.leadId]);
     await request(`/api/campaigns/${id}`, 'PATCH', { status: 'paused' });
   });
 

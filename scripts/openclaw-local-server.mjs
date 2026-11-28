@@ -52850,8 +52850,8 @@ async function runCampaignSchedulerPass(options) {
       });
       if (!result) continue;
       if (result.result === 'campaign_channel_not_approved') {
-        skipped.push({ campaignId: campaign.id, status, result: result.result, reason: result.error });
-        break;
+        skipped.push({ campaignId: campaign.id, leadId: lead.leadId || lead.id, status, result: result.result, reason: result.error });
+        continue;
       }
       processed.push({
         campaignId: campaign.id,

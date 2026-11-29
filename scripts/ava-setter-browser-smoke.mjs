@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { chromium, expect } from '@playwright/test';
+import { PGlite } from '@electric-sql/pglite';
 import { createServer, preview } from 'vite';
+import { ensureSetterHandoffSchema, setterHandoffRequest } from './setter-handoffs.mjs';
 
 process.env.PBK_DEV_BRIDGE_URL = 'http://127.0.0.1:1';
 const address = { host: '127.0.0.1', port: 0 };
@@ -21,16 +23,19 @@ try {
   const origin = 'http://127.0.0.1:' + vite.httpServer.address().port;
   browser = await chromium.launch({ channel: 'chrome' });
   for (const width of [1280, 390]) {
+    const db = new PGlite();
     const context = await browser.newContext({
       viewport: { width, height: 900 },
       serviceWorkers: 'block',
     });
     const writes = [],
+      handoffWrites = [],
       external = [],
       errors = [];
     try {
+      await ensureSetterHandoffSchema({ query: (sql) => db.exec(sql) });
       await context.routeWebSocket('**/*', (socket) => socket.close());
-      await context.route('**/*', (route) => {
+      await context.route('**/*', async (route) => {
         const req = route.request(),
           url = new URL(req.url());
         if (url.origin !== origin) {
@@ -40,6 +45,23 @@ try {
         // The shell requests a read-stream session on boot. Keep the stream off in rehearsal tests.
         if (url.pathname === '/api/state/stream/session')
           return route.fulfill({ json: { ok: false } });
+        const handoffPath = url.pathname.match(/^\/api\/ava\/setter-handoffs(?:\/([^/]+))?$/);
+        if (handoffPath) {
+          const method = req.method();
+          const body = method === 'GET' ? {} : req.postDataJSON();
+          if (method !== 'GET') handoffWrites.push(method === 'POST' ? 'submit' : body.action);
+          const result = await setterHandoffRequest(db, {
+            method,
+            body,
+            id: handoffPath[1],
+            leadId: url.searchParams.get('leadId') || '',
+            session: {
+              ok: true,
+              actor: body.action === 'accept' ? 'Synthetic Closer' : 'Synthetic Staff',
+            },
+          });
+          return route.fulfill({ status: result.status, json: result.body });
+        }
         if (req.method() !== 'GET') {
           writes.push(url.pathname);
           return route.abort();
@@ -116,19 +138,42 @@ try {
       await expect(setter.getByText('2030-02-10 15:30 (America/Los_Angeles)')).toBeVisible();
       await expect(setter.getByText('Ava owns the next step', { exact: true })).toBeVisible();
       await expect(setter.getByText('Within 120 days', { exact: true })).toBeVisible();
-      await setter.getByRole('button', { name: 'Simulate closer acceptance' }).click();
-      await expect(setter.getByText('Closer owns the next step', { exact: true })).toBeVisible();
+      await setter.getByRole('button', { name: 'Send proposal to Inbox' }).click();
+      await setter.getByRole('link', { name: 'Open handoff in Inbox' }).click();
+      const handoffs = page.getByRole('region', { name: 'Ava appointment handoffs' });
+      await expect(handoffs).toBeFocused();
+      await expect(handoffs.getByText('2030-02-10 15:30 (America/Los_Angeles)')).toBeVisible();
+      await expect(
+        handoffs.getByText('Seller, co-owner and PBK closer', { exact: true })
+      ).toBeVisible();
+      await expect(handoffs.getByText('PBK closer calls seller', { exact: true })).toBeVisible();
+      await expect(handoffs.getByText('Awaiting staff review', { exact: true })).toBeVisible();
+      await expect(handoffs.getByRole('button', { name: 'Accept as closer' })).toHaveCount(0);
+      await handoffs.getByRole('button', { name: 'Mark reviewed' }).click();
+      await expect(
+        handoffs.getByText('Ready for closer acceptance', { exact: true })
+      ).toBeVisible();
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 90_000 });
+      await expect(
+        handoffs.getByText('Ready for closer acceptance', { exact: true })
+      ).toBeVisible();
+      await handoffs.getByRole('button', { name: 'Accept as closer' }).click();
+      await expect(handoffs.getByText('Closer owns the next step', { exact: true })).toBeVisible();
+      await expect(handoffs.getByText('Synthetic Closer', { exact: true })).toBeVisible();
       assert.ok(
         await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
         'Viewport must not overflow'
       );
-      await setter.getByRole('button', { name: 'Start over' }).click();
+      await handoffs.getByRole('link', { name: 'Open lead' }).click();
+      await expect(setter.getByText('Closer owns the next step', { exact: true })).toBeVisible();
+      await setter.getByRole('button', { name: 'Start setter rehearsal' }).click();
       await setter.getByRole('button', { name: 'Stop rehearsal' }).click();
       await expect(setter.getByText('Rehearsal stopped', { exact: true })).toBeVisible();
       await expect(book).toHaveCount(0);
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 90_000 });
       await expect(setter.getByRole('button', { name: 'Start setter rehearsal' })).toBeVisible();
-      assert.deepEqual(writes, [], 'The full rehearsal must make zero write requests');
+      assert.deepEqual(handoffWrites, ['submit', 'review', 'accept']);
+      assert.deepEqual(writes, [], 'The rehearsal must make only internal handoff writes');
       assert.deepEqual(errors, []);
       assert.ok(
         external.every(
@@ -136,10 +181,11 @@ try {
         )
       );
       console.log(
-        `Setter rehearsal passed at ${width} CSS px in Chrome (${usePreview ? 'built preview' : 'dev server'}). Zero writes.`
+        `Setter Inbox rehearsal passed at ${width} CSS px in Chrome. Only internal handoff writes.`
       );
     } finally {
       await context.close();
+      await db.close();
     }
   }
 } finally {

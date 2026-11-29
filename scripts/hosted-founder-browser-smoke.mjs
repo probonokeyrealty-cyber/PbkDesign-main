@@ -23,6 +23,7 @@ const fixtures = new Map([
   ...['/state', '/api/auth/team/status', '/api/leads', '/api/founder/work-queue', '/api/conversations'].map(path =>
     [path, url => fixtureResponse(url.pathname, url.searchParams)]),
   ['/brain/state', () => ({ ok: true, items: [] })],
+  ['/api/ava/setter-handoffs', () => ({ ok: true, handoffs: [] })],
   ['/api/desktop-sidecar/status', () => ({ ok: true, connected: false })],
   ['/api/local/commands', () => ({ ok: true, commands: [] })],
   ['/api/quotas', () => ({ ok: true, quotas: {} })],

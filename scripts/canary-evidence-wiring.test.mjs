@@ -258,8 +258,10 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Exact SMS receipt repairs verify the stored approval and carrier record, without dispatch.
   // Verified outbound callbacks retain the original message lead instead of resolving the phone again.
   // Campaign launch and worker dispatch use the exact approval channel. See the reviewed validation receipt.
+  // Setter rehearsals require a verified staff session and write only to the shared handoff table.
+  // The setter handoff tests cover privacy, replay, and review before closer acceptance.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '61a9c50d47bf5d9818561e9ba67f88d2330964daf7f159b4ec74e3640d853f4c');
+    'eeb4ce2d5e11a2b3e8cae6bdcddbc1904633d96022dd5c73e8161fded4d29464');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

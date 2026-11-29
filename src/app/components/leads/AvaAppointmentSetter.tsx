@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { ClipboardCheck } from 'lucide-react';
+import { Link } from 'react-router';
+import {
+  listSetterHandoffs,
+  setterHandoffInbox,
+  submitSetterHandoff,
+  type SetterHandoff,
+} from '../../utils/setterHandoffs';
 
 const discoveryFields = [
   ['budget', 'Budget / asking price'],
@@ -22,7 +29,17 @@ const stageTitles: Record<Stage, string> = {
   stopped: 'Rehearsal stopped',
 };
 
-function SetterRehearsal({ onReset }: { onReset: () => void }) {
+function SetterRehearsal({
+  leadId,
+  leadName,
+  onReset,
+  onProposed,
+}: {
+  leadId: string;
+  leadName: string;
+  onReset: () => void;
+  onProposed: (handoff: SetterHandoff) => void;
+}) {
   const [stage, setStage] = useState<Stage>('rapport');
   const [identity, setIdentity] = useState(false);
   const [contactClear, setContactClear] = useState(false);
@@ -36,6 +53,10 @@ function SetterRehearsal({ onReset }: { onReset: () => void }) {
   const [agreement, setAgreement] = useState(false);
   const [recapConfirmedAt, setRecapConfirmedAt] = useState('');
   const [acceptedAt, setAcceptedAt] = useState('');
+  const [proposalId] = useState(() => crypto.randomUUID());
+  const [proposal, setProposal] = useState<SetterHandoff | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -44,6 +65,30 @@ function SetterRehearsal({ onReset }: { onReset: () => void }) {
 
   const scheduled = outcome === 'book' || outcome === 'callback';
   const hasPlan = scheduled || outcome === 'introduction';
+
+  async function sendToInbox() {
+    setSubmitting(true);
+    setSubmitError('');
+    try {
+      const { handoff } = await submitSetterHandoff({
+        id: proposalId,
+        leadId,
+        leadName,
+        time,
+        zone,
+        participants,
+        contactPlan,
+        agreement,
+        simulation: true,
+      });
+      setProposal(handoff);
+      onProposed(handoff);
+    } catch {
+      setSubmitError('Could not save the handoff in Inbox. Try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   function changePlan(setValue: (value: string) => void, value: string) {
     setValue(value);
@@ -320,7 +365,9 @@ function SetterRehearsal({ onReset }: { onReset: () => void }) {
           </div>
           {recap}
           <p role="status" className="font-semibold">
-            {acceptedAt ? 'Closer owns the next step' : 'Ava owns the next step'}
+            {proposal?.status === 'accepted' || acceptedAt
+              ? 'Closer owns the next step'
+              : 'Ava owns the next step'}
           </p>
           {acceptedAt && (
             <p>
@@ -328,7 +375,26 @@ function SetterRehearsal({ onReset }: { onReset: () => void }) {
               <time dateTime={acceptedAt}>{new Date(acceptedAt).toLocaleString()}</time>
             </p>
           )}
-          {stage === 'handoff' && !acceptedAt && (
+          {stage === 'handoff' && outcome === 'book' && (
+            <div className="flex flex-wrap gap-2">
+              {proposal ? (
+                <Link className="pbk-btn pbk-btn-primary" to={setterHandoffInbox(proposal.id)}>
+                  Open handoff in Inbox
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  className="pbk-btn pbk-btn-primary"
+                  disabled={submitting}
+                  onClick={() => void sendToInbox()}
+                >
+                  {submitting ? 'Saving to Inbox…' : 'Send proposal to Inbox'}
+                </button>
+              )}
+            </div>
+          )}
+          {submitError && <p role="alert">{submitError}</p>}
+          {stage === 'handoff' && outcome === 'introduction' && !acceptedAt && (
             <>
               <p>
                 Keep the follow-up with Ava until the closer accepts. In a live handoff, escalate to
@@ -349,7 +415,12 @@ function SetterRehearsal({ onReset }: { onReset: () => void }) {
         <p>Respect the seller’s decision. End the scenario without booking or handing off.</p>
       )}
       {stage !== 'rapport' && (
-        <button type="button" className="pbk-btn pbk-btn-ghost" onClick={onReset}>
+        <button
+          type="button"
+          className="pbk-btn pbk-btn-ghost"
+          disabled={submitting}
+          onClick={onReset}
+        >
           Start over
         </button>
       )}
@@ -357,9 +428,20 @@ function SetterRehearsal({ onReset }: { onReset: () => void }) {
   );
 }
 
-export function AvaAppointmentSetter() {
+export function AvaAppointmentSetter({ leadId, leadName }: { leadId: string; leadName: string }) {
   const [run, setRun] = useState(0);
   const [started, setStarted] = useState(false);
+  const [latest, setLatest] = useState<SetterHandoff | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void listSetterHandoffs(leadId, controller.signal)
+      .then(({ handoffs }) => {
+        if (!controller.signal.aborted) setLatest((current) => current ?? handoffs[0] ?? null);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [leadId]);
 
   return (
     <section className="pbk-lead-portal-card min-w-0" aria-label="Ava appointment setter">
@@ -371,11 +453,27 @@ export function AvaAppointmentSetter() {
         <ClipboardCheck size={19} aria-hidden="true" />
       </header>
       <p className="mb-3 text-sm text-[var(--text-secondary)]">
-        Use fictional details. The rehearsal stays in this tab and creates no CRM activity,
-        appointment, or outreach.
+        Use fictional details. Only proposals you send to Inbox are shared with staff. This
+        rehearsal creates no CRM activity, appointment, or outreach.
       </p>
+      {latest && !started && (
+        <div className="mb-3 space-y-1 text-sm">
+          <p role="status">
+            {latest.status === 'accepted' ? 'Closer owns the next step' : 'Ava owns the next step'}
+          </p>
+          <Link className="pbk-btn pbk-btn-ghost" to={setterHandoffInbox(latest.id)}>
+            View latest handoff in Inbox
+          </Link>
+        </div>
+      )}
       {started ? (
-        <SetterRehearsal key={run} onReset={() => setRun((prior) => prior + 1)} />
+        <SetterRehearsal
+          key={run}
+          leadId={leadId}
+          leadName={leadName}
+          onReset={() => setRun((prior) => prior + 1)}
+          onProposed={setLatest}
+        />
       ) : (
         <button type="button" className="pbk-btn pbk-btn-ghost" onClick={() => setStarted(true)}>
           Start setter rehearsal

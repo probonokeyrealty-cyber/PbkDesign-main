@@ -693,7 +693,8 @@ export function detectAssistantIntent(message = '') {
     return { intent: 'today_work_queue', message: text, classifierSource: 'regex', readOnly: true };
   }
   const leadReviewQuestion = queueQuestion.replace(/^(?:(?:hey )?ava,? )?(?:please )?/, '');
-  if (/^(?:review (?:this|the current) lead|what should i do next (?:for|with) this lead|(?:what evidence is missing|where are the evidence gaps) for this lead)$/.test(leadReviewQuestion)) {
+  const contextualLeadRequest = /^(?:(?:can|could|would) you )?(?:please )?(?:find|show|get|look ?up|check|review) (?:(?:the )?lead (?:this|that)|(?:this|that)(?: lead)?|the (?:current|open) lead) (?:using|with|in) (?:the )?(?:current )?pbk context$/.test(leadReviewQuestion);
+  if (contextualLeadRequest || /^(?:review (?:this|the current) lead|what should i do next (?:for|with) this lead|(?:what evidence is missing|where are the evidence gaps) for this lead)$/.test(leadReviewQuestion)) {
     return { intent: 'saved_lead_review', message: text, classifierSource: 'regex', readOnly: true };
   }
   const phone = extractPhone(text);

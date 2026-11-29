@@ -155,7 +155,7 @@ test('new intake records a reviewable Ava handoff without any outreach', async (
 
     const askAva = (message, leadId, sessionId = 'qa-ava-linked-lead-review') =>
       request('/api/assistant/chat', { sessionId, message, leadId });
-    const leadChat = await askAva('Ava, please review this lead.', intakeId);
+    const leadChat = await askAva('Find lead this using the current PBK context.', intakeId);
     assert.equal(leadChat.toolResult?.result, 'ava_lead_review_summary');
     assert.equal(leadChat.toolPlan?.providerWrite, false);
     assert.equal(leadChat.toolResult?.leadId, intakeId);
@@ -172,7 +172,7 @@ test('new intake records a reviewable Ava handoff without any outreach', async (
     assert.match(restrictedChat.answer, /hold outreach/i);
     assert.ok(restrictedChat.suggestions?.includes('Open current lead'));
 
-    const noSelection = await askAva('Review this lead');
+    const noSelection = await askAva('Find lead this using the current PBK context.');
     assert.equal(noSelection.toolPlan, null, 'Do not reuse a previously linked lead when none is selected');
     assert.match(noSelection.answer, /open.*lead/i);
     assert.equal(noSelection.activeLeadId, '', 'Missing selection must not attach a past lead to the response');

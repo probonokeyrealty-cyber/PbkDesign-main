@@ -58,6 +58,7 @@ type ConversationTimelineProps = {
   thread?: ConversationThread | null;
   recipientSummary?: { phone?: string; email?: string } | null;
   events: ConversationEvent[];
+  nextStep?: string;
   loading: boolean;
   loadingMore: boolean;
   error: string;
@@ -753,6 +754,7 @@ export function ConversationTimeline({
   thread,
   recipientSummary,
   events,
+  nextStep,
   loading,
   loadingMore,
   error,
@@ -791,6 +793,10 @@ export function ConversationTimeline({
   const property = record(thread?.property);
   const propertyAddress = text(property.address || property.propertyAddress || property.line1);
   const contactLine = [phone, email, propertyAddress].filter(Boolean).join(' · ');
+  const threadStatus = [
+    thread?.status && thread.status !== 'open' ? thread.status.replace(/[_-]+/g, ' ') : '',
+    thread?.unreadCount ? `${thread.unreadCount} unread` : '',
+  ].filter(Boolean).join(' · ');
   const analyzeHref = leadId ? `/deal/${encodeURIComponent(leadId)}` : '/analyzer';
 
   useEffect(() => {
@@ -812,18 +818,18 @@ export function ConversationTimeline({
     <section className="pbk-conversation-timeline" aria-label="Conversation timeline">
       <header className="pbk-conversation-timeline-head">
         <div className="pbk-conversation-title-block">
-          <div className="pbk-eyebrow">Unified seller timeline</div>
-          <h2>{thread?.title || 'Choose a conversation'}</h2>
+          <h2>{thread?.title || (loading ? 'Opening conversation' : 'Choose a conversation')}</h2>
           {thread && (
             <p className="pbk-conversation-contact-line">
               {contactLine || 'No canonical phone or email on this seller yet'}
             </p>
           )}
-          <p>
-            {thread
-              ? `${thread.unreadCount || 0} unread · ${thread.status || 'open'}`
-              : 'Select a seller thread to view messages, calls, contracts, and approvals.'}
-          </p>
+          {threadStatus && <p className="pbk-conversation-thread-status">{threadStatus}</p>}
+          {thread && nextStep && (
+            <p className="pbk-conversation-next-step">
+              <span>Saved next step</span> {nextStep}
+            </p>
+          )}
         </div>
         {thread && (
           <div className="pbk-conversation-quick-actions" aria-label="Seller quick actions">
@@ -878,7 +884,7 @@ export function ConversationTimeline({
                 to={`/leads/${encodeURIComponent(leadId)}`}
               >
                 <UserRound size={14} />
-                <span>Lead</span>
+                <span>Open lead</span>
               </Link>
             ) : (
               <button
@@ -888,7 +894,7 @@ export function ConversationTimeline({
                 onClick={onOpenProfile}
               >
                 <UserRound size={14} />
-                <span>Lead</span>
+                <span>Profile</span>
               </button>
             )}
             <Link
@@ -960,7 +966,7 @@ export function ConversationTimeline({
           <div className="pbk-conversation-inline-state">
             <MessageSquare size={18} />
             <strong>Select a seller</strong>
-            <span>The full cross-channel timeline will open here.</span>
+            <span>Choose a conversation to review messages, calls, contracts, and approvals.</span>
           </div>
         )}
 

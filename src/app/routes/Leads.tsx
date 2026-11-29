@@ -993,14 +993,12 @@ function LeadsStatRibbon({ stats, sourceLabel }: { stats: LeadsStats; sourceLabe
 
 function LeadsHero({
   loading,
-  error,
   stats,
   rosterSourceLabel,
   onRefresh,
   onCreateLead,
 }: {
   loading: boolean;
-  error: string | null | undefined;
   stats: LeadsStats;
   rosterSourceLabel: string;
   onRefresh: () => void;
@@ -1010,14 +1008,6 @@ function LeadsHero({
     <section className="pbk-leads-hero">
       <div className="pbk-leads-hero-top">
         <div>
-          <div className="pbk-eyebrow">
-            Leads workspace -{' '}
-            {loading
-              ? 'syncing roster'
-              : error
-                ? 'connection needs attention'
-                : `${stats.total} leads`}
-          </div>
           <h1 className="pbk-display">Seller leads.</h1>
         </div>
         <div className="pbk-leads-hero-actions">
@@ -1141,6 +1131,19 @@ function LeadWorkflowContext({ lead, preview = false }: { lead: BridgeRecord; pr
         </div>
       )}
     </div>
+  );
+}
+
+function LeadConversationLink({ leadId, sellerName }: { leadId: string; sellerName?: string }) {
+  if (!leadId) return null;
+  return (
+    <Link
+      to={`/inbox/conversations?lead=${encodeURIComponent(leadId)}`}
+      className="pbk-lead-conversation-link"
+      aria-label={sellerName ? `Open conversation for ${sellerName}` : undefined}
+    >
+      <MessageSquare size={14} aria-hidden="true" /> Open conversation
+    </Link>
   );
 }
 
@@ -2048,7 +2051,6 @@ export function Leads() {
     <div className="pbk-leads-surface" ref={rosterSurfaceRef}>
       <LeadsHero
         loading={loading || leadRosterStatus === 'loading'}
-        error={error}
         stats={leadsStats}
         rosterSourceLabel={rosterSourceLabel}
         onRefresh={handleRefreshLeads}
@@ -2178,6 +2180,7 @@ export function Leads() {
                         ))}
                       </span>
                       <LeadWorkflowContext lead={lead} />
+                      <LeadConversationLink leadId={id} sellerName={sellerName} />
                     </div>
                     <span className="flex flex-col items-end gap-2">
                       <span
@@ -2285,6 +2288,7 @@ export function Leads() {
                       {renderOpenLeadLink(id, sellerName, address)}
                     </div>
                     <LeadWorkflowContext lead={lead} />
+                    <LeadConversationLink leadId={id} sellerName={sellerName} />
                     <span className="pbk-lead-ledger-actions flex flex-wrap items-center gap-2">
                       <span className="pbk-lead-ledger-score">{getLeadScore(lead)} score</span>
                       <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1 text-[10px] uppercase tracking-[0.14em] text-slate-300">
@@ -2389,6 +2393,9 @@ export function Leads() {
                   >
                     Open lead <ArrowUpRight size={14} aria-hidden="true" />
                   </button>
+                  <LeadConversationLink leadId={activeLeadId} />
+                </div>
+                <div className="pbk-lead-preview-actions flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() => void startQuickLeadCall(activeLead)}

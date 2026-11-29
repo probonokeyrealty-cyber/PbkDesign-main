@@ -11,9 +11,10 @@ import {
   UserRoundCheck,
   X,
 } from 'lucide-react';
-import { useSearchParams } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import {
   ConversationThreadRail,
+  type ConversationChannel,
   type ConversationFilter,
 } from '../components/inbox/ConversationThreadRail';
 import { ConversationTimeline } from '../components/inbox/ConversationTimeline';
@@ -34,6 +35,7 @@ import {
   type ConversationEvent,
   type ConversationThread,
 } from '../utils/runtimeBridge';
+import { readStoredNextStep } from '../utils/leadTriage';
 import { showUiToast } from '../utils/uiFeedback';
 import {
   getConversationMobileState,
@@ -54,13 +56,13 @@ function text(value: unknown, fallback = '') {
   return String(value ?? fallback).trim();
 }
 
-function buildThreadFilters(search: string, filter: ConversationFilter, cursor = '') {
+function buildThreadFilters(search: string, filter: ConversationFilter, channel: ConversationChannel, cursor = '') {
   return {
     cursor,
     search,
     unread: filter === 'unread' ? true : undefined,
     pinned: filter === 'pinned' ? true : undefined,
-    channel: ['sms', 'email', 'call'].includes(filter) ? filter : '',
+    channel,
     activity: ['live', 'approvals'].includes(filter) ? filter : '',
     limit: THREAD_PAGE_SIZE,
   };
@@ -101,17 +103,15 @@ export function UnifiedInbox() {
     message: string;
   } | null>(null);
   const [search, setSearch] = useState('');
-  const [activeFilter, setActiveFilter] = useState<ConversationFilter>(() =>
-    searchParams.get('filter') === 'call' ? 'call' : 'all'
-  );
-  const [compactViewport, setCompactViewport] = useState(
-    () => typeof window !== 'undefined' && window.innerWidth <= 760
+  const [activeFilter, setActiveFilter] = useState<ConversationFilter>('all');
+  const [activeChannel, setActiveChannel] = useState<ConversationChannel>(
+    () => searchParams.get('filter') === 'call' ? 'call' : ''
   );
   const [inspectorOverlay, setInspectorOverlay] = useState(
     () => typeof window !== 'undefined' && window.innerWidth <= 1180
   );
 
-  const [selectedThread, setSelectedThread] = useState<ConversationThread | null>(null);
+  const [loadedThread, setSelectedThread] = useState<ConversationThread | null>(null);
   const [recipientSummary, setRecipientSummary] = useState<{
     phone?: string;
     email?: string;
@@ -121,7 +121,10 @@ export function UnifiedInbox() {
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [timelineLoadingMore, setTimelineLoadingMore] = useState(false);
   const [timelineError, setTimelineError] = useState('');
-  const [leadDetail, setLeadDetail] = useState<Record<string, unknown> | null>(null);
+  const [loadedLead, setLeadDetail] = useState<{
+    id: string;
+    detail: Record<string, unknown>;
+  } | null>(null);
   const [leadLoading, setLeadLoading] = useState(false);
   const [leadError, setLeadError] = useState('');
   const [profileOpen, setProfileOpen] = useState(
@@ -156,20 +159,20 @@ export function UnifiedInbox() {
     [threads]
   );
 
+  const selectedThread = loadedThread?.id === selectedThreadId ? loadedThread : null;
+  const leadDetail = loadedLead && loadedLead.id === selectedThread?.leadId ? loadedLead.detail : null;
+  const nextStep = readStoredNextStep(leadDetail);
+
   selectedThreadIdRef.current = selectedThreadId;
 
   useEffect(() => {
-    const mobileMedia = window.matchMedia('(max-width: 760px)');
     const inspectorMedia = window.matchMedia('(max-width: 1180px)');
     const update = () => {
-      setCompactViewport(mobileMedia.matches);
       setInspectorOverlay(inspectorMedia.matches);
     };
     update();
-    mobileMedia.addEventListener('change', update);
     inspectorMedia.addEventListener('change', update);
     return () => {
-      mobileMedia.removeEventListener('change', update);
       inspectorMedia.removeEventListener('change', update);
     };
   }, []);
@@ -261,7 +264,7 @@ export function UnifiedInbox() {
       if (!append && !quiet) setThreadError('');
       try {
         const response = await fetchConversationsRequest(
-          buildThreadFilters(search, activeFilter, cursor)
+          buildThreadFilters(search.trim(), activeFilter, activeChannel, cursor)
         );
         if (requestId !== threadRequestSequence.current) return;
         const nextItems = response.items || [];
@@ -289,13 +292,14 @@ export function UnifiedInbox() {
         }
       }
     },
-    [activeFilter, search]
+    [activeChannel, activeFilter, search]
   );
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void loadThreadPage();
-    }, 220);
+    threadRequestSequence.current += 1;
+    setThreadLoading(true);
+    setThreadLoadingMore(false);
+    const timer = window.setTimeout(() => void loadThreadPage(), 220);
     return () => window.clearTimeout(timer);
   }, [loadThreadPage]);
 
@@ -304,25 +308,6 @@ export function UnifiedInbox() {
     await loadThreadPage({ quiet: true });
   }, [loadThreadPage, threadLoading, threadLoadingMore, threads.length]);
   useForegroundRefresh(refreshFirstThreadPage, 18_000);
-
-  useEffect(() => {
-    if (
-      !compactViewport &&
-      !threadLoading &&
-      !selectedThreadId &&
-      !requestedLeadId &&
-      visibleThreads[0]?.id
-    ) {
-      setSelectedThreadInUrl(visibleThreads[0].id);
-    }
-  }, [
-    compactViewport,
-    requestedLeadId,
-    selectedThreadId,
-    setSelectedThreadInUrl,
-    threadLoading,
-    visibleThreads,
-  ]);
 
   const loadSelectedThread = useCallback(
     async ({ quiet = false }: { quiet?: boolean } = {}) => {
@@ -340,8 +325,11 @@ export function UnifiedInbox() {
         return;
       }
       selectedPollInFlight.current = true;
-      if (!quiet) setTimelineLoading(true);
-      if (!quiet) setTimelineError('');
+      if (!quiet) {
+        setTimelineLoading(true);
+        setTimelineLoadingMore(false);
+        setTimelineError('');
+      }
       try {
         const [threadResponse, timelineResponse] = await Promise.all([
           fetchConversationRequest(requestThreadId),
@@ -355,7 +343,10 @@ export function UnifiedInbox() {
         ) {
           return;
         }
-        const thread = threadResponse.thread || null;
+        const thread = threadResponse.thread;
+        if (!thread || thread.id !== requestThreadId) {
+          throw new Error('The requested conversation could not be verified.');
+        }
         setSelectedThread(thread);
         setRecipientSummary(threadResponse.recipientSummary || null);
         setTimeline((current) => {
@@ -455,6 +446,7 @@ export function UnifiedInbox() {
     if (!leadId) {
       setLeadDetail(null);
       setLeadError('');
+      setLeadLoading(false);
       return;
     }
     let cancelled = false;
@@ -462,7 +454,14 @@ export function UnifiedInbox() {
     setLeadError('');
     void fetchLeadFullRequest(leadId)
       .then((result) => {
-        if (!cancelled) setLeadDetail(result);
+        if (cancelled) return;
+        const profile = record(result.lead || result.profile || result);
+        const ids = [profile.leadId, profile.lead_id, profile.id].filter((id) => id != null);
+        if (!ids.length || ids.some((id) => id !== leadId)) {
+          setLeadError('The saved lead could not be verified for this conversation.');
+          return;
+        }
+        setLeadDetail({ id: leadId, detail: result });
       })
       .catch((error) => {
         if (!cancelled) {
@@ -624,6 +623,9 @@ export function UnifiedInbox() {
         <div className="pbk-conversation-degraded" role="status">
           <AlertTriangle size={15} />
           <span>{conversationNotice}</span>
+          {!degradedReason && requestedLeadId && (
+            <Link to={`/leads/${encodeURIComponent(requestedLeadId)}`}>Back to lead</Link>
+          )}
         </div>
       )}
 
@@ -633,21 +635,20 @@ export function UnifiedInbox() {
           selectedThreadId={selectedThreadId}
           search={search}
           activeFilter={activeFilter}
+          activeChannel={activeChannel}
           loading={threadLoading}
           loadingMore={threadLoadingMore}
           error={threadError}
           hasMore={Boolean(threadCursor)}
           onSearchChange={(value) => {
-            threadRequestSequence.current += 1;
-            setThreadLoading(true);
             setSearch(value);
-            setSelectedThreadInUrl('');
           }}
-          onFilterChange={(filter) => {
-            threadRequestSequence.current += 1;
-            setThreadLoading(true);
-            setActiveFilter(filter);
-            setSelectedThreadInUrl('');
+          onFilterChange={setActiveFilter}
+          onChannelChange={setActiveChannel}
+          onClearFilters={() => {
+            setSearch('');
+            setActiveFilter('all');
+            setActiveChannel('');
           }}
           onSelect={(thread) => {
             setSelectedThreadInUrl(thread.id);
@@ -664,7 +665,12 @@ export function UnifiedInbox() {
             <button
               type="button"
               className="mobile-back"
-              onClick={() => setSelectedThreadInUrl('')}
+              onClick={() => {
+                setSelectedThreadInUrl('');
+                setProfileOpen(false);
+                requestAnimationFrame(() => inboxRef.current
+                  ?.querySelector<HTMLInputElement>('#conversation-search')?.focus({ preventScroll: true }));
+              }}
               aria-label="Back to conversations"
             >
               <ArrowLeft size={15} />
@@ -681,6 +687,7 @@ export function UnifiedInbox() {
               type="button"
               onClick={() => setProfileOpen((value) => !value)}
               disabled={!selectedThread}
+              aria-expanded={profileOpen && Boolean(selectedThread)}
               aria-label={profileOpen ? 'Close seller profile' : 'Open seller profile'}
             >
               {profileOpen ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />}
@@ -688,12 +695,13 @@ export function UnifiedInbox() {
           </div>
           <ConversationTimeline
             thread={selectedThread}
-            recipientSummary={recipientSummary}
-            events={timeline}
-            loading={timelineLoading}
+            recipientSummary={selectedThread ? recipientSummary : null}
+            events={selectedThread ? timeline : []}
+            nextStep={nextStep.state === 'recorded' ? nextStep.text : undefined}
+            loading={timelineLoading || Boolean(selectedThreadId && !selectedThread && !timelineError)}
             loadingMore={timelineLoadingMore}
             error={timelineError}
-            hasMore={Boolean(timelineCursor)}
+            hasMore={Boolean(selectedThread && timelineCursor)}
             onRetry={() => void loadSelectedThread()}
             onLoadMore={() => void loadEarlierTimeline()}
             onOpenProfile={() => setProfileOpen(true)}
@@ -717,7 +725,7 @@ export function UnifiedInbox() {
             calls={snapshot?.calls || []}
             leadId={selectedThread?.leadId}
             leadName={selectedThread?.title}
-            phone={recipientSummary?.phone}
+            phone={selectedThread ? recipientSummary?.phone : undefined}
             address={text(
               record(leadDetail).address ||
                 record(record(leadDetail).property).address ||

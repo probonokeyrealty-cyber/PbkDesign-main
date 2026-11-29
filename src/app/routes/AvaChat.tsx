@@ -751,12 +751,47 @@ function plainAvaToolProof(toolResult: Record<string, unknown> | null, activeLea
   return '';
 }
 
+function getAvaAgentHandoff(exchange: AvaAssistantExchange) {
+  const handoff = asRecord(asRecord(exchange.toolResult)?.handoff);
+  return handoff?.schema === 'pbk.ava.agent_handoff.v1' ? handoff : null;
+}
+
+function AvaAgentHandoff({ exchange }: { exchange: AvaAssistantExchange }) {
+  const handoff = getAvaAgentHandoff(exchange);
+  if (!handoff) return null;
+  const status = handoff.status === 'verified' ? 'verified'
+    : handoff.status === 'failed' ? 'failed'
+    : handoff.status === 'running' ? 'running'
+    : 'unverified';
+  const label = {
+    verified: 'Result verified',
+    failed: 'Handoff failed',
+    running: 'Waiting for result',
+    unverified: 'Result unverified',
+  }[status];
+  return (
+    <section className="pbk-ava-agent-handoff" aria-label="Agent handoff" data-handoff-status={status}>
+      <span className="pbk-ava-agent-handoff-name">
+        <BrainCircuit size={15} aria-hidden="true" />
+        {compactText(handoff.agent, 80) || 'Assigned agent'}
+      </span>
+      <span className="pbk-ava-agent-handoff-status">{label}</span>
+      {handoff.approvalRequired === true && (
+        <span className="pbk-ava-agent-handoff-approval">
+          <ShieldCheck size={13} aria-hidden="true" /> Provider approval required
+        </span>
+      )}
+    </section>
+  );
+}
+
 function AvaMissionTimeline({ exchange }: { exchange: AvaAssistantExchange }) {
   const mission = asRecord(exchange.mission);
   const trace = asRecord(exchange.trace);
   const deepSeekDecision = asRecord(exchange.deepSeekDecision);
   const toolResult = asRecord(exchange.toolResult);
   const toolProof = plainAvaToolProof(toolResult, exchange.activeLeadId || '');
+  const handoff = getAvaAgentHandoff(exchange);
   if (!mission && !trace && !deepSeekDecision && !toolProof) return null;
   const missionSteps = getMissionSteps(mission);
   const deepSeekSteps = getDeepSeekMissionSteps(deepSeekDecision);
@@ -772,6 +807,7 @@ function AvaMissionTimeline({ exchange }: { exchange: AvaAssistantExchange }) {
   const nextAction = compactText(deepSeekDecision?.nextAction, 180);
   const blockedDecision =
     decision === 'block' || String(mission?.status || '').toLowerCase() === 'blocked';
+  const needsInput = mission?.status === 'needs_review' || toolResult?.ok === false;
   const approvalRequired =
     mission?.approvalRequired === true ||
     actionPolicy?.approvalRequired === true ||
@@ -780,7 +816,7 @@ function AvaMissionTimeline({ exchange }: { exchange: AvaAssistantExchange }) {
   const insight = getMissionInsight(trace) || compactText(toolIntent?.summary, 180);
   const goal = compactText(mission?.goal, 180);
   const fallbackInsight =
-    !goal && !insight && !decision && !nextAction && steps.length === 0 && memories.length === 0
+    !handoff && !goal && !insight && !decision && !nextAction && steps.length === 0 && memories.length === 0
       ? 'Ava checked the request and is keeping the next move inside the right lane.'
       : '';
 
@@ -791,9 +827,11 @@ function AvaMissionTimeline({ exchange }: { exchange: AvaAssistantExchange }) {
           <BrainCircuit size={14} aria-hidden="true" />
           Mission timeline
         </span>
-        <span className="rounded-full border border-[var(--ava-border)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ava-text-muted)]">
-          {plainMissionStatus(mission?.status)}
-        </span>
+        {!handoff && (
+          <span className="rounded-full border border-[var(--ava-border)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ava-text-muted)]">
+            {plainMissionStatus(mission?.status)}
+          </span>
+        )}
         {approvalRequired && (
           <span className="inline-flex items-center gap-1 rounded-full border border-[var(--ava-warning-border)] bg-[var(--ava-warning-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ava-warning)]">
             <ShieldCheck size={12} />
@@ -806,7 +844,7 @@ function AvaMissionTimeline({ exchange }: { exchange: AvaAssistantExchange }) {
             Paused
           </span>
         )}
-        {!approvalRequired && !blockedDecision && (
+        {!handoff && !approvalRequired && !blockedDecision && !needsInput && (
           <span className="inline-flex items-center gap-1 rounded-full border border-[var(--ava-success-border)] bg-[var(--ava-success-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ava-success)]">
             <CheckCircle2 size={12} />
             Safe lane
@@ -819,6 +857,12 @@ function AvaMissionTimeline({ exchange }: { exchange: AvaAssistantExchange }) {
         />
       </summary>
       <div className="pbk-ava-mission-evidence pb-1 pt-2">
+        {typeof handoff?.workOrderId === 'string' && handoff.workOrderId && (
+          <p className="mb-2 break-all text-[var(--ava-text-muted)]">
+            <span className="font-semibold text-[var(--ava-text)]">Work order:</span>{' '}
+            {handoff.workOrderId}
+          </p>
+        )}
         {goal && (
           <p className="mb-2 text-[var(--ava-text-muted)]">
             <span className="font-semibold text-[var(--ava-text)]">Understood:</span> {goal}
@@ -2285,6 +2329,7 @@ function AssistantExchange({
                 Open lead used in this reply
               </Link>
             )}
+            <AvaAgentHandoff exchange={exchange} />
             <AvaMissionTimeline exchange={exchange} />
             {exchange.suggestions.length > 0 && (
               <div className="mt-3 flex flex-wrap gap-2">
@@ -3008,6 +3053,15 @@ function WelcomeState({
           prompt: 'Review this lead',
           action: 'llm_query',
           icon: FileText,
+          requiresApproval: false,
+        },
+        {
+          id: 'hermes-transcript-review',
+          label: 'Review saved transcript',
+          description: 'Ask Hermes for a read-only recommendation from the latest completed call.',
+          prompt: 'Ask Hermes to review the latest saved transcript for this lead.',
+          action: 'llm_query',
+          icon: BrainCircuit,
           requiresApproval: false,
         },
         ...workspacePrompts.filter((item) => item.id !== 'open-lead' && item.id !== 'open-page'),

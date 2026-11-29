@@ -99,6 +99,11 @@ function assertWorkOrderProof(label, payload, { agentId, providerWriteIntent }) 
     );
   }
 
+  const handoff = payload.json?.toolResult?.handoff;
+  assert.equal(handoff?.schema, 'pbk.ava.agent_handoff.v1');
+  assert.equal(handoff?.workOrderId, workOrder.id);
+  assert.equal(handoff?.approvalRequired, providerWriteIntent);
+  assert.notEqual(handoff?.status, 'verified', 'Dry-run work must not count as verified business work.');
   const agentTask = payload.json?.toolResult?.agentTask || {};
   assert.equal(agentTask.id, workOrder.id, `${label} should ledger the same work-order id.`);
   assert.equal(agentTask.taskType, 'agent_invocation', `${label} should create an agent-invocation task.`);
@@ -141,12 +146,15 @@ async function main() {
       { id: 'lead-morgan', leadName: 'Morgan Test', address: '12 Test Street', email: 'test@example.net' },
       { id: 'lead-other', leadName: 'Other Seller', address: '42 Example Avenue Apt 2A' },
       { id: 'lead-duplicate', leadName: 'Second Example Record', address: '42 Example Ave #2B' },
+      { id: 'lead-restricted-fixture', leadName: 'Restricted fixture' },
     ],
     calls: [
       { id: 'call-other', leadId: 'lead-other', leadName: 'Other Seller', status: 'ended',
-        createdAt: '2026-11-20T10:01:00Z', transcript: [{ text: 'Other seller private note' }] },
+        createdAt: '2026-11-20T10:01:00Z', transcript: [{ text: 'Other seller private note about foreclosure.' }] },
       { id: 'call-morgan', leadId: 'lead-morgan', leadName: 'Morgan Test', status: 'ended',
-        createdAt: '2026-11-20T10:00:00Z', transcript: [{ text: 'Needs repairs before deciding.' }] },
+        createdAt: '2026-11-20T10:00:00Z', transcript: [{ text: 'Needs repairs before deciding. There is a tenant.' }] },
+      { id: 'call-restricted', leadId: 'lead-restricted-fixture', status: 'ended',
+        createdAt: '2026-11-20T10:03:00Z', transcript: [{ text: 'Please stop calling.' }] },
     ],
     callQaScores: [
       { id: 'qa-other', callId: 'call-other', leadId: 'lead-other', score: 92 },
@@ -275,6 +283,52 @@ async function main() {
     const noCall = await chat('ava-runtime-no-call', 'Review the latest call.', 'lead-unrecorded');
     assert.equal(noCall.toolResult?.result, 'no_call_available');
     assert.doesNotMatch(noCall.answer, /Morgan|Other Seller/);
+
+    const hermesPrompt = 'Ask Hermes to review the latest saved transcript for this lead.';
+    const hermes = await chat('ava-runtime-hermes', hermesPrompt, 'lead-morgan');
+    assert.equal(hermes.toolPlan?.params?.action, 'analyze_saved_transcript');
+    assert.equal(hermes.toolResult?.output?.sourceCallId, 'call-morgan');
+    assert.equal(hermes.toolResult?.output?.pattern?.workflow?.trigger, 'tenant_pressure');
+    assert.equal(hermes.toolResult?.handoff?.status, 'verified');
+    assert.equal(hermes.toolResult?.handoff?.approvalRequired, false);
+    assert.equal(hermes.toolResult?.output?.safety?.providerWrites, 'blocked');
+    assert.match(hermes.answer, /Clarify occupancy/);
+    assert.doesNotMatch(JSON.stringify(hermes.toolResult), /Other seller private note|Needs repairs before deciding/);
+
+    const hermesMissing = await chat('ava-runtime-hermes-missing', hermesPrompt, 'lead-duplicate');
+    assert.equal(hermesMissing.toolResult?.output?.result, 'saved_transcript_missing');
+    assert.equal(hermesMissing.toolResult?.output?.sourceCallId, undefined);
+    assert.match(hermesMissing.answer, /this lead’s conversation history/i);
+    assert.doesNotMatch(hermesMissing.answer, /Clarify occupancy/);
+
+    const hermesUnlinked = await chat('ava-runtime-hermes-unlinked', hermesPrompt);
+    assert.equal(hermesUnlinked.toolResult?.output?.result, 'missing_lead_id');
+    assert.match(hermesUnlinked.answer, /Open the saved lead/);
+
+    const hermesRestricted = await chat('ava-runtime-hermes-restricted', hermesPrompt, 'lead-restricted-fixture');
+    assert.equal(hermesRestricted.toolResult?.output?.sourceCallId, 'call-restricted');
+    assert.match(hermesRestricted.answer, /Stop outreach/);
+    assert.doesNotMatch(hermesRestricted.answer, /before numbers|cash, creative/);
+
+    const draftPrompt = 'Draft a concise SMS to this seller using the current PBK context.';
+    const draftSession = 'ava-runtime-seller-draft';
+    const unclearDraft = await chat(draftSession, draftPrompt);
+    assert.match(unclearDraft.answer, /Which seller should I draft this text for/i);
+    assert.equal(unclearDraft.toolPlan, null);
+    assert.equal(unclearDraft.mission?.status, 'needs_review');
+    const draftMatch = await chat(draftSession, 'Morgan Test');
+    assert.equal(draftMatch.toolPlan?.toolName, 'findLead');
+    assert.match(draftMatch.answer, /Confirm this is the right seller/);
+    const resumedDraft = await chat(draftSession, 'Yes.');
+    assert.equal(resumedDraft.toolResult?.result, 'seller_message_drafted');
+    assert.equal(resumedDraft.toolResult?.leadId, 'lead-morgan');
+    assert.equal(resumedDraft.toolResult?.providerWrite, false);
+    assert.match(resumedDraft.answer, /nothing was sent[.][\s\S]+Hi Morgan[\s\S]+12 Test Street/);
+
+    const emailDraft = await chat('ava-runtime-linked-draft',
+      'Draft a seller email using the current PBK context and keep it ready to review.', 'lead-morgan');
+    assert.equal(emailDraft.toolResult?.leadId, 'lead-morgan');
+    assert.match(emailDraft.answer, /Email draft[\s\S]+Subject: Quick update on 12 Test Street/);
 
     const nurtureUnavailable = await chat(
       'ava-runtime-nurture', 'Send a text to this lead saying we can talk tomorrow.', 'lead-morgan'

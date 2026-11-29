@@ -125,6 +125,19 @@ async function verify(engine, viewport, device = {}) {
           assert.equal(req.postDataJSON().stream, true);
           return route.continue();
         }
+        const asksForHandoff = req.postDataJSON().message === 'Review a fixture agent handoff';
+        if (asksForHandoff) return route.fulfill({ json: {
+          ok: true, answer: 'The agent returned no verified recommendation. Provider actions require approval.',
+          sessionId: 'qa-ava-handoff-session',
+          toolResult: {
+            result: 'agent_invoked',
+            handoff: {
+              schema: 'pbk.ava.agent_handoff.v1', agent: 'Nurture Agent',
+              status: 'unverified', approvalRequired: true, workOrderId: 'fixture-order',
+            },
+          },
+          mission: { status: 'completed', goal: 'Review a fixture agent handoff' },
+        } });
         return route.fulfill({
           json: {
             ok: true,
@@ -349,6 +362,9 @@ async function verify(engine, viewport, device = {}) {
     await page.getByRole('link', { name: /^Open property photos/ }).click();
     await expect(page).toHaveURL(`${origin}/leads/${freshLeadId}#lead-photos`);
     await page.goBack();
+    await page.getByRole('button', { name: /^Review saved transcript/ }).click();
+    await expect(composer).toHaveValue('Ask Hermes to review the latest saved transcript for this lead.');
+    assert.equal(chatRequests.length, 7, 'The Hermes prompt must only fill the draft.');
     await page.getByRole('button', { name: /^Draft Text/ }).click();
     await expect(composer).toHaveValue('Draft a concise SMS to this seller using the current PBK context.');
     await expect(composer).toBeFocused();
@@ -358,6 +374,24 @@ async function verify(engine, viewport, device = {}) {
       document.querySelector('.pbk-ava-chat-thread').scrollWidth <=
         document.querySelector('.pbk-ava-chat-thread').clientWidth + 1
     ), 'The welcome cards must fit in the conversation panel');
+    const handoffQuestion = 'Review a fixture agent handoff';
+    await composer.fill(handoffQuestion);
+    await page.getByRole('button', { name: 'Send to Ava' }).click();
+    const handoffTurn = page.getByRole('article').filter({ hasText: handoffQuestion });
+    const handoffCard = handoffTurn.getByRole('region', { name: 'Agent handoff' });
+    await expect(handoffCard.getByText('Nurture Agent', { exact: true })).toBeVisible();
+    await expect(handoffCard.getByText('Result unverified', { exact: true })).toBeVisible();
+    await expect(handoffCard.getByText('Provider approval required', { exact: true })).toBeVisible();
+    await expect(handoffTurn.getByText('Safe lane', { exact: true })).toHaveCount(0);
+    await expect(handoffTurn.getByText('Ready', { exact: true })).toHaveCount(0);
+    await handoffTurn.getByText('Mission timeline', { exact: true }).click();
+    await expect(handoffTurn.getByText('fixture-order', { exact: false })).toBeVisible();
+    assert.equal(chatRequests.length, 8, 'An agent handoff must only use the assistant chat request.');
+    if (process.env.PBK_AVA_SCREENSHOTS === '1') {
+      const preview = viewport.width <= 600 ? handoffCard : handoffTurn;
+      await preview.scrollIntoViewIfNeeded();
+      await preview.screenshot({ path: `.pbk-local/ava-handoff-${engine.name()}-${viewport.width}.png` });
+    }
     console.log(
       `Ava prompts, saved lead links, streaming, history, mission and approval: ${engine.name()} ${viewport.width}px`
     );

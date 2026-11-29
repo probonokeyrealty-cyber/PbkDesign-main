@@ -54,7 +54,7 @@ function inferMissionStatus({ assistantPlan = {}, toolResult = null, orchestrati
     return 'waiting_on_approval';
   }
   if (decision === 'blocked' || orchestration.guard?.result === 'blocked') return 'blocked';
-  if (toolResult?.ok === false) return 'needs_review';
+  if (action === 'missing_required_info' || toolResult?.ok === false) return 'needs_review';
   return 'completed';
 }
 

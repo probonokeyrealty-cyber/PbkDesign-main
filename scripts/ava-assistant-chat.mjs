@@ -324,6 +324,26 @@ function extractSellerMessageLeadQuery(message = '') {
     /^(?:this|that|the)\s+deal$/i.test(query) ? '' : query;
 }
 
+function splitSellerDraftRequest(message = '', channelEnd = 0) {
+  const remainder = message.slice(channelEnd);
+  // A quoted recipient belongs to the address, never to the copy.
+  const quotedRecipient = remainder.match(/^\s+(?:for|to|with)\s+(?:(?:the\s+)?(?:seller|lead|contact)\s+)?"[^"]+"/i);
+  const recipientEnd = quotedRecipient?.[0].length || 0;
+  const tail = remainder.slice(recipientEnd);
+  const boundary = /(?:^\s*:\s*|\s+\b(?:saying|says|that(?!\s+(?:(?:same|selected|linked|current)\s+)?(?:seller|lead|contact|deal)\b)|with (?:the |this )?message|body)\b\s*[:-]?\s*)/i.exec(tail);
+  if (boundary) {
+    const copy = tail.slice(boundary.index + boundary[0].length);
+    return {
+      addressText: message.slice(0, channelEnd + recipientEnd + boundary.index),
+      body: cleanText(copy.trim().replace(/^"([^"]+)"[.!?]?$/, '$1'), 700),
+    };
+  }
+  const quotedCopy = /"[^"]{2,700}"/.exec(tail);
+  return quotedCopy
+    ? { addressText: message.slice(0, channelEnd + recipientEnd + quotedCopy.index), body: extractQuotedText(quotedCopy[0]) }
+    : { addressText: message, body: '' };
+}
+
 function extractCallLeadQuery(message = '') {
   const text = String(message || '');
   const quoted = text.match(/"([^"]{2,120})"/);
@@ -766,24 +786,24 @@ export function detectAssistantIntent(message = '') {
     return { intent: 'lead_lookup', message: text, query: phone, phone, classifierSource: 'regex_phone_lookup' };
   }
 
-  if (
-    /\b(?:send|draft|compose|write|prepare)\b.{0,60}\b(?:sms|text|message|email|mail)\b/i.test(lower) ||
-    /^(?:text|sms|email|mail)\b/i.test(lower)
-  ) {
-    const channel = /\b(email|mail)\b/i.test(lower) ? 'email' : 'sms';
-    const delivery = /\b(?:send|text|sms|email|mail)\b/i.test(lower) &&
-      !/\b(?:draft|compose|write|prepare)\b/i.test(lower)
-      ? 'send'
-      : 'draft';
+  const sellerMessageRequest = /\b(send|draft|compose|write|prepare)\b.{0,60}?\b(sms|text|message|email|mail)\b/i.exec(text)
+    || /^(text|sms|email|mail)\b/i.exec(text);
+  if (sellerMessageRequest) {
+    const channel = /^(email|mail)$/i.test(sellerMessageRequest[2] || sellerMessageRequest[1]) ? 'email' : 'sms';
+    const delivery = /\b(?:draft|compose|write|prepare)\b/i.test(lower) ? 'draft' : 'send';
+    const draft = delivery === 'draft'
+      ? splitSellerDraftRequest(text, sellerMessageRequest.index + sellerMessageRequest[0].length)
+      : null;
+    const addressText = draft?.addressText ?? text;
     return {
       intent: 'seller_message',
       message: text,
       channel,
       delivery,
-      phone,
-      email: extractEmailAddress(text),
-      messageBody: extractMessageBody(text),
-      leadQuery: extractSellerMessageLeadQuery(text),
+      phone: draft ? extractPhone(addressText) : phone,
+      email: extractEmailAddress(addressText),
+      messageBody: draft?.body ?? extractMessageBody(text),
+      leadQuery: extractSellerMessageLeadQuery(addressText),
       classifierSource: 'regex',
     };
   }
@@ -1288,7 +1308,12 @@ export function planAssistantIntent(detected = {}, options = {}) {
         '',
       120
     );
-    const selectedLeadId = cleanText(options.leadId || options.session?.leadId || '', 120);
+    const original = detectAssistantIntent(pendingAction.userRequest || pendingAction.params?.userRequest || '');
+    const confirmingDraft = original.intent === 'seller_message' && original.delivery === 'draft'
+      && nextToolName === (original.channel === 'email' ? 'sendColdEmail' : 'telnyx_sms');
+    const selectedLeadId = cleanText(
+      confirmingDraft ? options.selectedLeadId : options.leadId || options.session?.leadId || '', 120
+    );
     if (selectedLeadId && leadId !== selectedLeadId) {
       return {
         action: 'missing_confirmation_context',
@@ -1339,11 +1364,10 @@ export function planAssistantIntent(detected = {}, options = {}) {
       };
     }
     if (leadId && Object.hasOwn(CONFIRMABLE_ASSISTANT_INTENTS, nextToolName)) {
-      const original = detectAssistantIntent(pendingAction.userRequest || pendingAction.params?.userRequest || '');
       const matchesChannel = original.intent !== 'seller_message'
         || nextToolName === (original.channel === 'email' ? 'sendColdEmail' : 'telnyx_sms');
       if (original.intent === CONFIRMABLE_ASSISTANT_INTENTS[nextToolName] && matchesChannel) {
-        return planAssistantIntent(original, { ...options, leadId });
+        return planAssistantIntent(original, { ...options, leadId, confirmedDraftLeadId: confirmingDraft ? leadId : '' });
       }
     }
     return {
@@ -1436,11 +1460,21 @@ export function planAssistantIntent(detected = {}, options = {}) {
   if (!publicMode && intent === 'seller_message') {
     const channel = detected.channel === 'email' ? 'email' : 'sms';
     const delivery = detected.delivery === 'send' ? 'send' : 'draft';
-    const { leadId, leadQuery, leadMatch } = getAssistantLeadPlanContext(detected, options);
+    const context = getAssistantLeadPlanContext(detected, options);
+    const { leadQuery } = context;
     const recipient = channel === 'email' ? detected.email : detected.phone;
-    if (delivery === 'draft' && options.selectedLeadId && leadQuery && !recipient) {
-      const scopedLead = findAssistantLeadMatch(leadQuery, options.leads || [], { threshold: 1 });
-      if (scopedLead?.leadId !== options.selectedLeadId) {
+    const draftTargetSpecified = delivery === 'draft' && Boolean(leadQuery || recipient);
+    const scopedDraftId = delivery === 'draft' ? options.selectedLeadId : '';
+    if (draftTargetSpecified && scopedDraftId) {
+      const scopedLead = (options.leads || []).find((lead) => getLeadIdentity(lead).leadId === scopedDraftId);
+      const { name, address } = getLeadIdentity(scopedLead);
+      const scopedRecipient = channel === 'email'
+        ? extractEmailAddress(scopedLead?.seller?.email || scopedLead?.email || scopedLead?.sellerEmail)
+        : extractPhone(scopedLead?.seller?.phone || scopedLead?.phone || scopedLead?.sellerPhone);
+      const scopeMatches = scopedLead && (recipient
+        ? scopedRecipient.toLowerCase() === recipient.toLowerCase()
+        : [name, address].some((field) => normalizeComparableText(field) === normalizeComparableText(leadQuery)));
+      if (!scopeMatches) {
         return {
           action: 'missing_required_info',
           answer: 'That seller doesn’t match the lead linked to this chat. Open their saved lead to draft a message for them.',
@@ -1450,6 +1484,11 @@ export function planAssistantIntent(detected = {}, options = {}) {
         };
       }
     }
+    // A workspace draft naming a recipient must not inherit a lead from an earlier turn.
+    const explicitWorkspaceDraft = draftTargetSpecified && !scopedDraftId && !options.confirmedDraftLeadId;
+    const leadId = explicitWorkspaceDraft ? '' : context.leadId;
+    const leadMatch = explicitWorkspaceDraft && leadQuery && !recipient
+      ? findAssistantLeadMatch(leadQuery, options.leads || []) : context.leadMatch;
     if (!leadId && !recipient && leadMatch) {
       return {
         action: 'lead_confirmation_required',

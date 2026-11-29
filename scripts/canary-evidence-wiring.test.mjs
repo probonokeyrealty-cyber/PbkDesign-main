@@ -264,7 +264,7 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Hermes transcripts stay in the local read-only handler; the isolated bridge smoke
   // covers same-lead evidence, contact restrictions, and provider approval gating.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    'a6c7c05f95b917dd2a3231808504f3f3b3842e6ffb204a12c3621ddc7bf6e082');
+    'f94c4e5e80b8cca240d9857a2477a2c9879cb97de89e7d463d5a8e4cae3fd04e');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

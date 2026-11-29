@@ -325,6 +325,23 @@ async function main() {
     assert.equal(resumedDraft.toolResult?.providerWrite, false);
     assert.match(resumedDraft.answer, /nothing was sent[.][\s\S]+Hi Morgan[\s\S]+12 Test Street/);
 
+    const newSeller = await chat(draftSession, 'Draft a text to "Second Example Record".');
+    assert.equal(newSeller.toolPlan?.toolName, 'confirmLeadMatch');
+    assert.equal(newSeller.toolPlan?.params?.leadId, 'lead-duplicate');
+    const newDraft = await chat(draftSession, 'Yes.');
+    assert.equal(newDraft.toolResult?.leadId, 'lead-duplicate');
+    assert.equal(newDraft.toolResult?.providerWrite, false);
+    assert.match(newDraft.answer, /Hi Second/);
+    assert.doesNotMatch(newDraft.answer, /Morgan|12 Test Street/);
+    const contextualDraft = await chat(draftSession, 'Draft a text to this seller.');
+    assert.equal(contextualDraft.toolResult?.leadId, 'lead-duplicate');
+    assert.match(contextualDraft.answer, /Hi Second/);
+
+    const conflictingDraft = await chat('ava-runtime-draft-conflict',
+      'Draft a text to "Second Example Record".', 'lead-morgan');
+    assert.equal(conflictingDraft.toolPlan, null);
+    assert.match(conflictingDraft.answer, /doesn’t match the lead linked to this chat/);
+
     const emailDraft = await chat('ava-runtime-linked-draft',
       'Draft a seller email using the current PBK context and keep it ready to review.', 'lead-morgan');
     assert.equal(emailDraft.toolResult?.leadId, 'lead-morgan');

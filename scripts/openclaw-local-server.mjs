@@ -67215,6 +67215,8 @@ async function handleInternalAvaAssistantChatRequest(request) {
         stage: 'checkin',
       });
       answer = (channel === 'email' ? 'Email draft' : 'Text draft') + ' — nothing was sent.\n\n' + draft;
+      activeAssistantLeadId = leadId;
+      assistantSession.leadId = leadId;
       toolResult = { ok: true, result: 'seller_message_drafted', leadId, channel, providerWrite: false };
     }
   } else if (assistantPlan.action === 'tool_plan' && assistantPlan.toolPlan?.toolName === 'invokeRegisteredAgent') {

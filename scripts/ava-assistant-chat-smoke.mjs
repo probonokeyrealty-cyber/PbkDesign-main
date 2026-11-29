@@ -269,6 +269,22 @@ for (const [prompt, channel] of [
   assert.equal(linked.toolPlan?.params?.channel, channel);
   assert.equal(linked.toolPlan?.providerWrite, false);
 }
+for (const [request, target, body] of [
+  ['Draft a text to this seller using the current PBK context.', '', ''],
+  ['Draft a text to that seller.', '', ''],
+  ['Draft a text to "Casey Test".', 'Casey Test', ''],
+  ['Draft a text to "Casey Test" saying "I can email you the details."', 'Casey Test', 'I can email you the details.'],
+]) {
+  const intent = detectAssistantIntent(request);
+  assert.equal(intent.channel, 'sms', request);
+  assert.equal(intent.leadQuery, target, request);
+  assert.equal(intent.messageBody, body, request);
+}
+const namedDraft = planAssistantIntent(detectAssistantIntent('Draft a text to Casey Test.'), {
+  ...leadReviewOptions, leadId: 'test-lead',
+});
+assert.equal(namedDraft.action, 'lead_confirmation_required');
+assert.equal(namedDraft.toolPlan?.params?.leadId, 'other-lead');
 assert.equal(detectAssistantIntent('Can you draft an SMS for Morgan Test using the current PBK context?').leadQuery, 'Morgan Test');
 assert.equal(planAssistantIntent(detectAssistantIntent('Draft a text to Casey Test.'), {
   ...leadReviewOptions, leadId: 'test-lead', selectedLeadId: 'test-lead',

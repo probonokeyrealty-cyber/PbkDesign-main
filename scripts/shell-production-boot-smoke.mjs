@@ -403,7 +403,10 @@ try {
       );
       await page.waitForSelector(heading, { visible: true, timeout: 15_000 });
       if (activeFilter) {
-        const label = await page.$eval('.pbk-conversation-thread-rail [aria-pressed="true"]', (button) => button.textContent.trim());
+        const label = await page.$eval(
+          '[role="group"][aria-label="Channel filters"] [aria-pressed="true"]',
+          (button) => button.textContent.trim()
+        );
         assert.equal(label, activeFilter, `${route} must activate the Calls filter.`);
       }
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),

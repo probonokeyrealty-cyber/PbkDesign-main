@@ -257,8 +257,10 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Staff approvals can refresh from the persisted pending queue independently of /state.
   // Exact SMS receipt repairs verify the stored approval and carrier record, without dispatch.
   // Verified outbound callbacks retain the original message lead instead of resolving the phone again.
+  // Setter rehearsals require a verified staff session and write only to the shared handoff table.
+  // The setter handoff tests cover privacy, replay, and review before closer acceptance.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '2706af230378a9b354057756a963fe09d0d85a717673fd262a95f0972c5bef9e');
+    '878736db7d262b7739fce40c8b0bd323a03f28a5b00e3a8d81e4fb8226116704');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

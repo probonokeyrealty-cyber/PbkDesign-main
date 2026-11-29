@@ -117,7 +117,7 @@ import { SYNTHETIC_EDGE_CASE_SOURCE, buildSyntheticEdgeCaseObjections } from './
 import { getObservabilityStatus as getPbkObservabilityStatus, incrementObservabilityCounter, initializeObservability, recordEventBusBacklogMetric, recordGuardrailViolationMetric, recordLatencyMetric, withObservabilitySpan } from './observability.mjs';
 import { recordAvaResponseLatencyStatus } from './ava-latency-status.mjs';
 import { readPhoneTtsAudio, summarizePhoneTurnTiming } from './ava-phone-latency.mjs';
-import { appendAssistantMessage, buildAssistantPrompt, createAssistantSessionId, detectAssistantIntent, findAssistantLeadMatch, findAssistantStreetLeads, normalizeAssistantSession, planAssistantIntent, readAvaSavedLeadReviewId, sanitizeAssistantTurn, summarizeAvaSavedLeadReview, summarizeAvaTodayWorkQueue } from './ava-assistant-chat.mjs';
+import { appendAssistantMessage, buildAssistantPrompt, createAssistantSessionId, detectAssistantIntent, findAssistantLeadMatch, findAssistantStreetLeads, normalizeAssistantSession, planAssistantIntent, readAvaSavedLeadReviewId, sanitizeAssistantTurn, summarizeAvaAgentHandoff, summarizeAvaSavedLeadReview, summarizeAvaTodayWorkQueue } from './ava-assistant-chat.mjs';
 import { runAvaMissionController } from './ava-mission-controller.mjs';
 import { buildLeadCommitEnvelope } from './lead-field-provenance.mjs';
 import { loadBatchReviewRoster } from './batch-review-roster.mjs';
@@ -16665,6 +16665,7 @@ function buildLeadMessageDraft({ context = {}, channel = 'sms', stage = 'followu
   const activitySuffix = hasActivity ? ' I reviewed the latest notes so this matches where we left off.' : '';
   const drafts = {
     opening: `Hi ${firstName}, this is Ava with Probono Key Realty. We are interested in possibly purchasing ${address} as-is. Is now a good time to talk for two minutes?`,
+    checkin: `Hi ${firstName}, this is Ava with Probono Key Realty. Would you be open to a quick conversation about ${address}?`,
     followup: `Hi ${firstName}, this is Ava with Probono Key Realty checking back on ${address}.${activitySuffix} Would today or tomorrow be better for a quick update?`,
     negotiating: `Hi ${firstName}, I reviewed the numbers again on ${address}. If we keep this simple, as-is, and on your timeline, what would need to be true for you to feel good about moving forward?`,
     closing: `Hi ${firstName}, underwriting has the file ready on ${address}. I can send the summary and walk you through the contract whenever you have five minutes.`,
@@ -46934,6 +46935,35 @@ function getLocalAgentRegistryHandlers() {
       });
     },
     hermes: (payload = {}) => {
+      if (payload.action === 'analyze_saved_transcript') {
+        const leadId = typeof payload.leadId === 'string' ? payload.leadId.trim() : '';
+        if (!leadId) return { ok: false, result: 'missing_lead_id' };
+        const [call] = sortNewest((state.calls || []).filter((item) =>
+          (item.leadId || item.lead_id) === leadId && item.status === 'ended'
+        ));
+        const sourceCallId = String(call?.id || call?.callId || call?.call_id || '').trim();
+        const turns = getCallTranscriptTurns({
+          transcript: call?.transcript || call?.transcriptText || call?.transcript_text,
+        });
+        if (!sourceCallId || !turns.length) return { ok: false, result: 'saved_transcript_missing' };
+
+        const transcript = turns.map((turn) => turn.text).join('\n');
+        const pattern = induceWorkflowMemoryCore({ transcript });
+        const guard = evaluateStoppingAgentCore({ transcript });
+        if (guard.result === 'halt' || guard.result === 'handoff_or_pause') {
+          pattern.workflow.steps = [guard.intervention];
+        }
+        return {
+          ok: pattern.ok === true,
+          result: 'hermes_pattern_analysis',
+          provider: 'pbk-local-pattern-analysis',
+          pattern,
+          answer: pattern.workflow.steps[0],
+          strategy: pattern.workflow.steps.join(' '),
+          sourceCallId,
+          safety: { suggestOnly: true, providerWrites: 'blocked' },
+        };
+      }
       if (payload.action === 'analyze_patterns') {
         const pattern = induceWorkflowMemoryCore({ transcript: payload.transcript });
         if (controlledExecution.getStore() && payload.stoppingResult?.result === 'halt')
@@ -47149,7 +47179,11 @@ async function invokeAgentFromRegistry(params = {}) {
           ? { ...payload.context, workOrder, pbkIntelligenceContext: agentContext }
           : { workOrder, pbkIntelligenceContext: agentContext },
     };
-    const output = await invokeRegisteredAgent(agent, payloadWithContext, {
+    // A saved seller transcript is only read by the local Hermes handler.
+    const invocationAgent = agent.id === 'hermes' && payload.action === 'analyze_saved_transcript'
+      ? { ...agent, endpoint: '', metadata: { ...agent.metadata, local: true } }
+      : agent;
+    const output = await invokeRegisteredAgent(invocationAgent, payloadWithContext, {
       localHandlers,
       timeoutMs: params.timeoutMs || params.timeout_ms || 5000,
     });
@@ -67159,6 +67193,32 @@ async function handleInternalAvaAssistantChatRequest(request) {
   } else if (!controlGate.ok && !(readOnlyAuditRequest && assistantPlan.action === 'general')) {
     answer = controlGate.answer;
     toolResult = controlGate.toolResult;
+  } else if (assistantPlan.action === 'draft_message' && assistantPlan.toolPlan?.params?.leadId) {
+    const { leadId, channel, body: draftBody } = assistantPlan.toolPlan.params;
+    const profile = await loadSavedLeadReviewProfile(leadId);
+    if (!profile.lead) {
+      answer = 'I couldn’t open the saved lead to ground this draft. Open the lead and try again.';
+      toolResult = { ok: false, result: 'draft_lead_unavailable' };
+    } else if (profile.contactRestricted || getAvaReviewContactStatus(profile.lead) === 'restricted') {
+      answer = 'This seller has a contact restriction. I won’t prepare outreach for them.';
+      toolResult = { ok: false, result: 'draft_contact_restricted' };
+    } else {
+      const lead = profile.lead;
+      const leadName = String(lead.seller?.name || lead.leadName || lead.name || '').trim();
+      const address = String(lead.property?.address || lead.address || lead.propertyAddress || '').trim();
+      const draft = draftBody || buildLeadMessageDraft({
+        context: {
+          leadName: /^unknown\b/i.test(leadName) ? '' : leadName,
+          address: /^unknown\b/i.test(address) ? '' : address,
+        },
+        channel,
+        stage: 'checkin',
+      });
+      answer = (channel === 'email' ? 'Email draft' : 'Text draft') + ' — nothing was sent.\n\n' + draft;
+      activeAssistantLeadId = leadId;
+      assistantSession.leadId = leadId;
+      toolResult = { ok: true, result: 'seller_message_drafted', leadId, channel, providerWrite: false };
+    }
   } else if (assistantPlan.action === 'tool_plan' && assistantPlan.toolPlan?.toolName === 'invokeRegisteredAgent') {
     const agentSmokeMode = body.dryRun === true || body.smoke === true || body.agentSmoke === true;
     toolResult = await invokeAgentFromRegistry({
@@ -67169,19 +67229,9 @@ async function handleInternalAvaAssistantChatRequest(request) {
       actor: 'Ava Assistant',
       ...(agentSmokeMode ? { dryRun: true, smoke: true } : {}),
     });
-    const agentName = toolResult?.agent?.name || assistantIntent.agentName || assistantPlan.toolPlan.params?.agentId || 'the assigned agent';
-    const workOrderId = toolResult?.workOrder?.id || '';
-    if (toolResult?.ok === false) {
-      answer = `I could not assign ${agentName} yet. ${toolResult?.error || 'The agent registry did not return a usable worker.'}`.trim();
-    } else {
-      answer = [
-        `I assigned ${agentName} with a clear work order${workOrderId ? ` (${workOrderId})` : ''}.`,
-        toolResult?.workOrder?.approvalPolicy?.approvalRequired
-          ? 'Any send, call, CRM, campaign, or contract step stays approval-gated.'
-          : 'This stayed internal and read-only unless you approve a later action.',
-        'I will use the agent task ledger and returned proof before claiming the next step is complete.',
-      ].filter(Boolean).join(' ');
-    }
+    const handoff = summarizeAvaAgentHandoff(toolResult, assistantIntent.agentName || assistantPlan.toolPlan.params?.agentId);
+    answer = handoff.answer;
+    toolResult = { ...toolResult, handoff: handoff.handoff };
   } else if (assistantPlan.action === 'tool_plan' && assistantPlan.toolPlan?.toolName === 'analyzeDeal') {
     let execution = null;
     let analyzeError = null;

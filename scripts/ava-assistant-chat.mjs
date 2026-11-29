@@ -313,6 +313,37 @@ function extractProviderLeadQuery(message = '') {
   return stripLeadQuery(match?.[1] || '');
 }
 
+const ASK_DRAFT_SELLER = 'Which seller should I draft';
+
+function extractSellerMessageLeadQuery(message = '') {
+  const text = String(message || '')
+    .split(/\s+(?:using (?:the )?(?:current |saved )?(?:PBK |lead )?context|and keep it ready to review|without sending(?: it)?|for review)\b/i, 1)[0];
+  const quotedRecipient = text.match(/\b(?:for|to|with)\s+(?:(?:the\s+)?(?:seller|lead|contact)\s+)?"([^"]{2,120})"/i);
+  const query = quotedRecipient?.[1] || extractProviderLeadQuery(text);
+  return /^(?:(?:this|that|the)\s+)?(?:current|selected|linked|active|same)(?:\s+deal)?$/i.test(query) ||
+    /^(?:this|that|the)\s+deal$/i.test(query) ? '' : query;
+}
+
+function splitSellerDraftRequest(message = '', channelEnd = 0) {
+  const remainder = message.slice(channelEnd);
+  // A quoted recipient belongs to the address, never to the copy.
+  const quotedRecipient = remainder.match(/^\s+(?:for|to|with)\s+(?:(?:the\s+)?(?:seller|lead|contact)\s+)?"[^"]+"/i);
+  const recipientEnd = quotedRecipient?.[0].length || 0;
+  const tail = remainder.slice(recipientEnd);
+  const boundary = /(?:^\s*:\s*|\s+\b(?:saying|says|that(?!\s+(?:(?:same|selected|linked|current)\s+)?(?:seller|lead|contact|deal)\b)|with (?:the |this )?message|body)\b\s*[:-]?\s*)/i.exec(tail);
+  if (boundary) {
+    const copy = tail.slice(boundary.index + boundary[0].length);
+    return {
+      addressText: message.slice(0, channelEnd + recipientEnd + boundary.index),
+      body: cleanText(copy.trim().replace(/^"([^"]+)"[.!?]?$/, '$1'), 700),
+    };
+  }
+  const quotedCopy = /"[^"]{2,700}"/.exec(tail);
+  return quotedCopy
+    ? { addressText: message.slice(0, channelEnd + recipientEnd + quotedCopy.index), body: extractQuotedText(quotedCopy[0]) }
+    : { addressText: message, body: '' };
+}
+
 function extractCallLeadQuery(message = '') {
   const text = String(message || '');
   const quoted = text.match(/"([^"]{2,120})"/);
@@ -756,24 +787,24 @@ export function detectAssistantIntent(message = '') {
     return { intent: 'lead_lookup', message: text, query: phone, phone, classifierSource: 'regex_phone_lookup' };
   }
 
-  if (
-    /\b(?:send|draft|compose|write|prepare)\b.{0,60}\b(?:sms|text|message|email|mail)\b/i.test(lower) ||
-    /^(?:text|sms|email|mail)\b/i.test(lower)
-  ) {
-    const channel = /\b(email|mail)\b/i.test(lower) ? 'email' : 'sms';
-    const delivery = /\b(?:send|text|sms|email|mail)\b/i.test(lower) &&
-      !/\b(?:draft|compose|write|prepare)\b/i.test(lower)
-      ? 'send'
-      : 'draft';
+  const sellerMessageRequest = /\b(send|draft|compose|write|prepare)\b.{0,60}?\b(sms|text|message|email|mail)\b/i.exec(text)
+    || /^(text|sms|email|mail)\b/i.exec(text);
+  if (sellerMessageRequest) {
+    const channel = /^(email|mail)$/i.test(sellerMessageRequest[2] || sellerMessageRequest[1]) ? 'email' : 'sms';
+    const delivery = /\b(?:draft|compose|write|prepare)\b/i.test(lower) ? 'draft' : 'send';
+    const draft = delivery === 'draft'
+      ? splitSellerDraftRequest(text, sellerMessageRequest.index + sellerMessageRequest[0].length)
+      : null;
+    const addressText = draft?.addressText ?? text;
     return {
       intent: 'seller_message',
       message: text,
       channel,
       delivery,
-      phone,
-      email: extractEmailAddress(text),
-      messageBody: extractMessageBody(text),
-      leadQuery: extractProviderLeadQuery(text),
+      phone: draft ? extractPhone(addressText) : phone,
+      email: extractEmailAddress(addressText),
+      messageBody: draft?.body ?? extractMessageBody(text),
+      leadQuery: extractSellerMessageLeadQuery(addressText),
       classifierSource: 'regex',
     };
   }
@@ -891,6 +922,67 @@ export function readAvaSavedLeadReviewId(value) {
   return typeof value === 'string' && /^[a-z\d_-][a-z\d_.:-]{0,255}$/i.test(value) ? value : '';
 }
 
+export function summarizeAvaAgentHandoff(result = {}, fallbackAgent = 'the assigned agent') {
+  const order = result.workOrder;
+  const task = result.agentTask;
+  const evidence = task?.metadata?.executionEvidence;
+  const output = result.output;
+  const agent = cleanText(result.agent?.name || order?.agentName || fallbackAgent, 80);
+  const matchedTask = order?.schema === 'pbk.agent.work_order.v1'
+    && Boolean(order.id) && typeof order.id === 'string'
+    && task?.taskType === 'agent_invocation'
+    && task.id === order.id && task.metadata?.workOrder?.id === order.id;
+  const verified = matchedTask && output?.ok !== false && output && typeof output === 'object'
+    && task.status === 'complete'
+    && evidence?.source === 'registry_execution' && evidence.workOrderId === order.id
+    && evidence.handlerCompletionVerified === true && evidence.operational === true
+    && evidence.success === true;
+  const approvalRequired = order?.approvalPolicy?.approvalRequired === true
+    || order?.approvalPolicy?.providerWriteIntent === true
+    || task?.providerWrites === 'approval_gated';
+  const failed = result.ok === false || output?.ok === false
+    || (matchedTask && ['failed', 'warning'].includes(task.status));
+  const reason = cleanText(output?.recommendation?.reason || output?.answer
+    || (typeof output?.strategy === 'string' ? output.strategy : '') || output?.intervention || '', 280);
+
+  let status = 'unverified';
+  let summary = `${agent} has no verified result for this work order.`;
+  let nextStep = 'Check the agent’s inputs and readiness before relying on this result.';
+  if (failed) {
+    status = 'failed';
+    summary = `${agent} could not complete this work order.`;
+    nextStep = 'Check the agent’s readiness or ask Ava for another way to proceed.';
+    if (output?.result === 'missing_lead_id') {
+      nextStep = 'Open the saved lead, then ask Ava to review its latest saved transcript.';
+    } else if (output?.result === 'saved_transcript_missing') {
+      nextStep = 'Check this lead’s conversation history for a saved transcript from a completed call.';
+    }
+  } else if (matchedTask && task.status === 'running') {
+    status = 'running';
+    summary = `${agent} has started this work order.`;
+    nextStep = 'Wait for a result before acting on this handoff.';
+  } else if (verified) {
+    status = 'verified';
+    summary = `${agent} returned a verified result for this work order.`;
+    const channel = output.recommendation?.channel;
+    const channelLabels = { sms: 'SMS', email: 'email', call: 'phone call' };
+    const channelLabel = typeof channel === 'string' && Object.hasOwn(channelLabels, channel)
+      ? channelLabels[channel]
+      : '';
+    nextStep = channelLabel && reason
+      ? `Suggested follow-up: ${channelLabel}. ${reason}`
+      : reason || 'Review the returned work before choosing the next action.';
+  }
+
+  if (approvalRequired) {
+    nextStep = `${nextStep} Any provider action still requires approval.`;
+  }
+
+  const handoff = { schema: 'pbk.ava.agent_handoff.v1', agent, status, approvalRequired };
+  if (matchedTask) handoff.workOrderId = order.id;
+  return { answer: `${summary} ${nextStep}`, handoff };
+}
+
 export function summarizeAvaSavedLeadReview(review) {
   const { leadId, reviewedAt, writeMode, evidence, nextStep } = review;
   const qualificationLabels = {
@@ -990,12 +1082,14 @@ function getAssistantLeadPlanContext(detected = {}, options = {}) {
     ...(Array.isArray(options.leadRoster) ? options.leadRoster : []),
     ...(Array.isArray(options.session?.leads) ? options.session.leads : []),
   ];
-  const leadQuery =
-    detected.leadQuery ||
-    detected.query ||
-    extractProviderLeadQuery(detected.message || '') ||
-    extractNurtureLeadQuery(detected.message || '');
-  const leadMatch = leadId ? null : findAssistantLeadMatch(leadQuery || detected.message || '', providedLeads);
+  const sellerMessage = detected.intent === 'seller_message';
+  const leadQuery = sellerMessage
+    ? (detected.leadQuery ?? extractSellerMessageLeadQuery(detected.message))
+    : (detected.leadQuery || detected.query ||
+      extractProviderLeadQuery(detected.message || '') || extractNurtureLeadQuery(detected.message || ''));
+  const leadMatch = leadId || (sellerMessage && !leadQuery)
+    ? null
+    : findAssistantLeadMatch(leadQuery || detected.message || '', providedLeads);
   return { leadId, leadQuery, leadMatch };
 }
 
@@ -1149,13 +1243,25 @@ export function planAssistantIntent(detected = {}, options = {}) {
 
   if (!publicMode && intent === 'general' && looksLikeBareLeadIdentifier(detected.message) && sessionAwaitsLeadIdentifier(options.session || {})) {
     const query = cleanText(detected.message || '', 120);
+    const recentTurns = normalizeAssistantSession(options.session || {}).history.slice(-2);
+    const [lastRequest, lastReply] = recentTurns;
+    const draftToResume = lastRequest?.role === 'user' && lastReply?.role === 'assistant' &&
+      lastReply.content.startsWith(ASK_DRAFT_SELLER)
+      ? detectAssistantIntent(lastRequest.content) : null;
+    const draftLookup = draftToResume?.intent === 'seller_message' && draftToResume.delivery === 'draft';
     return {
       action: 'tool_plan',
       answer: `I will look for a lead matching "${query}".`,
       suggestions: buildAssistantSuggestions('lead_lookup', { publicMode }),
       toolPlan: {
         toolName: 'findLead',
-        params: { query },
+        params: {
+          query,
+          ...(draftLookup ? {
+            nextToolName: draftToResume.channel === 'email' ? 'sendColdEmail' : 'telnyx_sms',
+            userRequest: draftToResume.message,
+          } : {}),
+        },
         providerWrite: false,
       },
       usedIntent: 'lead_lookup',
@@ -1203,7 +1309,12 @@ export function planAssistantIntent(detected = {}, options = {}) {
         '',
       120
     );
-    const selectedLeadId = cleanText(options.leadId || options.session?.leadId || '', 120);
+    const original = detectAssistantIntent(pendingAction.userRequest || pendingAction.params?.userRequest || '');
+    const confirmingDraft = original.intent === 'seller_message' && original.delivery === 'draft'
+      && nextToolName === (original.channel === 'email' ? 'sendColdEmail' : 'telnyx_sms');
+    const selectedLeadId = cleanText(
+      confirmingDraft ? options.selectedLeadId : options.leadId || options.session?.leadId || '', 120
+    );
     if (selectedLeadId && leadId !== selectedLeadId) {
       return {
         action: 'missing_confirmation_context',
@@ -1254,11 +1365,10 @@ export function planAssistantIntent(detected = {}, options = {}) {
       };
     }
     if (leadId && Object.hasOwn(CONFIRMABLE_ASSISTANT_INTENTS, nextToolName)) {
-      const original = detectAssistantIntent(pendingAction.userRequest || pendingAction.params?.userRequest || '');
       const matchesChannel = original.intent !== 'seller_message'
         || nextToolName === (original.channel === 'email' ? 'sendColdEmail' : 'telnyx_sms');
       if (original.intent === CONFIRMABLE_ASSISTANT_INTENTS[nextToolName] && matchesChannel) {
-        return planAssistantIntent(original, { ...options, leadId });
+        return planAssistantIntent(original, { ...options, leadId, confirmedDraftLeadId: confirmingDraft ? leadId : '' });
       }
     }
     return {
@@ -1301,6 +1411,8 @@ export function planAssistantIntent(detected = {}, options = {}) {
     };
     const command = detected.command || detected.message || '';
     const providerWriteIntent = Boolean(detected.providerWriteIntent);
+    const reviewSavedTranscript = agent.agentId === 'hermes' && !providerWriteIntent
+      && /^(?:ask|have|use) hermes (?:to )?(?:review|analy[sz]e) (?:the )?latest saved transcript(?: for this lead)?[.!?]?$/i.test(command);
     return {
       action: 'tool_plan',
       answer: `I will assign ${agent.agentName} with a clear work order, success criteria, and proof. ${providerWriteIntent ? 'Any send, call, CRM, campaign, or contract step stays approval-gated.' : 'This stays internal until you ask for an approved action.'}`,
@@ -1313,6 +1425,7 @@ export function planAssistantIntent(detected = {}, options = {}) {
           command,
           query: command,
           prompt: command,
+          ...(reviewSavedTranscript ? { action: 'analyze_saved_transcript' } : {}),
           leadId,
           actor: 'Ava Assistant',
           requestedBy: 'Ava Assistant',
@@ -1348,8 +1461,35 @@ export function planAssistantIntent(detected = {}, options = {}) {
   if (!publicMode && intent === 'seller_message') {
     const channel = detected.channel === 'email' ? 'email' : 'sms';
     const delivery = detected.delivery === 'send' ? 'send' : 'draft';
-    const { leadId, leadQuery, leadMatch } = getAssistantLeadPlanContext(detected, options);
+    const context = getAssistantLeadPlanContext(detected, options);
+    const { leadQuery } = context;
     const recipient = channel === 'email' ? detected.email : detected.phone;
+    const draftTargetSpecified = delivery === 'draft' && Boolean(leadQuery || recipient);
+    const scopedDraftId = delivery === 'draft' ? options.selectedLeadId : '';
+    if (draftTargetSpecified && scopedDraftId) {
+      const scopedLead = (options.leads || []).find((lead) => getLeadIdentity(lead).leadId === scopedDraftId);
+      const { name, address } = getLeadIdentity(scopedLead);
+      const scopedRecipient = channel === 'email'
+        ? extractEmailAddress(scopedLead?.seller?.email || scopedLead?.email || scopedLead?.sellerEmail)
+        : extractPhone(scopedLead?.seller?.phone || scopedLead?.phone || scopedLead?.sellerPhone);
+      const scopeMatches = scopedLead && (recipient
+        ? scopedRecipient.toLowerCase() === recipient.toLowerCase()
+        : [name, address].some((field) => normalizeComparableText(field) === normalizeComparableText(leadQuery)));
+      if (!scopeMatches) {
+        return {
+          action: 'missing_required_info',
+          answer: 'That seller doesn’t match the lead linked to this chat. Open their saved lead to draft a message for them.',
+          suggestions,
+          toolPlan: null,
+          usedIntent: intent,
+        };
+      }
+    }
+    // A workspace draft naming a recipient must not inherit a lead from an earlier turn.
+    const explicitWorkspaceDraft = draftTargetSpecified && !scopedDraftId && !options.confirmedDraftLeadId;
+    const leadId = explicitWorkspaceDraft ? '' : context.leadId;
+    const leadMatch = explicitWorkspaceDraft && leadQuery && !recipient
+      ? findAssistantLeadMatch(leadQuery, options.leads || []) : context.leadMatch;
     if (!leadId && !recipient && leadMatch) {
       return {
         action: 'lead_confirmation_required',
@@ -1384,6 +1524,18 @@ export function planAssistantIntent(detected = {}, options = {}) {
           providerWrite: false,
           requiresConfirmation: true,
         },
+        usedIntent: intent,
+      };
+    }
+    if (!leadId && !recipient) {
+      const medium = channel === 'email' ? 'email' : 'text';
+      return {
+        action: 'missing_required_info',
+        answer: delivery === 'draft'
+          ? ASK_DRAFT_SELLER + ' this ' + medium + ' for? Tell me their name or open Ava Chat from their saved lead.'
+          : 'Which seller should this ' + medium + ' go to? Tell me their name or open Ava Chat from their saved lead.',
+        suggestions,
+        toolPlan: null,
         usedIntent: intent,
       };
     }

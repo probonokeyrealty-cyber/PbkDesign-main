@@ -260,8 +260,11 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Campaign launch and worker dispatch use the exact approval channel. See the reviewed validation receipt.
   // Setter rehearsals require a verified staff session and write only to the shared handoff table.
   // The setter handoff tests cover privacy, replay, and review before closer acceptance.
+  // Ava Chat renders handoff receipts and exact-lead drafts without dispatch. Saved
+  // Hermes transcripts stay in the local read-only handler; the isolated bridge smoke
+  // covers same-lead evidence, contact restrictions, and provider approval gating.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    'eeb4ce2d5e11a2b3e8cae6bdcddbc1904633d96022dd5c73e8161fded4d29464');
+    'f94c4e5e80b8cca240d9857a2477a2c9879cb97de89e7d463d5a8e4cae3fd04e');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

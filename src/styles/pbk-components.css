@@ -10661,6 +10661,55 @@ html[data-theme='light'] .pbk-ava-chat-surface {
   text-decoration: underline;
 }
 
+.pbk-ava-agent-handoff {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 12px;
+  border: 1px solid var(--ava-border);
+  border-radius: 10px;
+  background: var(--ava-panel-elevated);
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.pbk-ava-agent-handoff-name,
+.pbk-ava-agent-handoff-approval {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+.pbk-ava-agent-handoff-name {
+  color: var(--ava-text);
+  font-weight: 650;
+}
+.pbk-ava-agent-handoff svg {
+  flex-shrink: 0;
+}
+.pbk-ava-agent-handoff-status {
+  border: 1px solid var(--ava-warning-border);
+  border-radius: 999px;
+  background: var(--ava-warning-soft);
+  color: var(--ava-warning);
+  padding: 2px 7px;
+  font-weight: 650;
+}
+.pbk-ava-agent-handoff[data-handoff-status='verified'] .pbk-ava-agent-handoff-status {
+  border-color: var(--ava-success-border);
+  background: var(--ava-success-soft);
+  color: var(--ava-success);
+}
+.pbk-ava-agent-handoff[data-handoff-status='failed'] .pbk-ava-agent-handoff-status {
+  border-color: var(--ava-danger-border);
+  background: var(--ava-danger-soft);
+  color: var(--ava-danger);
+}
+.pbk-ava-agent-handoff-approval {
+  color: var(--ava-warning);
+}
 .pbk-ava-mission-timeline > summary {
   position: relative;
   padding-right: 22px;

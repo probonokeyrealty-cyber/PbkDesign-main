@@ -10,6 +10,7 @@ import {
   detectAssistantIntent,
   findAssistantStreetLeads,
   planAssistantIntent,
+  summarizeAvaAgentHandoff,
   summarizeAvaTodayWorkQueue,
 } from './ava-assistant-chat.mjs';
 
@@ -19,6 +20,53 @@ const root = process.cwd();
 const avaChatRoute = readFileSync(resolve(root, 'src/app/routes/AvaChat.tsx'), 'utf8');
 const pbkCss = readFileSync(resolve(root, 'src/styles/pbk-components.css'), 'utf8');
 const bridge = readFileSync(resolve(root, 'scripts/openclaw-local-server.mjs'), 'utf8');
+
+const handoffOrder = {
+  schema: 'pbk.agent.work_order.v1', id: 'fixture-order', agentName: 'Nurture Agent',
+  approvalPolicy: { providerWriteIntent: false },
+};
+const handoffResult = {
+  ok: true,
+  workOrder: handoffOrder,
+  output: { ok: true, recommendation: { channel: 'email', reason: 'Confirm the preferred closing month.' } },
+  agentTask: {
+    id: handoffOrder.id, taskType: 'agent_invocation', status: 'complete',
+    metadata: {
+      workOrder: handoffOrder,
+      executionEvidence: {
+        source: 'registry_execution', workOrderId: handoffOrder.id, operational: true,
+        handlerCompletionVerified: true, success: true,
+      },
+    },
+  },
+};
+const verifiedHandoff = summarizeAvaAgentHandoff(handoffResult);
+assert.equal(verifiedHandoff.handoff.status, 'verified');
+assert.match(verifiedHandoff.answer, /Suggested follow-up: email. Confirm the preferred closing month/);
+assert.equal(summarizeAvaAgentHandoff({ ...handoffResult, output: null }).handoff.status, 'unverified');
+assert.equal(verifiedHandoff.handoff.approvalRequired, false);
+
+const mismatchedHandoff = structuredClone(handoffResult);
+mismatchedHandoff.agentTask.metadata.executionEvidence.workOrderId = 'another-order';
+assert.equal(summarizeAvaAgentHandoff(mismatchedHandoff).handoff.status, 'unverified');
+assert.doesNotMatch(summarizeAvaAgentHandoff(mismatchedHandoff).answer, /Confirm the preferred/);
+
+const dryRunHandoff = structuredClone(handoffResult);
+dryRunHandoff.agentTask.metadata.executionEvidence.operational = false;
+assert.equal(summarizeAvaAgentHandoff(dryRunHandoff).handoff.status, 'unverified');
+
+const approvalHandoff = structuredClone(handoffResult);
+approvalHandoff.workOrder.approvalPolicy.providerWriteIntent = true;
+assert.equal(summarizeAvaAgentHandoff(approvalHandoff).handoff.approvalRequired, true);
+assert.match(summarizeAvaAgentHandoff(approvalHandoff).answer, /requires approval/);
+
+const failedHandoff = structuredClone(handoffResult);
+failedHandoff.output.ok = false;
+assert.equal(summarizeAvaAgentHandoff(failedHandoff).handoff.status, 'failed');
+assert.doesNotMatch(summarizeAvaAgentHandoff(failedHandoff).answer, /Confirm the preferred/);
+assert.equal(summarizeAvaAgentHandoff({
+  ...handoffResult, agentTask: { ...handoffResult.agentTask, status: 'running' },
+}).handoff.status, 'running');
 
 const sessionId = createAssistantSessionId();
 for (const message of [
@@ -224,6 +272,42 @@ const leadReviewOptions = {
   publicMode: false, authenticated: true,
   leads: [{ id: 'test-lead', name: 'Morgan Test' }, { id: 'other-lead', name: 'Casey Test' }],
 };
+for (const [prompt, channel] of [
+  ['Draft a concise SMS to this seller using the current PBK context.', 'sms'],
+  ['Draft a seller email using the current PBK context and keep it ready to review.', 'email'],
+]) {
+  const intent = detectAssistantIntent(prompt);
+  assert.equal(intent.leadQuery, '', prompt);
+  const unlinked = planAssistantIntent(intent, leadReviewOptions);
+  assert.equal(unlinked.action, 'missing_required_info', prompt);
+  assert.match(unlinked.answer, /which seller/i);
+  assert.equal(unlinked.toolPlan, null);
+  const linked = planAssistantIntent(intent, { ...leadReviewOptions, leadId: 'test-lead' });
+  assert.equal(linked.toolPlan?.toolName, 'draftSellerMessage');
+  assert.equal(linked.toolPlan?.params?.leadId, 'test-lead');
+  assert.equal(linked.toolPlan?.params?.channel, channel);
+  assert.equal(linked.toolPlan?.providerWrite, false);
+}
+for (const [request, target, body] of [
+  ['Draft a text to this seller using the current PBK context.', '', ''],
+  ['Draft a text to that seller.', '', ''],
+  ['Draft a text to "Casey Test".', 'Casey Test', ''],
+  ['Draft a text to "Casey Test" saying "I can email you the details."', 'Casey Test', 'I can email you the details.'],
+]) {
+  const intent = detectAssistantIntent(request);
+  assert.equal(intent.channel, 'sms', request);
+  assert.equal(intent.leadQuery, target, request);
+  assert.equal(intent.messageBody, body, request);
+}
+const namedDraft = planAssistantIntent(detectAssistantIntent('Draft a text to Casey Test.'), {
+  ...leadReviewOptions, leadId: 'test-lead',
+});
+assert.equal(namedDraft.action, 'lead_confirmation_required');
+assert.equal(namedDraft.toolPlan?.params?.leadId, 'other-lead');
+assert.equal(detectAssistantIntent('Can you draft an SMS for Morgan Test using the current PBK context?').leadQuery, 'Morgan Test');
+assert.equal(planAssistantIntent(detectAssistantIntent('Draft a text to Casey Test.'), {
+  ...leadReviewOptions, leadId: 'test-lead', selectedLeadId: 'test-lead',
+}).toolPlan, null);
 assert.equal(planAssistantIntent(callReviewIntent, { ...leadReviewOptions, leadId: 'test-lead' }).leadId, 'test-lead');
 assert.equal(planAssistantIntent(detectAssistantIntent('Review the latest call for Morgan Test.'), leadReviewOptions).leadId, 'test-lead');
 assert.equal(planAssistantIntent(detectAssistantIntent('Review the latest call for Casey Test.'), {
@@ -836,8 +920,8 @@ assert(
     /toolResult = await invokeAgentFromRegistry\(\{[\s\S]*source:\s*'ava-assistant-chat'[\s\S]*actor:\s*'Ava Assistant'/.test(
       bridge
     ) &&
-    /workOrder\?\.id/.test(bridge) &&
-    /agent task ledger and returned proof/.test(bridge),
+    bridge.includes('summarizeAvaAgentHandoff(toolResult,') &&
+    bridge.includes('toolResult = { ...toolResult, handoff: handoff.handoff }'),
   'Authenticated Ava chat must fire registered agents through invokeAgentFromRegistry and return work-order proof.'
 );
 assert(

@@ -257,9 +257,12 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Staff approvals can refresh from the persisted pending queue independently of /state.
   // Exact SMS receipt repairs verify the stored approval and carrier record, without dispatch.
   // Verified outbound callbacks retain the original message lead instead of resolving the phone again.
+  // Campaign launch and worker dispatch use the exact approval channel. See the reviewed validation receipt.
+  // Setter rehearsals require a verified staff session and write only to the shared handoff table.
+  // The setter handoff tests cover privacy, replay, and review before closer acceptance.
   // Direct Autopilot SMS requires verified consent; reviewable consent still requires approval.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '6e1f5c7e303b11635441a8a15348d11941652e1e32b90253d1933c04c062b3a4');
+    '36b8df9df7c69dd11e30e106d21d446aea0ba6f5d755ed277433d9c7e9b38e31');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

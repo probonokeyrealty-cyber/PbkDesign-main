@@ -141,6 +141,11 @@ jobs:
           node scripts/faster-triage-browser-smoke.mjs
           npm run test:today-review-browser
 
+      - name: Verify staff-only simulated appointment handoff
+        run: |
+          node --test scripts/setter-handoffs.node-test.mjs
+          node scripts/ava-setter-browser-smoke.mjs --preview
+
       - name: Verify comp evidence and explicit CRM comparison
         run: |
           node --test scripts/property-intelligence.node-test.mjs scripts/analyzer-intelligence.node-test.mjs scripts/lead-comps.node-test.mjs scripts/property-evidence.node-test.mjs scripts/investor-decision-brief.node-test.mjs

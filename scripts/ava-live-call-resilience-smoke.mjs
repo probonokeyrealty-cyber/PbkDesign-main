@@ -122,6 +122,10 @@ for (const transcript of [
   'I do not text other buyers.',
   "My brother said you don't call after six.",
   "Please don't stop calling me.",
+  "No thanks I never call anyone on Saturdays.",
+  'Stop contacting my landlord.',
+  'Do not call this afternoon.',
+  "Don't call me this afternoon.",
 ]) {
   assert.equal(isAvaStopContactRequest(transcript), false, transcript);
 }
@@ -130,6 +134,12 @@ for (const transcript of [
   'Take my number off your list.',
   'Do not ever call me again.',
   'I need you to stop texting me.',
+  'No thanks please stop calling me',
+  "I'm asking you to stop calling me",
+  "Yeah don't call me again",
+  'Please put me on your do-not-call list.',
+  'Please add my number to your do not contact list.',
+  'You need to stop calling me.',
 ]) {
   assert.equal(isAvaStopContactRequest(transcript), true, transcript);
 }
@@ -196,10 +206,20 @@ assert.doesNotMatch(laterReply.text, /\?/);
 assert.equal(optOutSaves.length, 1, 'Later turns must not write the same opt-out again');
 
 optOutRuntime.handleEvent = async () => { throw Error('Database unavailable'); };
-const failedReply = await buildReply({ session: { phone: optOutSession.phone }, transcript: 'No more calls.', persistLiveOptOut: true });
+const failedSession = { phone: optOutSession.phone };
+const failedReply = await buildReply({ session: failedSession, transcript: 'No more calls.', persistLiveOptOut: true });
 assert.equal(failedReply.optOutSaved, false);
 assert.match(failedReply.text, /could not confirm/i);
 assert.doesNotMatch(failedReply.text, /\?/);
+let retryWrites = 0;
+optOutRuntime.handleEvent = async () => {
+  retryWrites += 1;
+  return { ok: true, entry: { phone: failedSession.phone } };
+};
+assert.equal((await buildReply({ session: failedSession, transcript: 'Are you still there?', persistLiveOptOut: true })).optOutSaved, false);
+assert.equal(retryWrites, 0, 'Unrelated speech must not retry an unconfirmed save');
+assert.equal(await optOutRuntime.beginTelnyxLiveOptOutSave(failedSession), true);
+assert.equal(retryWrites, 1, 'A repeated explicit caller request can retry a failed save');
 
 const staffPhone = '+12025550124';
 const qaCall = { id: 'staff-qa-call', phone: staffPhone, staffVoiceQa: true };
@@ -349,6 +369,9 @@ Object.assign(runtime, {
   scheduleTelnyxAvaReplyForTranscript: (item) => scheduled.push(item),
 });
 vm.runInContext(sourceBetween('function normalizeDeepgramLiveTranscript(', 'const browserVoiceSessions'), runtime);
+assert.equal(runtime.normalizeDeepgramLiveTranscript({ type: 'TurnInfo', event: 'Update', transcript: 'Stop calling me' }).isFinal, false);
+assert.equal(runtime.normalizeDeepgramLiveTranscript({ type: 'TurnInfo', event: 'EagerEndOfTurn', transcript: 'Stop calling me' }).isFinal, false);
+assert.equal(runtime.normalizeDeepgramLiveTranscript({ type: 'TurnInfo', event: 'EndOfTurn', transcript: 'Stop calling me' }).speechFinal, true);
 vm.runInContext(sourceBetween('function normalizeTelnyxRepairTranscript(', 'function isTelnyxLiveAudioCheckUtterance('), runtime);
 runtime.clearPendingTelnyxFinalOnlyReply = noop;
 vm.runInContext(sourceBetween('  const noteTelnyxCallerSpeechDuringAva =', '  const flushPendingTelnyxMediaFrames =') +

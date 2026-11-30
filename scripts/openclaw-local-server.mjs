@@ -15398,7 +15398,7 @@ function upsertCall(stateRef, call) {
   }
   limitStateArrays(stateRef);
   updateDerivedStatus(stateRef);
-  void persistCallRecordToPg(nextCall);
+  if (!nextCall.staffVoiceQa) void persistCallRecordToPg(nextCall);
 }
 
 function upsertMessage(stateRef, message) {
@@ -62785,7 +62785,7 @@ async function handleStaffVoiceQaWebhook(telnyxRequest) {
 
 async function reconcileStoredTelnyxCall(callId) {
   const call = getCallById(callId);
-  if (!call || callId !== call.telnyxCallControlId || call.provider?.toLowerCase() !== 'telnyx' ||
+  if (!call || call.staffVoiceQa || callId !== call.telnyxCallControlId || call.provider?.toLowerCase() !== 'telnyx' ||
       call.direction !== 'outbound' || call.status !== 'ended' || !call.telnyxCallLegId) {
     return { ok: false, status: 'ended_outbound_call_not_found', httpStatus: 404 };
   }
@@ -70438,8 +70438,10 @@ function normalizeDeepgramLiveTranscript(data = {}) {
   const words = Array.isArray(alt.words) ? alt.words : Array.isArray(data?.words) ? data.words : [];
   const confidence = Number(alt.confidence ?? data?.confidence ?? words.find((word) => Number.isFinite(Number(word?.confidence)))?.confidence);
   const type = String(data?.type || data?.event || '').trim();
-  const isFinal = Boolean(data?.is_final || data?.isFinal || data?.final || type === 'TurnInfo');
-  const speechFinal = Boolean(data?.speech_final || data?.speechFinal || data?.end_of_turn || data?.endOfTurn || type === 'EndOfTurn');
+  const fluxEndOfTurn = type === 'TurnInfo' && data.event === 'EndOfTurn';
+  const isFinal = type === 'TurnInfo' ? fluxEndOfTurn : Boolean(data?.is_final || data?.isFinal || data?.final);
+  const speechFinal = type === 'TurnInfo' ? fluxEndOfTurn
+    : Boolean(data?.speech_final || data?.speechFinal || data?.end_of_turn || data?.endOfTurn || type === 'EndOfTurn');
   return {
     transcript,
     confidence: Number.isFinite(confidence) ? confidence : null,
@@ -72813,7 +72815,8 @@ async function buildTelnyxLiveAvaReplyInsight({ session = {}, transcript = '', c
 }
 
 function beginTelnyxLiveOptOutSave(session, contextCall) {
-  if (session.liveOptOutSave) return session.liveOptOutSave;
+  if (session.liveOptOutSave && !session.liveOptOutSaveFailed) return session.liveOptOutSave;
+  session.liveOptOutSaveFailed = false;
   const phone = normalizePhone(session.phone || contextCall?.phone || '');
   session.liveOptOutSave = resolveAvaOptOutSave(/^\+[1-9]\d{7,14}$/.test(phone) ? async () => {
     if (session.staffVoiceQa) {
@@ -72829,7 +72832,10 @@ function beginTelnyxLiveOptOutSave(session, contextCall) {
       reason: 'Caller requested no further contact during a live call.',
     });
     return result?.ok === true && normalizePhone(result.entry?.phone || '') === phone;
-  } : null);
+  } : null).then(saved => {
+    session.liveOptOutSaveFailed = !saved;
+    return saved;
+  });
   return session.liveOptOutSave;
 }
 
@@ -72869,7 +72875,7 @@ async function buildAvaStaffVoiceQaReply(session, transcript) {
 
 async function buildTelnyxLiveAvaReply({ session = {}, transcript = '', contextCall = null, persistLiveOptOut = false, onPriceObjectionDecision } = {}) {
   if (isAvaStopContactRequest(transcript) || (persistLiveOptOut && session.liveOptOutSave)) {
-    const optOutSaved = persistLiveOptOut && await beginTelnyxLiveOptOutSave(session, contextCall);
+    const optOutSaved = persistLiveOptOut && await (session.liveOptOutSave || beginTelnyxLiveOptOutSave(session, contextCall));
     return {
       text: guardAvaResponse({ shouldStopContact: true, optOutSaved, staffVoiceQa: Boolean(session.staffVoiceQa) }).answer,
       replyMode: 'stop_contact',
@@ -74627,6 +74633,7 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
     }
     session.deepgramEventCount += 1;
     session.lastDeepgramEvent = normalized.speechFinal ? 'transcript_speech_final' : normalized.isFinal ? 'transcript_final' : 'transcript_interim';
+    session.receivedDeepgramTranscript = true;
     if (!session.staffVoiceQa && (normalized.isFinal || normalized.speechFinal || session.deepgramEventCount <= 3)) {
       console.log(`[AudioPath] Deepgram ${session.lastDeepgramEvent} for ${session.callId || session.streamId || session.id}: "${transcript}"`);
     }
@@ -75098,11 +75105,11 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
   };
 
   const scheduleNoTranscriptFallback = () => {
-    if (finalized || session.deepgramFallbackActive || session.transcript.length > 0 || noTranscriptFallbackTimer) return;
+    if (finalized || session.deepgramFallbackActive || session.receivedDeepgramTranscript || noTranscriptFallbackTimer) return;
     // Telnyx delivers silence before the caller speaks. Wait for signal before replacing a healthy socket.
     if (session.deepgramSignalFrames < 5) return;
     noTranscriptFallbackTimer = setTimeout(() => {
-      if (!finalized && !session.deepgramFallbackActive && session.transcript.length === 0 && session.audioBytes > 0) {
+      if (!finalized && !session.deepgramFallbackActive && !session.receivedDeepgramTranscript && session.audioBytes > 0) {
         void rotateTelnyxDeepgramToLinear16Fallback('no-transcript-after-telnyx-audio');
       }
     }, TELNYX_DEEPGRAM_NO_TRANSCRIPT_FALLBACK_MS);

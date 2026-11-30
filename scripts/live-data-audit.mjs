@@ -47,6 +47,7 @@ const emotionOnnxExporterPath = resolve(root, 'scripts/train_emotion_world_model
 const emotionRequirementsPath = resolve(root, 'requirements-emotion-world-model.txt');
 const index = readFileSync(indexPath, 'utf8');
 const bridge = readFileSync(bridgePath, 'utf8');
+const telnyxRecordingConsent = readFileSync(resolve(root, 'scripts/telnyx-recording-consent.mjs'), 'utf8');
 const heartbeatManager = readFileSync(heartbeatManagerPath, 'utf8');
 const widget = readFileSync(widgetPath, 'utf8');
 const pkg = readFileSync(packagePath, 'utf8');
@@ -1645,14 +1646,18 @@ const checks = [
       /user_goals/.test(bridge),
   },
   {
-    name: 'Inbound recording fails closed until a verified call-scoped consent flow exists',
+    name: 'Inbound recording is off by default and requires a signed, call-scoped keypad opt-in',
     ok:
-      /PBK_TELNYX_RECORD_INBOUND_CALLS/.test(bridge) &&
-      /async function maybeRecordInboundTelnyxCall/.test(bridge) &&
-      /inbound_recording_start/.test(bridge) &&
-      /recording_consent_required/.test(bridge) &&
-      /action:\s*'record',\s*result:\s*await maybeRecordInboundTelnyxCall/.test(bridge) &&
-      !/\/actions\/record_start/.test(bridge),
+      /PBK_TELNYX_RECORD_INBOUND_CALLS \|\| 'false'/.test(bridge) &&
+      /PBK_TELNYX_RECORDING_CONSENT_CONNECTION_ID/.test(bridge) &&
+      /context\.route === 'ava_qualify' && context\.verifiedInboundPayload/.test(bridge) &&
+      /telnyxRecordingConsent\.receive\(telnyxRequest\)/.test(bridge) &&
+      !/record_start/.test(bridge) &&
+      /!request\?\.signature\?\.ok \|\| request\.signature\.skipped/.test(telnyxRecordingConsent) &&
+      /keys\.every\(key => attempt\.binding\[key\] === payload\[key\]\)/.test(telnyxRecordingConsent) &&
+      /notice\?\.payload\.status !== 'completed'/.test(telnyxRecordingConsent) &&
+      /answer\.payload\.digits !== '1'/.test(telnyxRecordingConsent) &&
+      /await save\(attempt\.callId,[\s\S]+if \(!active\(attempt\)\)[\s\S]+await send\(attempt\.callId, 'record_start'/.test(telnyxRecordingConsent),
   },
   {
     name: 'Inbound lead context never falls back to another seller when phone or lead id is explicit',

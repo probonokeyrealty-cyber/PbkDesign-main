@@ -133,6 +133,7 @@ import { loadBatchReviewRoster } from './batch-review-roster.mjs';
 import { loadAppliedBatchLeads, runBatchApply } from './batch-apply.mjs';
 import { dispatchTelnyxWithBatchPhoneGuard, ensureBatchPhoneSchema, setWorkspacePhoneDnc } from './batch-phone-dispatch.mjs';
 import { getTelnyxSmsDefault, isTelnyxSmsSenderHeld } from './telnyx-sender-routing.mjs';
+import { createTelnyxRecordingConsent } from './telnyx-recording-consent.mjs';
 import { isDeepSpecConfigured, readDeepSpecConfig, requestSpeculativeChatCompletion } from './deepspec-speculative-client.mjs';
 import { buildInvokeRateLimitIdentity, createInvokeRateLimiter } from './invoke-rate-limit.mjs';
 import { ClosingStateMachine, Phase } from './ava-state-machine.mjs';
@@ -825,6 +826,24 @@ const SUPABASE_URL = String(process.env.PBK_SUPABASE_URL || process.env.SUPABASE
 const SUPABASE_SERVICE_ROLE_KEY = String(process.env.PBK_SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || '').trim();
 const SUPABASE_CALL_RECORDINGS_BUCKET = String(process.env.PBK_CALL_RECORDINGS_BUCKET || 'call_recordings').trim();
 const PBK_TELNYX_RECORD_INBOUND_CALLS = /^(1|true|yes|on)$/i.test(String(process.env.PBK_TELNYX_RECORD_INBOUND_CALLS || 'false').trim());
+const TELNYX_RECORDING_CONSENT_CONNECTION_ID = PBK_TELNYX_RECORD_INBOUND_CALLS
+  ? String(process.env.PBK_TELNYX_RECORDING_CONSENT_CONNECTION_ID || '').trim()
+  : '';
+const telnyxRecordingConsentRoutes = new Set();
+const telnyxRecordingConsent = createTelnyxRecordingConsent({
+  connectionId: TELNYX_RECORDING_CONSENT_CONNECTION_ID,
+  send: sendTelnyxRecordingConsentCommand,
+  isLive: isTelnyxRecordingCallLive,
+  async save(callId, receipt) {
+    const call = getCallById(callId);
+    if (!isTelnyxRecordingCallLive(callId) || call.telnyxRecordingConsentReceipt ||
+        call.telnyxCallLegId !== receipt.callLegId || call.telnyxCallSessionId !== receipt.callSessionId) {
+      throw new Error('No live Telnyx call matches this recording consent receipt.');
+    }
+    call.telnyxRecordingConsentReceipt = receipt;
+    await persistState(state);
+  },
+});
 const SUPABASE_ATTACHMENTS_BUCKET = String(process.env.PBK_ATTACHMENTS_BUCKET || 'attachments').trim();
 const AWS_REGION = String(process.env.PBK_AWS_REGION || process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || 'us-east-2').trim();
 const AWS_ACCESS_KEY_ID = String(process.env.PBK_AWS_ACCESS_KEY_ID || process.env.AWS_ACCESS_KEY_ID || '').trim();
@@ -38109,6 +38128,7 @@ async function fireTelnyxRequest(method, endpoint, payload, options = {}) {
             ...(payload !== undefined ? { 'Content-Type': 'application/json' } : {}),
           },
           ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+          signal: options.signal,
         }),
       }),
       async () =>
@@ -38596,10 +38616,34 @@ function normalizeTelnyxTransferTarget(value = '') {
   return /^\+[1-9]\d{7,14}$/.test(target) ? target : '';
 }
 
+function isTelnyxRecordingCallLive(callControlId) {
+  const call = getCallById(callControlId);
+  return call?.telnyxCallControlId === callControlId && call.direction === 'inbound' &&
+    call.provider === 'Telnyx' && call.status === 'live' && !call.staffVoiceQa &&
+    !call.endedAt && !call.ended_at && !call.verifiedTelnyxCompletion && !call.telnyxRecordingConsentClosed;
+}
+
+function sendTelnyxRecordingConsentCommand(callControlId, action, payload) {
+  return fireTelnyxRequest('POST', `/calls/${encodeURIComponent(callControlId)}/actions/${action}`, payload, {
+    signal: AbortSignal.timeout(8_000),
+  });
+}
+
 async function transferTelnyxCall(callControlId = '', to = '') {
   const target = normalizeTelnyxTransferTarget(to);
   if (!callControlId) return { ok: false, skipped: true, error: 'Missing Telnyx call_control_id.' };
   if (!target) return { ok: false, skipped: true, error: 'Missing transfer target phone number.' };
+  const call = getCallById(callControlId);
+  if (TELNYX_RECORDING_CONSENT_CONNECTION_ID && isTelnyxRecordingCallLive(callControlId)) {
+    call.telnyxRecordingConsentClosed = true;
+    await telnyxRecordingConsent.cancel(callControlId);
+  }
+  const receipt = call?.telnyxRecordingConsentReceipt;
+  if (receipt && !receipt.stoppedAt) {
+    const stop = await sendTelnyxRecordingConsentCommand(callControlId, 'record_stop', { command_id: randomUUID() });
+    if (!stop.ok || stop.skipped) return { ok: false, error: 'Recording stop was not confirmed. Transfer was not started.' };
+    receipt.stoppedAt = isoNow();
+  }
   return fireTelnyxRequest('POST', `/calls/${encodeURIComponent(callControlId)}/actions/transfer`, {
     to: target,
   });
@@ -38635,7 +38679,17 @@ async function maybeRecordInboundTelnyxCall(callControlId = '', context = {}) {
       error: 'Missing Telnyx call_control_id.',
     };
   }
-  // No verified call-scoped consent flow exists. An env flag or webhook field is not consent.
+  if (context.route === 'ava_qualify' && context.verifiedInboundPayload &&
+      !getCallById(callControlId)?.telnyxRecordingConsentReceipt) {
+    const result = await telnyxRecordingConsent.request(context.verifiedInboundPayload, {
+      voice: process.env.PBK_TELNYX_TTS_VOICE || 'female',
+      language: process.env.PBK_TELNYX_TTS_LANGUAGE || 'en-US',
+    });
+    recordCallTrace('inbound_recording_start', {
+      ...traceBase, result: result.result, status: result.ok ? 'started' : 'skipped',
+    });
+    return result;
+  }
   recordCallTrace('inbound_recording_start', {
     ...traceBase,
     result: 'recording_consent_required',
@@ -38645,8 +38699,30 @@ async function maybeRecordInboundTelnyxCall(callControlId = '', context = {}) {
     ok: false,
     skipped: true,
     result: 'recording_consent_required',
-    error: 'Automatic inbound recording is blocked until a call-scoped recording consent flow is verified.',
+    error: 'Recording requires verified consent on the active call.',
   };
+}
+
+function queueTelnyxRecordingConsentRoute(telnyxRequest) {
+  const data = telnyxRequest?.payload?.data;
+  const payload = data?.payload;
+  const occurredAt = Date.parse(data?.occurred_at);
+  if (!telnyxRequest?.signature?.ok || telnyxRequest.signature.skipped ||
+      data?.event_type !== 'call.initiated' || !data.id ||
+      !['incoming', 'inbound', 'terminating'].includes(payload?.direction) ||
+      !telnyxRecordingConsent.eligible(payload) || !(Math.abs(Date.now() - occurredAt) < 90_000)) return false;
+  const callId = payload.call_control_id;
+  if (telnyxRecordingConsentRoutes.has(callId) || getCallById(callId)?.telnyxRecordingConsentReceipt) return true;
+  telnyxRecordingConsentRoutes.add(callId);
+  // Acknowledge the originating webhook while the other signed callbacks arrive.
+  void handleAvaInboundRoute(telnyxRequest.payload, {
+    actor: 'Telnyx inbound webhook', verifiedInboundPayload: payload,
+  }).catch(() => {
+    recordCallTrace('inbound_recording_route_failed', { callId, result: 'failed' });
+  }).finally(() => {
+    setTimeout(() => telnyxRecordingConsentRoutes.delete(callId), 180_000).unref();
+  });
+  return true;
 }
 
 function buildTelnyxDeepgramLiveOptions(codec = DEEPGRAM_STREAM_CODEC) {
@@ -39736,6 +39812,7 @@ async function handleAvaInboundRoute(body = {}, options = {}) {
         phone: parsed.from,
         leadId: lead.leadId,
         leadName: spokenLeadName,
+        verifiedInboundPayload: actions[0].result?.ok && !actions[0].result.skipped ? options.verifiedInboundPayload : null,
       }),
     });
     ended = endedCallResponse();
@@ -78414,6 +78491,10 @@ const server = createServer(async (request, response) => {
         json(response, 200, staffVoiceQaEvent);
         return;
       }
+      if (telnyxRecordingConsent.receive(telnyxRequest) || queueTelnyxRecordingConsentRoute(telnyxRequest)) {
+        json(response, 200, { ok: true });
+        return;
+      }
       if (telnyxWebhookPath && !isTelnyxInboundCallWebhook(body)) {
         const mapped = mapTelnyxWebhook(body);
         const campaignWebhook = recordCampaignWebhookFromPayload(
@@ -85208,6 +85289,10 @@ const server = createServer(async (request, response) => {
       const staffVoiceQaEvent = await handleStaffVoiceQaWebhook(telnyxRequest);
       if (staffVoiceQaEvent) {
         json(response, 200, staffVoiceQaEvent);
+        return;
+      }
+      if (telnyxRecordingConsent.receive(telnyxRequest) || queueTelnyxRecordingConsentRoute(telnyxRequest)) {
+        json(response, 200, { ok: true });
         return;
       }
       if (isTelnyxInboundCallWebhook(body)) {

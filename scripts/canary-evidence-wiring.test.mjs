@@ -271,8 +271,10 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Committed call opt-outs save independently of speech. Staff voice rehearsals
   // require an approved dispatch and keep their receipts outside seller records and learning.
   // Staff price rehearsals assemble transcript fragments and verify recall against the saved turn without writing spoken text to shared diagnostics.
+  // The inbound recording pilot binds signed disclosure and keypad callbacks to one call.
+  // The isolated inbound safety suite exercises refusal, replay and transfer boundaries.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '824843513f209886672c56e201582659ac604f5c755be571b012da3f27a06a77');
+    'd77ccb6d7b59af5909b0d1ad043317a227412575dd535b00e1838f97d6d67bdf');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

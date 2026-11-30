@@ -142,6 +142,24 @@ export function SetterHandoffInbox() {
                   <dt className="font-semibold">Submitted by</dt>
                   <dd>{handoff.proposedBy}</dd>
                 </div>
+                {handoff.reviewEvidence?.leadId === handoff.leadId && (
+                  <>
+                    {handoff.reviewEvidence.askingPrice.status === 'confirmed' && (
+                      <div>
+                        <dt className="font-semibold">Confirmed asking price at handoff</dt>
+                        <dd>{new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(handoff.reviewEvidence.askingPrice.value)}</dd>
+                        <dd>Staff verified {handoff.reviewEvidence.askingPrice.revision.recordedAt.slice(0, 10)} · Revision {handoff.reviewEvidence.askingPrice.revision.id}</dd>
+                      </div>
+                    )}
+                    {'revision' in handoff.reviewEvidence.authority && (
+                      <div>
+                        <dt className="font-semibold">Decision-making authority at handoff</dt>
+                        <dd>{handoff.reviewEvidence.authority.status === 'unresolved' ? 'Still to confirm' : 'Confirmed'}</dd>
+                        <dd>Staff verified {handoff.reviewEvidence.authority.revision.recordedAt.slice(0, 10)} · Revision {handoff.reviewEvidence.authority.revision.id}</dd>
+                      </div>
+                    )}
+                  </>
+                )}
                 {handoff.reviewedBy && (
                   <div>
                     <dt className="font-semibold">Reviewed by</dt>

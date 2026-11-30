@@ -1,5 +1,10 @@
 import { bridgeRequest } from './runtimeBridge';
 
+type EvidenceRevision = { id: string; recordedAt: string; source: 'staff_verified' };
+type EvidenceField<T> =
+  | { status: 'confirmed' | 'unresolved'; value: T; revision: EvidenceRevision }
+  | { status: 'missing' | 'conflicting' | 'unverified' };
+
 export type SetterHandoff = {
   id: string;
   leadId: string;
@@ -8,6 +13,11 @@ export type SetterHandoff = {
   zone: string;
   participants: string;
   contactPlan: string;
+  reviewEvidence?: {
+    leadId: string;
+    askingPrice: EvidenceField<number>;
+    authority: EvidenceField<'confirmed' | 'unresolved'>;
+  } | null;
   status: 'proposed' | 'reviewed' | 'accepted';
   proposedBy: string;
   proposedAt: string;

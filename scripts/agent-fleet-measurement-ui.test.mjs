@@ -33,8 +33,7 @@ const fleet = loadFunctions(
     'selectAgentMeasurement',
     'formatAgentHealthTimestamp',
     'formatAgentLatency',
-    'getAgentHealthState',
-    'getAgentCapabilityLabel',
+    'getAgentReadiness',
     'getAgentHealthFacts',
   ],
   {
@@ -91,10 +90,10 @@ test('Ava failure-only measurement overrides healthy heartbeats and probe latenc
   assert.equal(result.lastFailureLabel, '30m ago');
   assert.equal(result.latencyLabel, '6.5s p95');
   assert.equal(result.latencyDetail, '7 samples; 2.5s budget');
-  assert.equal(result.capabilityLabel, 'Readiness needs attention');
+  assert.equal(result.readiness.label, 'Latency over budget');
   assert.match(result.readinessDetail, /dataFreshness not ready/);
   assert.match(result.readinessDetail, /fleetReadiness not ready/);
-  assert.equal(fleet.getAgentHealthState(agent(), { ready: true }), 'degraded');
+  assert.equal(result.readiness.state, 'degraded');
 });
 
 test('missing measurements never promote heartbeat, checkedAt, or call prose to success', () => {
@@ -111,10 +110,10 @@ test('missing measurements never promote heartbeat, checkedAt, or call prose to 
   assert.equal(result.lastFailureLabel, 'No live record yet');
   assert.equal(result.latencyLabel, 'Not sampled');
   assert.equal(
-    fleet.getAgentHealthState({ ...agent(), capability: undefined }, { ready: true }),
+    fleet.getAgentReadiness({ ...agent(), capability: undefined }, { ready: true }).state,
     'local'
   );
-  assert.notEqual(result.capabilityLabel, 'Tools and health clear');
+  assert.equal(result.readiness.label, 'Health check failed');
 });
 
 test('explicit empty metrics do not fall back to stale aliases or probe evidence', () => {
@@ -146,16 +145,27 @@ test('only a canonical ready measurement with no blockers gets the ready badge',
     blockers: [],
     metrics: { lastSuccessAt: heartbeatAt },
   });
-  assert.equal(fleet.getAgentHealthState(agent(ready), { ready: true }), 'ready');
-  assert.equal(fleet.getAgentCapabilityLabel(agent(ready)), 'Readiness verified');
-  for (const gap of [
-    measurement(),
-    measurement({ ready: true }),
-    measurement({ ready: true, measured: false, blockers: [] }),
-  ]) {
-    assert.equal(fleet.getAgentHealthState(agent(gap), { ready: true }), 'degraded');
-  }
+  assert.equal(fleet.getAgentReadiness(agent(ready), { ready: true }).state, 'ready');
+  assert.equal(fleet.getAgentReadiness(agent(ready)).label, 'Readiness verified');
+  assert.equal(fleet.getAgentReadiness(agent(measurement({ ready: true }))).state, 'degraded');
+  assert.equal(fleet.getAgentReadiness(agent(measurement({ ready: true, blockers: [] }))).state, 'local');
   assert.equal(facts(ready).lastSuccessLabel, '17m ago');
+});
+
+test('tool gaps and failed probes are distinguished from unverified timing or missing samples', () => {
+  const toolGap = facts(measurement({
+    blockers: ['missing_tool:findLead', 'latency_p95_above_budget:chat:first_content'],
+    missingTools: ['findLead'],
+  }));
+  assert.equal(toolGap.readiness.label, 'Tools missing');
+  assert.deepEqual(toolGap.missingTools, ['findLead']);
+  assert.equal(facts(measurement({ blockers: ['health_probe_not_ready'] })).readiness.label, 'Health check failed');
+  assert.equal(facts(measurement({ blockers: ['latency_p95_above_budget:chat:first_content'] })).readiness.label, 'Latency over budget');
+  for (const blocker of ['latency_milestone_missing:chat:first_content', 'unverified_latency_p95_above_budget', 'new_unknown_blocker']) {
+    const { readiness } = facts(measurement({ blockers: [blocker] }));
+    assert.equal(readiness.state, 'local');
+    assert.equal(readiness.label, 'More evidence needed');
+  }
 });
 
 test('measurement rows map by identity, not order, and missing rows clear old proof', () => {
@@ -195,7 +205,7 @@ test('newer health measurement beats stale ready endpoint and retains provenance
   const [merged] = fleet.mergeAgentMeasurements([agent()], selected.measurement, selected.source);
   assert.equal(merged.measurementSource, selected.source);
   assert.equal(merged.measurementGeneratedAt, failedSnapshot.generatedAt);
-  assert.equal(fleet.getAgentHealthState(merged, { ready: true }), 'degraded');
+  assert.equal(fleet.getAgentReadiness(merged, { ready: true }).state, 'degraded');
 });
 
 test('newer dedicated measurement beats old health evidence by instant, not string order', () => {
@@ -256,7 +266,7 @@ for (const reason of [
     );
     assert.equal(merged.measurementSource, undefined);
     assert.equal(merged.measurementGeneratedAt, undefined);
-    assert.notEqual(fleet.getAgentHealthState(merged, { ready: true }), 'ready');
+    assert.notEqual(fleet.getAgentReadiness(merged, { ready: true }).state, 'ready');
   });
 }
 

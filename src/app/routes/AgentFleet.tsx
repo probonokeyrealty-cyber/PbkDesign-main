@@ -60,6 +60,17 @@ type FleetAgent = RegistryAgent & {
   measurementGeneratedAt?: string;
 };
 
+type FleetReadiness = 'ready' | 'degraded' | 'local';
+
+const FLEET_READINESS_FILTERS = [
+  { id: 'all', label: 'All agents' },
+  { id: 'ready', label: 'Verified' },
+  { id: 'degraded', label: 'Action needed' },
+  { id: 'local', label: 'Evidence gaps' },
+] as const;
+
+type FleetReadinessFilter = (typeof FLEET_READINESS_FILTERS)[number]['id'];
+
 type PendingTransfer = {
   skillName: string;
   skillSource: string;
@@ -728,25 +739,65 @@ function formatAgentLatency(value?: number, sample = 'p95') {
   return sample ? `${duration} ${sample}` : duration;
 }
 
-function getAgentHealthState(agent: FleetAgent, healthProbe?: AgentHealthProbe) {
+function getAgentReadiness(agent: FleetAgent, healthProbe?: AgentHealthProbe): {
+  state: FleetReadiness;
+  label: string;
+  nextStep: string;
+  missingTools: string[];
+} {
   const capability = agent.capability;
-  if (capability) {
-    return capability.ready === true &&
-      capability.measured === true &&
-      Array.isArray(capability.blockers) &&
-      capability.blockers.length === 0
-      ? 'ready'
-      : 'degraded';
+  const blockers = Array.isArray(capability?.blockers)
+    ? capability.blockers.map((blocker) => blocker.split(':', 1)[0])
+    : [];
+  const missingTools = capability?.missingTools ?? healthProbe?.missingTools ?? [];
+  if (missingTools.length || blockers.includes('missing_tool')) {
+    return {
+      state: 'degraded',
+      label: 'Tools missing',
+      missingTools,
+      nextStep: 'Check the missing tools in Settings, then review a new readiness snapshot.',
+    };
   }
-  return agent.lastError || healthProbe?.ready === false ? 'degraded' : 'local';
-}
-
-function getAgentCapabilityLabel(agent: FleetAgent) {
-  if (agent.capability) {
-    return getAgentHealthState(agent) === 'ready' ? 'Readiness verified' : 'Readiness needs attention';
+  if (
+    capability?.ready === true &&
+    capability.measured === true &&
+    Array.isArray(capability.blockers) &&
+    blockers.length === 0
+  ) {
+    return {
+      state: 'ready',
+      label: 'Readiness verified',
+      missingTools,
+      nextStep: 'Review this agent’s capabilities. Provider actions still require approval.',
+    };
   }
-  if (agent.lastError) return agent.lastError;
-  return isRegistryBackedSource(agent.registrySource) ? 'Readiness check pending' : 'Directory only';
+  if (
+    blockers.includes('health_probe_not_ready') ||
+    (!capability && (agent.lastError || healthProbe?.ready === false))
+  ) {
+    return {
+      state: 'degraded',
+      label: 'Health check failed',
+      missingTools,
+      nextStep: 'Check the agent’s runtime connection in Settings before assigning work.',
+    };
+  }
+  if (blockers.includes('latency_p95_above_budget')) {
+    return {
+      state: 'degraded',
+      label: 'Latency over budget',
+      missingTools,
+      nextStep: 'Review the latency samples and budget before relying on this agent for time-sensitive work.',
+    };
+  }
+  return {
+    state: 'local',
+    missingTools,
+    label: capability ? 'More evidence needed' : 'Readiness data unavailable',
+    nextStep: capability
+      ? 'Review the evidence gaps below and collect a verified result from the affected workflow.'
+      : 'Check whether the system is connected and whether a readiness snapshot is available.',
+  };
 }
 
 function getAgentHealthFacts({
@@ -761,9 +812,10 @@ function getAgentHealthFacts({
   const metrics = capability?.metrics;
   const samples = metrics?.latencySamples;
   const latencySampled = typeof samples === 'number' && Number.isFinite(samples) && samples > 0;
-  const missingTools = capability?.missingTools ?? healthProbe?.missingTools ?? [];
+  const readiness = getAgentReadiness(agent, healthProbe);
+  const { missingTools } = readiness;
   return {
-    capabilityLabel: getAgentCapabilityLabel(agent),
+    readiness,
     latencyLabel: latencySampled ? formatAgentLatency(metrics?.latencyP95Ms) : 'Not sampled',
     latencyDetail: latencySampled
       ? `${samples} sample${samples === 1 ? '' : 's'}${
@@ -948,6 +1000,44 @@ function AgentFleetHero({
   );
 }
 
+function FleetReadinessOverview({
+  counts,
+  filter,
+  onFilter,
+}: {
+  counts: Record<FleetReadinessFilter, number>;
+  filter: FleetReadinessFilter;
+  onFilter: (filter: FleetReadinessFilter) => void;
+}) {
+  return (
+    <section className="pbk-fleet-readiness" aria-labelledby="fleet-readiness-heading">
+      <div className="pbk-fleet-readiness-intro">
+        <h2 id="fleet-readiness-heading">Fleet readiness</h2>
+        <p>Filter by verified results, confirmed issues, or evidence gaps.</p>
+      </div>
+      <div
+        className="pbk-fleet-readiness-filters"
+        role="group"
+        aria-label="Filter agents by readiness"
+      >
+        {FLEET_READINESS_FILTERS.map(({ id, label }) => (
+          <button
+            key={id}
+            type="button"
+            data-state={id}
+            aria-pressed={filter === id}
+            aria-controls="fleet-roster"
+            onClick={() => onFilter(id)}
+          >
+            <span>{label}</span>
+            <strong>{counts[id]}</strong>
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function AgentFleetCard({
   agent,
   selected,
@@ -970,7 +1060,7 @@ function AgentFleetCard({
   const activityState = getAgentActivityState(agent, bridgeWorker);
   const ready = localSnnActive || Boolean(bridgeWorker?.ready);
   const registryBacked = isRegistryBackedSource(agent.registrySource);
-  const healthState = getAgentHealthState(agent, healthProbe);
+  const readiness = getAgentReadiness(agent, healthProbe);
   return (
     <article className={`pbk-agent-card ${selected ? 'selected' : ''}`.trim()}>
       <button
@@ -1012,16 +1102,9 @@ function AgentFleetCard({
         </span>
 
         <span className="pbk-agent-health-strip" data-source={agent.measurementSource}>
-          <span className={`pbk-agent-health-state ${healthState}`}>
-            {healthState === 'ready'
-              ? 'Readiness verified'
-              : healthState === 'degraded'
-                ? 'Needs attention'
-                : 'Readiness data unavailable'}
+          <span className={`pbk-agent-health-state ${readiness.state}`}>
+            {readiness.label}
           </span>
-          {healthProbe?.missingTools?.length ? (
-            <span>{healthProbe.missingTools.length} tools missing</span>
-          ) : null}
         </span>
       </button>
       {transferFeedback && (
@@ -1060,14 +1143,14 @@ function AgentHealthEvidence({
   healthProbe?: AgentHealthProbe;
 }) {
   const facts = getAgentHealthFacts({ agent, healthProbe });
-  const state = getAgentHealthState(agent, healthProbe);
+  const { readiness } = facts;
   return (
     <details className="pbk-fleet-health-evidence">
       <summary>
         Health evidence <ChevronDown size={15} aria-hidden="true" />
       </summary>
       <div
-        className={`pbk-agent-capability-strip ${state}`}
+        className={`pbk-agent-capability-strip ${readiness.state}`}
         aria-label={`${agent.name} capability readiness`}
       >
         <span>
@@ -1084,9 +1167,12 @@ function AgentHealthEvidence({
         </span>
         <span>
           <small>Capability</small>
-          <strong>{facts.capabilityLabel}</strong>
+          <strong>{readiness.label}</strong>
         </span>
       </div>
+      <p className="pbk-fleet-next-step">
+        <strong>Next step</strong> {readiness.nextStep}
+      </p>
       {facts.latencyDetail && <p>Latency: {facts.latencyDetail}</p>}
       {facts.missingTools.length > 0 && (
         <ul aria-label="Missing tools">
@@ -1101,6 +1187,7 @@ function AgentHealthEvidence({
         </p>
       )}
       {facts.readinessDetail && <p>{facts.readinessDetail}</p>}
+      {!agent.capability && agent.lastError && <p>{agent.lastError}</p>}
       <p className="pbk-agent-health-source">
         {agent.capability ? agent.measurementSource : 'Measurement evidence unavailable'}
         {agent.capability && agent.measurementGeneratedAt && (
@@ -1455,6 +1542,7 @@ export function AgentFleet() {
   const [agentsLoading, setAgentsLoading] = useState(true);
   const [bridgeConnected, setBridgeConnected] = useState<boolean | null>(null);
   const [measurementWarning, setMeasurementWarning] = useState('');
+  const [readinessFilter, setReadinessFilter] = useState<FleetReadinessFilter>('all');
   const [activeAgentId, setActiveAgentId] = useState(
     routeContext.explicitAgent ? routeContext.agentId || 'unresolved' : 'ava'
   );
@@ -1707,6 +1795,15 @@ export function AgentFleet() {
     () => agents.find((a) => a.id === activeAgentId) ?? agents[0],
     [activeAgentId, agents]
   );
+  const rosterByReadiness = useMemo(() => {
+    const groups: Record<FleetReadiness, FleetAgent[]> = { ready: [], degraded: [], local: [] };
+    for (const agent of agents) {
+      const probe = getHealthProbeForAgent(agentHealthProbes, agent);
+      groups[getAgentReadiness(agent, probe).state].push(agent);
+    }
+    return groups;
+  }, [agents, agentHealthProbes]);
+  const visibleAgents = readinessFilter === 'all' ? agents : rosterByReadiness[readinessFilter];
 
   useEffect(() => {
     if (!pendingTransferCount) return;
@@ -2200,12 +2297,26 @@ export function AgentFleet() {
         )}
         {transferStatus && <div className="pbk-fleet-transfer-status">{transferStatus}</div>}
 
+        {!agentsLoading && (
+          <FleetReadinessOverview
+            counts={{
+              all: agents.length,
+              ready: rosterByReadiness.ready.length,
+              degraded: rosterByReadiness.degraded.length,
+              local: rosterByReadiness.local.length,
+            }}
+            filter={readinessFilter}
+            onFilter={setReadinessFilter}
+          />
+        )}
+
         {agentsLoading ? (
           <FleetLoadingSkeleton />
         ) : (
           <div className="pbk-fleet-layout">
             <section id="fleet-roster" className="pbk-agent-grid" aria-label="Agent roster">
-              {agents.map((agent) => {
+              {visibleAgents.length === 0 && <p role="status">No agents match this readiness filter.</p>}
+              {visibleAgents.map((agent) => {
                 const bridgeWorker = getBridgeSnnWorkerForAgent(bridgeSnnWorkers, agent.id);
                 const localSnnActive =
                   (agent.id === 'ava' && snnStatus.ava) || (agent.id === 'rex' && snnStatus.rex);

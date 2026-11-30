@@ -2697,6 +2697,80 @@
   padding: var(--s-3) var(--s-4);
   font-size: 13px;
 }
+.pbk-fleet-readiness {
+  display: grid;
+  gap: var(--s-4);
+  border: 1px solid var(--border-dim);
+  border-radius: var(--radius-lg);
+  background: var(--bg-panel);
+  padding: var(--s-4);
+}
+.pbk-fleet-readiness-intro h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.4rem;
+  line-height: 1.2;
+  color: var(--text-primary);
+}
+.pbk-fleet-readiness-intro p {
+  margin: var(--s-2) 0 0;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+}
+.pbk-fleet-readiness-filters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--s-2);
+}
+.pbk-fleet-readiness-filters button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  min-width: 0;
+  min-height: 44px;
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--border-dim);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel-elevated);
+  color: var(--text-secondary);
+  text-align: left;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.pbk-fleet-readiness-filters button[aria-pressed='true'],
+.pbk-fleet-readiness-filters button:hover {
+  border-color: var(--sky-dim);
+  background: var(--sky-glow);
+  color: var(--text-primary);
+}
+.pbk-fleet-readiness-filters button:focus-visible {
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
+}
+.pbk-fleet-readiness-filters strong {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+.pbk-fleet-readiness-filters [data-state='ready'] strong {
+  color: var(--lime);
+}
+.pbk-fleet-readiness-filters [data-state='degraded'] strong {
+  color: var(--amber);
+}
+.pbk-fleet-health-evidence .pbk-fleet-next-step {
+  padding: var(--s-2) var(--s-3);
+  border-inline-start: 2px solid var(--sky-dim);
+  background: var(--sky-glow);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 720px) {
+  .pbk-fleet-readiness-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .pbk-fleet-layout {
   display: grid;
   grid-template-columns: minmax(260px, min(31%, 360px)) minmax(0, 1fr);

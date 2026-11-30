@@ -67,17 +67,18 @@ const readyMeasurement = {
   ],
 };
 
-async function verify(engine, viewport, device = {}) {
+async function verify(engine, viewport, device = {}, theme = 'dark') {
   const browser = await engine.launch(
     engine === chromium && process.env.PBK_FLEET_CHROME === '1' ? { channel: 'chrome' } : {}
   );
   try {
     const page = await browser.newPage({ ...device, viewport });
-    await page.addInitScript(() => {
+    await page.addInitScript((initialTheme) => {
+      localStorage.setItem('pbk:prefs:v1', JSON.stringify({ theme: initialTheme }));
       window.PBK = {
         openclaw: { getConfig: () => ({ endpoint: location.origin, apiKey: 'fixture-only' }) },
       };
-    });
+    }, theme);
     const requests = [];
     let measurementMode = 'failure';
     let catalogMode = 'matched';
@@ -184,12 +185,32 @@ async function verify(engine, viewport, device = {}) {
       waitUntil: 'domcontentloaded',
     });
     await expect(page.getByRole('heading', { name: 'Agent Fleet', exact: true })).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     const roster = page.getByRole('region', { name: 'Agent roster' });
+    const filters = page.getByRole('group', { name: 'Filter agents by readiness' });
+    const actionFilter = filters.getByRole('button', { name: /^Action needed/ });
+    await expect(actionFilter.locator('strong')).toHaveText('2');
+    await actionFilter.click();
+    await expect(actionFilter).toHaveAttribute('aria-pressed', 'true');
+    await expect(roster.getByRole('button', { name: 'Inspect Max', exact: true })).toHaveCount(0);
+    await filters.getByRole('button', { name: /^Evidence gaps/ }).click();
+    await expect(roster.getByRole('button', { name: 'Inspect Max', exact: true })).toBeVisible();
+    await expect(roster.getByRole('button', { name: 'Inspect Ava', exact: true })).toHaveCount(0);
+    await filters.getByRole('button', { name: /^Verified/ }).click();
+    await expect(roster.getByRole('status')).toContainText('No agents match this readiness filter.');
+    await filters.getByRole('button', { name: /^All agents/ }).click();
+    assert.equal(requests.length, 0, 'Readiness filters never invoke a bridge tool');
+    assert.equal(await filters.evaluate((element) => element.scrollWidth <= element.clientWidth), true);
+    if (process.env.PBK_FLEET_SCREENSHOTS === '1') {
+      await page.getByRole('region', { name: 'Fleet readiness' }).screenshot({
+        path: `output/playwright/fleet-readiness-${engine.name()}-${viewport.width}-${theme}.png`,
+      });
+    }
     await expect(roster.getByRole('button', { name: 'Inspect Ava', exact: true })).toContainText(
-      'Needs attention'
+      'Latency over budget'
     );
     await expect(roster.getByRole('button', { name: 'Inspect Rex', exact: true })).toContainText(
-      'Needs attention'
+      'Tools missing'
     );
     await expect(roster.getByText('Readiness data unavailable', { exact: true })).toBeVisible();
     await expect(roster.getByText('Readiness verified', { exact: true })).toHaveCount(0);
@@ -216,7 +237,8 @@ async function verify(engine, viewport, device = {}) {
     await expect(
       evidence.getByText('Latency: 7 samples; 2.5s budget', { exact: true })
     ).toBeVisible();
-    await expect(evidence.getByText('Readiness needs attention', { exact: true })).toBeVisible();
+    await expect(evidence.getByText('Latency over budget', { exact: true })).toBeVisible();
+    await expect(evidence).toContainText('Review the latency samples and budget');
     await expect(evidence).toContainText('dataFreshness not ready');
     await expect(evidence).toContainText('fleetReadiness not ready');
     await expect(evidence.getByText('Tools and health clear', { exact: true })).toHaveCount(0);
@@ -364,7 +386,7 @@ async function verify(engine, viewport, device = {}) {
     measurementMode = 'newer-health';
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(roster.getByRole('button', { name: 'Inspect Ava', exact: true })).toContainText(
-      'Needs attention'
+      'Latency over budget'
     );
     await detail.getByText('Health evidence', { exact: true }).click();
     await expect(evidence).toContainText('GET /api/agents/health (measurement)');
@@ -383,7 +405,7 @@ async function verify(engine, viewport, device = {}) {
       await expect(roster.getByText('Readiness verified', { exact: true })).toHaveCount(0);
       await detail.getByText('Health evidence', { exact: true }).click();
       await expect(evidence).toContainText('Measurement evidence unavailable');
-      await expect(evidence.getByText('Readiness check pending', { exact: true })).toBeVisible();
+      await expect(evidence.getByText('Readiness data unavailable', { exact: true })).toBeVisible();
       if (process.env.PBK_FLEET_SCREENSHOTS === '1' && status === '401') {
         await warning.scrollIntoViewIfNeeded();
         await page.screenshot({
@@ -435,7 +457,7 @@ async function verify(engine, viewport, device = {}) {
 try {
   await verify(chromium, { width: 1440, height: 900 });
   await verify(webkit, { width: 390, height: 844 }, devices['iPhone 13']);
-  await verify(chromium, { width: 320, height: 844 });
+  await verify(chromium, { width: 320, height: 844 }, {}, 'light');
 } finally {
   if (built) await new Promise((resolve) => server.httpServer.close(resolve));
   else await server.close();

@@ -13,6 +13,7 @@ import { CONVERSATION_SCHEMA_SQL } from './conversation-schema.mjs';
 import { createAvaRequestTiming } from './ava-request-timing.mjs';
 import { appendAssistantMessage, normalizeAssistantSession } from './ava-assistant-chat.mjs';
 import { sanitizeAvaStreamReply } from './ava-deepseek-stream.mjs';
+import { isAvaStopContactRequest } from './ava-response-guard.mjs';
 import { AGENT_LATENCY_PILOT_V2, getAgentLatencyPolicy } from './agent-latency-policy.mjs';
 import { createAgentTimingTurn, markAgentTimingFirstContent, bindAgentTimingToParams, getTrustedAgentTimingProof } from './agent-timing-adapters.mjs';
 import { controlledExecution } from './controlled-execution-scope.mjs';
@@ -438,7 +439,7 @@ test.each(['mp3', 'clipped', 'stale', 'failed', 'controlled'])('actual phone clo
   const answer = mode === 'clipped' ? 'Long generated answer. '.repeat(100) : 'Actual phone answer';
   const session = { callId: 'local-call', sellerTranscriptVersion: 1 };
   const noop = () => {};
-  const context = vm.createContext({ Date, session, state: {}, withRuntimeEvidenceContext,
+  const context = vm.createContext({ Date, session, state: {}, withRuntimeEvidenceContext, isAvaStopContactRequest,
     PBK_TELNYX_BRIDGE_AVA_REPLY_ENABLED: true, PBK_TELNYX_BRIDGE_AVA_REPLY_FORCE: false,
     TELNYX_BRIDGE_AVA_REPLY_MIN_MS: 0, STRATEGIST_PROVIDER: 'fixture', DEEPSEEK_LIVE_MODEL: 'fixture',
     isCurrentTelnyxMediaSession: () => true, expandAvaLiveOptionLetterAnswer: () => '',

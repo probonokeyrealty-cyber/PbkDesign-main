@@ -6,6 +6,7 @@ const SCHEMA = 'pbk-runtime-source-evidence-v2';
 const KINDS = ['runtime_archive', 'conversation_projection', 'qa', 'safety'];
 const STATE = 'pbk:paged-v2', ZERO = '0'.repeat(64);
 const ROWS = 10000, BYTES = 16777216, REPORT = 8192, PAGE = 512;
+const METADATA_PAGE = 128;
 const WRITE_RESERVE = 1024 * 1024;
 const budgets = new WeakMap(), admissions = new WeakMap();
 const stateId = revision => `${STATE}:${revision}`;
@@ -591,7 +592,7 @@ async function dependencies(c, targets) {
   }
   for (let offset = 0; offset < queue.length;) {
     const available = c.remaining();
-    const count = Math.min(PAGE, queue.length - offset, available.rows - 16,
+    const count = Math.min(METADATA_PAGE, queue.length - offset, available.rows - 16,
       Math.floor((available.bytes - 4096) / (REPORT + 512)));
     if (count <= 0) fail('metadata batch preflight');
     const ids = queue.slice(offset, offset + count), requested = new Set(ids);

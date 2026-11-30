@@ -6,6 +6,8 @@ const PRICE_IN_CONTEXT = /\b(?:asking price|ask(?:ing)?|price|want|take|make tha
 const PRICE_RECALL = /\b(?:repeat|recall|remind|summari[sz]e|what(?:'s| is| was| did)|tell me)\b.{0,65}\b(?:price|number|say|tell|said)\b/i;
 const OPEN_PRICE_STATEMENT = /\b(?:asking price|price|make that|correction|meant)\s*(?:is|was|of|to)?[\s.,:]*$/i;
 const AMOUNT_ONLY = /^\s*\$?\s*(\d{2,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|thousand|grand|m|million)?\s*(?:dollars?)?\s*[.!]?\s*$/i;
+const SHORT_RECALL = /^(?:please\s+)?repeat (?:it|that)(?:\s+please)?[.!?]?$/i;
+const SHORT_CORRECTION = /^actually,?\s+(?:it['’]s|it is)\s+/i;
 const REDIRECT = 'This is a staff price rehearsal. Please say your asking price, correct it, or ask me to repeat it.';
 
 function staffPriceAmount(match) {
@@ -17,12 +19,15 @@ function staffPriceAmount(match) {
 
 export function planStaffAvaPriceTurn(transcript, knownPrice = null, waitingForAmount = false) {
   const callerText = String(transcript || '').trim();
-  if (PRICE_RECALL.test(callerText)) {
+  if (PRICE_RECALL.test(callerText) || (knownPrice && SHORT_RECALL.test(callerText))) {
     return { type: 'recall', price: knownPrice, text: 'I could not confirm the asking price. Please say it again.' };
   }
   const stated = [...callerText.matchAll(PRICE_IN_CONTEXT)]
     .map(staffPriceAmount).filter(Boolean).at(-1)
-    ?? (waitingForAmount ? staffPriceAmount(callerText.match(AMOUNT_ONLY)) : null);
+    ?? (waitingForAmount ? staffPriceAmount(callerText.match(AMOUNT_ONLY)) : null)
+    ?? (knownPrice && SHORT_CORRECTION.test(callerText)
+      ? staffPriceAmount(callerText.replace(SHORT_CORRECTION, '').match(AMOUNT_ONLY))
+      : null);
   if (!stated && OPEN_PRICE_STATEMENT.test(callerText)) {
     return { type: 'await_amount', price: knownPrice, text: 'I heard the asking-price statement. Please say just the amount.' };
   }

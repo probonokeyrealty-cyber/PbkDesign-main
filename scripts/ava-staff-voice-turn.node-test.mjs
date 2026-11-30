@@ -107,3 +107,14 @@ test('unpunctuated price fragments cannot hide an opt-out or turn a temporary re
     assert.equal(isAvaStopContactRequest(results[0].transcript), expected);
   }
 });
+
+test('the short correction and repeat phrases from the rehearsal work in context', () => {
+  const correction = planStaffAvaPriceTurn("Actually, it's $215,000.", 230000);
+  assert.equal(correction.type, 'statement');
+  assert.equal(correction.price, 215000);
+  const recall = planStaffAvaPriceTurn('Please repeat it.', correction.price);
+  assert.equal(recall.type, 'recall');
+  assert.equal(renderStaffAvaPriceRecall(recall, 'PRICE 215000').verified, true);
+  assert.equal(planStaffAvaPriceTurn('Please repeat it.', null).type, 'redirect');
+  assert.equal(planStaffAvaPriceTurn("Actually, it's 8 PM.", 230000).type, 'redirect');
+});

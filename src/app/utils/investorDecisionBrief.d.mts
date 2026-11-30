@@ -35,6 +35,7 @@ export type DecisionScenario = {
   name: string;
   savedAt: string;
   evidence: string;
+  analyzerEvidenceBinding?: { propertyRevision: string; comparableRevision: string | null };
   askingPrice: number | null;
   inputs: DecisionInputs;
   comps: DecisionComp[];

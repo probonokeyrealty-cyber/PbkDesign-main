@@ -1,9 +1,12 @@
 // Kept outside Jest discovery because these checks spawn the standalone migration CLI.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { PGlite } from '@electric-sql/pglite';
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const runner = path.join(repoRoot, 'scripts', 'apply-supabase-migrations.mjs');
@@ -72,4 +75,30 @@ test('migration runner defaults to a non-connecting dry run', () => {
   assert.match(result.stdout, new RegExp(knownMigration.replaceAll('.', '\\.')));
   assert.match(result.stdout, /dry-run only/);
   assert.doesNotMatch(result.stdout, /connected target=/);
+});
+
+test('coaching ID migration preserves legacy rows and accepts the bridge seed on repeat runs', async () => {
+  const db = new PGlite({ extensions: { pgcrypto } });
+  const migrationSql = (filename) => readFile(path.join(repoRoot, 'supabase', 'migrations', filename), 'utf8');
+  try {
+    await db.exec(await migrationSql('20260430001000_pbk_operational_schema.sql'));
+    await db.exec(await migrationSql('20260430002000_pbk_brain_workflow_recordings.sql'));
+    const legacy = await db.query(
+      'INSERT INTO public.coach_memory (response) VALUES ($1) RETURNING id::text AS id, response',
+      ['Fictional coaching entry'],
+    );
+
+    const migration = await migrationSql('20261129230200_pbk_coach_memory_text_ids.sql');
+    await db.exec(migration);
+    await db.exec(migration);
+    assert.deepEqual((await db.query('SELECT id, response FROM public.coach_memory ORDER BY id')).rows, legacy.rows);
+
+    const seedId = 'war_manual_fictional';
+    const seeded = await db.query('INSERT INTO public.coach_memory (id) VALUES ($1) RETURNING id', [seedId]);
+    assert.equal(seeded.rows[0].id, seedId);
+    const generated = await db.query('INSERT INTO public.coach_memory DEFAULT VALUES RETURNING id');
+    assert.match(generated.rows[0].id, /^[a-f0-9-]{36}$/);
+  } finally {
+    await db.close();
+  }
 });

@@ -176,6 +176,7 @@ COPY scripts/ava-decision-messages.mjs ./scripts/ava-decision-messages.mjs
 COPY scripts/ava-speech-chunks.mjs ./scripts/ava-speech-chunks.mjs
 COPY scripts/ava-deepseek-stream.mjs ./scripts/ava-deepseek-stream.mjs
 COPY scripts/ava-chat-events.mjs ./scripts/ava-chat-events.mjs
+COPY scripts/agent-context-resolver.mjs ./scripts/agent-context-resolver.mjs
 COPY scripts/ava-request-timing.mjs ./scripts/ava-request-timing.mjs
 COPY scripts/ava-latency-benchmark.mjs ./scripts/ava-latency-benchmark.mjs
 COPY scripts/rex-autonomy.mjs ./scripts/rex-autonomy.mjs

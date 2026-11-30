@@ -62077,7 +62077,7 @@ async function saveInvestorDecisionScenario(leadId, address, input) {
     let profile = DATABASE_URL ? await loadExactLeadProfile(leadId) : null;
     if (profile && !profile.ok) return unavailable;
     let row = profile?.rows[0];
-    const existing = row ? parcelLeadFromProfileRow(row) : hotLead();
+    let existing = row ? parcelLeadFromProfileRow(row) : hotLead();
     if (!existing) return { status: 404, error: 'Lead not found.' };
     const addressMatches = (lead) => {
       const p = lead.property || {};
@@ -62094,9 +62094,11 @@ async function saveInvestorDecisionScenario(leadId, address, input) {
       });
       if (!inserted.ok) return unavailable;
       profile = await loadExactLeadProfile(leadId);
+      if (!profile.ok) return unavailable;
       row = profile.rows[0];
-      if (!profile.ok || !row) return unavailable;
-      if (!addressMatches(parcelLeadFromProfileRow(row))) return changed;
+      if (!row) return unavailable;
+      existing = parcelLeadFromProfileRow(row);
+      if (!addressMatches(existing)) return changed;
     }
     const current = readDecisionScenarios((row ? row.raw?.deal : existing.deal)?.investorDecisionScenarios);
     const subject = existing.property || {};

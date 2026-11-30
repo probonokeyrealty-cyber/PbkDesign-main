@@ -16,4 +16,17 @@ CREATE INDEX IF NOT EXISTS pbk_agent_context_snapshots_lead_idx
   ON public.pbk_agent_context_snapshots (workspace_id, lead_id, created_at DESC);
 
 ALTER TABLE public.pbk_agent_context_snapshots ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.pbk_agent_context_snapshots FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON public.pbk_agent_context_snapshots FROM PUBLIC;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    REVOKE ALL ON public.pbk_agent_context_snapshots FROM anon;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    REVOKE ALL ON public.pbk_agent_context_snapshots FROM authenticated;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
+    REVOKE ALL ON public.pbk_agent_context_snapshots FROM service_role;
+  END IF;
+END $$;

@@ -162,6 +162,10 @@ test('the production save path can write to a cold profile without changing anot
   const forgedBinding = { propertyRevision: 'f'.repeat(64), comparableRevision: 'e'.repeat(64) };
   const submittedDraft = { ...draft, analyzerEvidenceBinding: forgedBinding };
   const expected = bindAnalyzerScenario(normalize(draft), address);
+  const concurrentComps = {
+    provider: 'ATTOM', review: 'operator-selected', address, retrievedAt: '2026-11-21T00:00:00.000Z',
+    selectedIds: ['fixture-sale'], sales: [{ id: 'fixture-sale', price: 210000, soldDate: '2026-11-20' }],
+  };
   const db = new PGlite();
   const state = { leadImports: [] };
   const getRows = async () => (await db.query('SELECT id, phone, raw FROM lead_profiles ORDER BY id')).rows;
@@ -173,6 +177,16 @@ test('the production save path can write to a cold profile without changing anot
     isoNow: () => '2026-11-22T01:00:00.000Z',
     plainRecord: (value) => value ?? {},
     sameAttomAddress: (a, b) => ['street', 'city', 'state', 'zip'].every((key) => a[key] === b[key]),
+    persistState: async () => {},
+    persistLeadProfileRowToDb: async (lead, _source, options) => {
+      assert.equal(lead.id, 'concurrent');
+      assert.equal(options.insertOnly, true);
+      // A parallel writer won the insert with newer durable evidence.
+      await db.query(`INSERT INTO lead_profiles (id, workspace_id, address, city, state, postal_code, raw)
+        VALUES ('concurrent', 'pbk', $1, $2, $3, $4, $5)`,
+      [address.street, address.city, address.state, address.zip, JSON.stringify({ analyzer: { recordedSales: concurrentComps } })]);
+      return { ok: true };
+    },
     queryPgRows: async (sql, params) => {
       if (sql.startsWith('UPDATE')) {
         writes += 1;
@@ -223,6 +237,11 @@ test('the production save path can write to a cold profile without changing anot
     await db.exec("ALTER TABLE lead_profiles ADD COLUMN dnc boolean; UPDATE lead_profiles SET dnc = true WHERE id = 'exact';");
     assert.equal((await review()).contactRestricted, true, 'the review honors a durable DNC flag');
     assert.equal(writes, 2, 'the review does not write the profile');
+    state.leadImports.push({ id: 'concurrent', address: address.street, city: address.city, state: address.state, zip: address.zip });
+    const concurrent = await vm.runInContext('saveInvestorDecisionScenario("concurrent", address, draft)', context);
+    assert.equal(concurrent.status, 200);
+    assert.notEqual(concurrent.scenario.analyzerEvidenceBinding.comparableRevision, null);
+    assert.deepEqual(concurrent.scenario, bindAnalyzerScenario(normalize(draft), address, concurrentComps));
   } finally {
     await db.close();
   }

@@ -266,8 +266,9 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Ava's price objection receipt records the exact skill decision and speech outcome.
   // The existing lead review reads the scoped receipt without starting provider actions.
   // Staff confirmation adds only to the exact lead's evidence history.
+  // Scenario evidence binds to the durable profile after a concurrent insert.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    'ee2182f4f8d1823cddba8e9d697820a49e7af4b06734f840c0d6e7acb65db5e2');
+    '33daaa28bfd89ecc1964391d92d6c3395642b49a8ef072604e92626e3c6b5181');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

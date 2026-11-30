@@ -103,6 +103,19 @@ test('unavailable data is distinct from empty data and never falls back to sessi
   assert.doesNotMatch(summarizeAnalyzerContext(timeout).answer, /999999|timeout fixture/);
 });
 
+const snapshotMigration = new URL('../supabase/migrations/20261129230100_pbk_agent_context_snapshots.sql', import.meta.url);
+
+test('the private snapshot migration works on Postgres without Supabase roles', async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(await readFile(snapshotMigration, 'utf8'));
+    await db.exec('CREATE ROLE fixture_reader; SET ROLE fixture_reader');
+    await assert.rejects(db.query('SELECT * FROM pbk_agent_context_snapshots'), /permission denied/);
+  } finally {
+    await db.close();
+  }
+});
+
 test('Postgres readers enforce scope and the manifest retains references without values', async () => {
   const db = new PGlite();
   try {
@@ -110,10 +123,11 @@ test('Postgres readers enforce scope and the manifest retains references without
       CREATE ROLE anon;
       CREATE ROLE authenticated;
       CREATE ROLE service_role;
+      ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO anon, authenticated, service_role;
       CREATE TABLE lead_profiles (id text, workspace_id text, address text, city text, state text, postal_code text, raw jsonb);
       CREATE INDEX lead_profiles_pk ON lead_profiles (id);
     `);
-    await db.exec(await readFile(new URL('../supabase/migrations/20261129230100_pbk_agent_context_snapshots.sql', import.meta.url), 'utf8'));
+    await db.exec(await readFile(snapshotMigration, 'utf8'));
     const store = createAnalyzerContextStore((sql, params) => db.query(sql, params));
     await db.query(`INSERT INTO lead_profiles VALUES
       ($1, 'other', $2, $3, $4, $5, '{}'),
@@ -129,8 +143,11 @@ test('Postgres readers enforce scope and the manifest retains references without
     assert.equal(rows[0].context_hash, snapshot.contextHash);
     assert.equal(rows[0].manifest[0].revision, result.artifacts[0].revision);
     assert.doesNotMatch(JSON.stringify(rows), /250000|Fictional Street/);
-    await db.exec("SET ROLE authenticated");
-    await assert.rejects(db.query('SELECT * FROM pbk_agent_context_snapshots'), /permission denied/);
+    for (const role of ['anon', 'authenticated', 'service_role']) {
+      await db.exec(`SET ROLE ${role}`);
+      await assert.rejects(db.query('SELECT * FROM pbk_agent_context_snapshots'), /permission denied/);
+      await db.exec('RESET ROLE');
+    }
   } finally {
     await db.close();
   }

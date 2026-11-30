@@ -19,6 +19,12 @@ async function verify(browserType, width) {
     : {});
   const context = await browser.newContext({ viewport: { width, height: 900 } });
   if (verifyClipboard) await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await context.addInitScript(() => {
+    localStorage.setItem('pbk:local:openclaw-config', JSON.stringify({
+      endpoint: location.origin,
+      apiKey: 'local-browser-test-fixture',
+    }));
+  });
   const page = await context.newPage();
   const writes = [], lookups = [], errors = [];
   const pipelineWrites = [];
@@ -80,6 +86,21 @@ async function verify(browserType, width) {
         writeMode: 'read_only', reviewedAt: '2026-11-23T12:00:00Z',
         consultationDecisions: reviewMode === 'fresh-reasons' ? { version: 1, rex: 'elevated_score', hermes: 'tenant_pressure' } : null,
         consultationRecords: ['fresh-reasons', 'legacy-records'].includes(reviewMode) ? consultationRecords : [],
+        priceObjectionHistory: {
+          status: reviewMode === 'legacy-records' ? 'unavailable' : 'available',
+          receipts: reviewMode === 'fresh-reasons' ? [{
+            id: 'fixture-price-receipt',
+            createdAt: '2026-11-23T11:00:00Z',
+            analyzerRunId: 'fixture-analyzer-run',
+            analyzerRecordedAt: '2026-11-23T10:00:00Z',
+            skillVersionId: 'fixture-skill-version',
+            rolloutDecision: 'included',
+            guardrailResult: 'passed',
+            decision: 'selected',
+            speechBlocked: false,
+            action: 'skill_reply_sent',
+          }] : [],
+        },
         nextStep,
         evidence: { property: { recorded: true }, contact: { status: 'restricted' }, qualification: { missing: ['authority'] }, underwriting: { recorded: false, recordedAt: null } },
       } } });
@@ -124,6 +145,9 @@ async function verify(browserType, width) {
     await review.getByRole('button', { name: 'Run review again' }).click();
     await expect(review.getByText('Consulted because the lead score met the review threshold.', { exact: true })).toBeVisible();
     await expect(review.getByText('Consulted because intake flagged a tenancy issue.', { exact: true })).toBeVisible();
+    const priceReceipt = review.getByRole('region', { name: 'Ava price objection receipts' });
+    await expect(priceReceipt.getByText('fixture-analyzer-run', { exact: false })).toBeVisible();
+    await expect(priceReceipt.getByText('Skill reply sent to the call', { exact: true })).toBeVisible();
     const reviewReadsBeforeLinks = reviewReads;
     for (const { id, specialist, summary } of consultationRecords) {
       const link = review.getByRole('link', { name: `View saved ${specialist} consultation` });

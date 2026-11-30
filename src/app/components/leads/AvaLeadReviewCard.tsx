@@ -233,6 +233,85 @@ export function AvaLeadReviewCard({
                 </dd>
               </div>
             </dl>
+            {review.priceObjectionHistory && (
+              <section
+                className="mt-3 space-y-2 text-sm [overflow-wrap:anywhere]"
+                aria-label="Ava price objection receipts"
+              >
+                <h3 className="font-semibold">Price objection decision receipts</h3>
+                {review.priceObjectionHistory.status === 'unavailable' ? (
+                  <p>Saved decision receipts are temporarily unavailable.</p>
+                ) : review.priceObjectionHistory.receipts.length === 0 ? (
+                  <p>No price objection decisions are recorded for this lead.</p>
+                ) : (
+                  <ul className="grid gap-3">
+                    {review.priceObjectionHistory.receipts.map((receipt) => (
+                      <li key={receipt.id}>
+                        <time dateTime={receipt.createdAt}>
+                          {new Date(receipt.createdAt).toLocaleString()}
+                        </time>
+                        <dl className="grid gap-1">
+                          <div>
+                            <dt>Skill version</dt>
+                            <dd>{receipt.skillVersionId}</dd>
+                          </div>
+                          {receipt.analyzerRunId && (
+                            <div>
+                              <dt>Analyzer run</dt>
+                              <dd>
+                                {receipt.analyzerRunId} ·{' '}
+                                <time dateTime={receipt.analyzerRecordedAt}>
+                                  {new Date(receipt.analyzerRecordedAt).toLocaleString()}
+                                </time>
+                              </dd>
+                            </div>
+                          )}
+                          <div>
+                            <dt>Rollout</dt>
+                            <dd>
+                              {receipt.rolloutDecision === 'included'
+                                ? 'Included'
+                                : 'Outside rollout'}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Decision</dt>
+                            <dd>
+                              {receipt.decision === 'selected' ? 'Skill selected' : 'Skill skipped'}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Guardrails</dt>
+                            <dd>
+                              {receipt.speechBlocked
+                                ? 'Speech blocked'
+                                : {
+                                    passed: 'Passed',
+                                    blocked: 'Skill blocked',
+                                    not_evaluated: 'Not evaluated',
+                                  }[receipt.guardrailResult]}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Action</dt>
+                            <dd>
+                              {
+                                {
+                                  skill_reply_sent: 'Skill reply sent to the call',
+                                  other_reply_sent: 'Audio sent without verified skill use',
+                                  audio_unconfirmed: 'Audio delivery unconfirmed',
+                                  awaiting_speech_proof: 'Speech result unavailable',
+                                }[receipt.action]
+                              }
+                            </dd>
+                          </div>
+                        </dl>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
             <div className="mt-3 space-y-2 text-sm [overflow-wrap:anywhere]">
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <h3 className="font-semibold">Specialist decisions at intake</h3>

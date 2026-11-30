@@ -85,3 +85,14 @@ test('ending a session clears pending turns', () => {
   quiet();
   assert.equal(results.length, 0);
 });
+
+test('the short correction and repeat phrases from the rehearsal work in context', () => {
+  const correction = planStaffAvaPriceTurn("Actually, it's $215,000.", 230000);
+  assert.equal(correction.type, 'statement');
+  assert.equal(correction.price, 215000);
+  const recall = planStaffAvaPriceTurn('Please repeat it.', correction.price);
+  assert.equal(recall.type, 'recall');
+  assert.equal(renderStaffAvaPriceRecall(recall, 'PRICE 215000').verified, true);
+  assert.equal(planStaffAvaPriceTurn('Please repeat it.', null).type, 'redirect');
+  assert.equal(planStaffAvaPriceTurn("Actually, it's 8 PM.", 230000).type, 'redirect');
+});

@@ -261,8 +261,11 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Setter rehearsals require a verified staff session and write only to the shared handoff table.
   // The setter handoff tests cover privacy, replay, and review before closer acceptance.
   // Direct Autopilot SMS requires verified consent; reviewable consent still requires approval.
+  // Ava and Inbox resolve pinned evidence for the exact saved lead. The Inbox write stores only the rehearsal snapshot.
+  // Ava's price objection receipt records the exact skill decision and speech outcome.
+  // The existing lead review reads the scoped receipt without starting provider actions.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '36b8df9df7c69dd11e30e106d21d446aea0ba6f5d755ed277433d9c7e9b38e31');
+    'b09d7a6d37109027512a01ee9798ab425e6f3c3e7c6586a64a7879c11fd6e3be');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

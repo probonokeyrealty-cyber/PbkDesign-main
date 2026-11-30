@@ -167,6 +167,7 @@ import {
 import { createLiveConversationProjector, projectTelnyxSmsReceipt } from './conversation-live-projector.mjs';
 import { ensureConversationSchema } from './conversation-schema.mjs';
 import { ensureSetterHandoffSchema, setterHandoffRequest } from './setter-handoffs.mjs';
+import { resolveLeadReviewEvidence } from './lead-review-evidence.mjs';
 import { createConversationStore as createConversationStoreBase } from './conversation-store.mjs';
 import { captureRuntimeSourceWriteBinding, runtimeSourceWriteReturning, recordRuntimeSourceEvidence } from './runtime-source-evidence.mjs';
 import {
@@ -7526,6 +7527,7 @@ async function ensurePbkOperationalTables(pool) {
     );
 
     ALTER TABLE public.lead_profiles
+      ADD COLUMN IF NOT EXISTS lead_review_evidence JSONB,
       ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'pbk',
       ADD COLUMN IF NOT EXISTS external_id TEXT,
       ADD COLUMN IF NOT EXISTS streak_box_key TEXT,
@@ -62026,10 +62028,13 @@ async function loadExactPropertyLead(leadId) {
 const investorScenarioSaves = new Map();
 
 function loadExactLeadProfile(leadId, { includeContactRestriction = false } = {}) {
-  // Legacy profiles can lack the normalized DNC column. Project it only for review.
-  const contactRestriction = includeContactRestriction ? ", to_jsonb(lead_profiles)->'dnc' AS dnc" : '';
+  // Older schemas can lack these columns. Project them only for the saved review.
+  const reviewColumns = includeContactRestriction
+    ? `, to_jsonb(lead_profiles)->'dnc' AS dnc,
+       to_jsonb(lead_profiles)->'lead_review_evidence' AS review_evidence`
+    : '';
   return queryPgRows(
-    `SELECT id, raw, source, status, stage, phone, address, lead_name, city, state, postal_code${contactRestriction} FROM public.lead_profiles WHERE COALESCE(workspace_id, 'pbk') = 'pbk' AND id = $1`,
+    `SELECT id, raw, source, status, stage, phone, address, lead_name, city, state, postal_code${reviewColumns} FROM public.lead_profiles WHERE COALESCE(workspace_id, 'pbk') = 'pbk' AND id = $1`,
     [leadId]
   );
 }
@@ -62049,6 +62054,7 @@ async function loadLeadForFullView(leadId, { reviewOnly = false } = {}) {
     // The profile owns saved review evidence. Honor a restriction in either record.
     return {
       lead: row ? parcelLeadFromProfileRow(row) : hot,
+      reviewEvidence: row?.review_evidence,
       contactRestricted: row?.dnc === true || Boolean(hot && getAvaReviewContactStatus(hot) === 'restricted'),
     };
   }
@@ -62181,18 +62187,25 @@ function getAvaReviewContactStatus(lead) {
 }
 
 async function loadSavedLeadReviewProfile(leadId) {
-  const { lead, unavailable, contactRestricted } = await loadLeadForFullView(leadId, { reviewOnly: true });
+  const { lead, unavailable, contactRestricted, reviewEvidence } = await loadLeadForFullView(leadId, { reviewOnly: true });
   if (unavailable) return { status: 503, error: 'The saved lead record is unavailable. Try again shortly.' };
   if (!lead || (lead.leadId || lead.id) !== leadId) return { status: 404, error: 'Lead not found.' };
-  return { status: 200, lead, contactRestricted };
+  return { status: 200, lead, contactRestricted, reviewEvidence };
 }
 
-function buildAvaLeadReview(lead, leadId, contactRestricted) {
+function buildAvaLeadReview(lead, leadId, contactRestricted, records) {
+  const leadReview = resolveLeadReviewEvidence(lead, leadId, records);
   const address = String(lead.property?.address || lead.address || '').trim();
   const addressRecorded = Boolean(address && !/^unknown(?: property| address)?$/i.test(address));
   const contact = contactRestricted ? 'restricted' : getAvaReviewContactStatus(lead);
   const bant = normalizeBantInfo(lead.bant || lead.metadata?.bant, getLeadOwnedCallContext(lead, leadId).bant);
   const missing = getMissingBantFields(bant);
+  if (leadReview?.authority.status === 'confirmed') {
+    const index = missing.indexOf('authority');
+    if (index >= 0) missing.splice(index, 1);
+  } else if (['unresolved', 'conflicting', 'unverified'].includes(leadReview?.authority.status) && !missing.includes('authority')) {
+    missing.push('authority');
+  }
   const [analysis] = sortNewest((state.analyzerRuns || []).filter((run) => run.leadId === leadId));
   const underwritingRecorded = [analysis?.arv ?? analysis?.analysis?.arv, analysis?.mao ?? analysis?.analysis?.mao]
     .every((value) => Number.isFinite(value) && value > 0);
@@ -62220,6 +62233,7 @@ function buildAvaLeadReview(lead, leadId, contactRestricted) {
       property: { recorded: addressRecorded },
       contact: { status: contact },
       qualification: { missing },
+      leadReview,
       underwriting: { recorded: underwritingRecorded, recordedAt: underwritingRecorded ? getItemTimestamp(analysis) || null : null },
     },
     nextStep,
@@ -67297,7 +67311,7 @@ async function handleInternalAvaAssistantChatRequest(request) {
     const { leadId } = assistantPlan.toolPlan.params;
     const profile = await requestTiming.measure('tool_execution', () => loadSavedLeadReviewProfile(leadId));
     if (profile.status === 200) {
-      const review = buildAvaLeadReview(profile.lead, leadId, profile.contactRestricted);
+      const review = buildAvaLeadReview(profile.lead, leadId, profile.contactRestricted, profile.reviewEvidence);
       ({ answer, toolResult } = summarizeAvaSavedLeadReview(review));
     } else {
       answer = profile.status === 404
@@ -75311,6 +75325,12 @@ const server = createServer(async (request, response) => {
           method,
           session,
           id: setterHandoffMatch?.groups.id,
+          loadEvidence: async (leadId) => {
+            const profile = await loadSavedLeadReviewProfile(leadId);
+            return profile.status === 200
+              ? { evidence: resolveLeadReviewEvidence(profile.lead, leadId, profile.reviewEvidence) }
+              : { status: profile.status, error: profile.error };
+          },
           leadId: url.searchParams.get('leadId') || '',
           body: session.ok && (method === 'POST' || method === 'PATCH') ? await readBody(request) : {},
         });
@@ -83688,7 +83708,7 @@ const server = createServer(async (request, response) => {
         return;
       }
       if (reviewOnly || highLevelTasksOnly || consultationId !== null) {
-        const { lead: exactLead, status, error, contactRestricted } = await loadSavedLeadReviewProfile(leadId);
+        const { lead: exactLead, status, error, contactRestricted, reviewEvidence } = await loadSavedLeadReviewProfile(leadId);
         if (status !== 200) {
           json(response, status, { ok: false, ...(status === 503 ? { code: 'lead_roster_unavailable' } : {}), error });
           return;
@@ -83716,7 +83736,7 @@ const server = createServer(async (request, response) => {
           return;
         }
         json(response, 200, { ok: true, review: {
-          ...buildAvaLeadReview(exactLead, leadId, contactRestricted),
+          ...buildAvaLeadReview(exactLead, leadId, contactRestricted, reviewEvidence),
           consultationDecisions,
           consultationRecords,
           priceObjectionHistory,

@@ -220,7 +220,10 @@ async function verify(engine, options, label) {
     }
     rejectModeSave = true;
     await autopilot.selectOption('off');
-    await expect(page.getByText('Autopilot update failed', { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('list', { name: 'Notifications' })
+        .getByText('Couldn’t confirm the Autopilot change', { exact: true })
+    ).toBeVisible();
     await expect(autopilot).toHaveValue('autopilot_full');
     const autopilotBox = await autopilot.boundingBox();
     const topbarBox = await page.locator('.pbk-shell-topbar').boundingBox();

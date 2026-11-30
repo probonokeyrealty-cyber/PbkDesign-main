@@ -6,6 +6,7 @@ import { chromium, expect } from '@playwright/test';
 import { compile } from '@tailwindcss/node';
 import { Scanner } from '@tailwindcss/oxide';
 import { build } from 'esbuild';
+import { detectAssistantIntent, planAssistantIntent } from './ava-assistant-chat.mjs';
 
 let server, browser, origin;
 
@@ -113,7 +114,7 @@ before(async () => {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch();
+  browser = await chromium.launch(process.env.PBK_AVA_TEST_CHROME === '1' ? { channel: 'chrome' } : {});
 });
 
 after(async () => {
@@ -312,6 +313,25 @@ test('voice research stays in the composer until Send and typed navigation stays
   await expect(page.locator('main')).toHaveAttribute('data-fixture-route', '/deals/analyzer');
   await assertNoActions(page, 1);
   assert.deepEqual(errors, []);
+});
+
+test('contextual lookup uses the lead linked to the open chat', async (t) => {
+  const message = 'Find lead this using the current PBK context.';
+  const { page } = await open(t, aUrl);
+  await expect(linkedLead(page)).toHaveAttribute('href', '/leads/sample-a');
+  await composer(page).fill(message);
+  const payload = await submit(page);
+  const plan = planAssistantIntent(detectAssistantIntent(payload.message), {
+    publicMode: false, authenticated: true, selectedLeadId: payload.leadId,
+  });
+  assert.deepEqual(plan.toolPlan, {
+    toolName: 'getSavedLeadReview', params: { leadId: 'sample-a' }, providerWrite: false,
+  });
+  await page.evaluate(result => window.fixture.streams.at(-1).resolve(result), {
+    ok: true, answer: plan.answer, usedIntent: plan.usedIntent,
+  });
+  await expect(page.getByText(plan.answer, { exact: true })).toBeVisible();
+  await assertNoActions(page, 1);
 });
 
 test('changing lead within Ava Chat replaces draft, history and the session sent on explicit submit', async (t) => {

@@ -21,6 +21,25 @@ const pbkCss = readFileSync(resolve(root, 'src/styles/pbk-components.css'), 'utf
 const bridge = readFileSync(resolve(root, 'scripts/openclaw-local-server.mjs'), 'utf8');
 
 const sessionId = createAssistantSessionId();
+for (const message of [
+  'Find lead this using the current PBK context.',
+  'Can you find this lead using the current PBK context?',
+  'Review this using the current PBK context.',
+]) {
+  const intent = detectAssistantIntent(message);
+  const plan = planAssistantIntent(intent, { publicMode: false, authenticated: true, selectedLeadId: 'synthetic-open' });
+  assert.equal(intent.intent, 'saved_lead_review', message);
+  assert.deepEqual(plan.toolPlan, {
+    toolName: 'getSavedLeadReview', params: { leadId: 'synthetic-open' }, providerWrite: false,
+  });
+  const unlinked = planAssistantIntent(intent, {
+    publicMode: false, authenticated: true, session: { leadId: 'stale' }, leadId: 'stale',
+  });
+  assert.equal(unlinked.toolPlan, null);
+  assert.match(unlinked.answer, /open.*lead/i);
+}
+assert.equal(detectAssistantIntent('Find lead "Maria Chen" using the current PBK context.').query, 'Maria Chen');
+assert.equal(detectAssistantIntent('Find lead "This"').query, 'This');
 assert.match(sessionId, /^ava_chat_[0-9a-f]{12}$/i, 'Assistant session id should be stable, short, and namespaced.');
 
 let session = { history: [] };

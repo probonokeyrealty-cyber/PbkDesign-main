@@ -12,6 +12,7 @@ function resolveField(rows, validValue, decided) {
     byId.set(row.id, {
       id: row.id, value: row.value, source: row.source,
       recordedAt: new Date(row.recordedAt).toISOString(), supersedes: row.supersedes,
+      actor: row.actor,
     });
   }
   const superseded = new Set();
@@ -25,8 +26,9 @@ function resolveField(rows, validValue, decided) {
   }
   const current = [...byId.values()].filter((row) => !superseded.has(row.id));
   if (current.length !== 1) return { status: 'conflicting' };
-  const { id, value, source, recordedAt } = current[0];
-  return { status: decided(value) ? 'confirmed' : 'unresolved', value, revision: { id, source, recordedAt } };
+  const { id, value, source, recordedAt, actor } = current[0];
+  const revision = { id, source, recordedAt, ...(typeof actor === 'string' && actor ? { actor } : {}) };
+  return { status: decided(value) ? 'confirmed' : 'unresolved', value, revision };
 }
 
 export function resolveLeadReviewEvidence(lead, leadId, records) {

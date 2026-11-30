@@ -9,6 +9,15 @@ import {
 
 import { formatSetterTime, handoffStatus, handoffStep, handoffSteps, SetterProgress } from '../SetterProgress';
 
+const statusFilters = [
+  { value: 'all', label: 'All handoffs', empty: '' },
+  { value: 'proposed', label: 'Needs staff review', empty: 'No proposals need staff review.' },
+  { value: 'reviewed', label: 'Waiting for closer', empty: 'No proposals are waiting for a closer.' },
+  { value: 'accepted', label: 'Accepted', empty: 'No handoffs have been accepted yet.' },
+] as const;
+
+type HandoffFilter = (typeof statusFilters)[number]['value'];
+
 const nextStep: Record<SetterHandoff['status'], string> = {
   proposed: 'Check the proposed time, participants, and who will call. Then mark the proposal reviewed.',
   reviewed: 'The closer can accept now. Ava owns the next step until then.',
@@ -20,6 +29,8 @@ export function SetterHandoffInbox() {
   const selected = params.get('setterHandoff') || '';
   const { hash } = useLocation();
   const section = useRef<HTMLElement>(null);
+  const filterBar = useRef<HTMLDivElement>(null);
+  const [filter, setFilter] = useState<HandoffFilter>('all');
   const [handoffs, setHandoffs] = useState<SetterHandoff[]>([]);
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -78,9 +89,11 @@ export function SetterHandoffInbox() {
       setHandoffs((records) => records.map((record) => (record.id === id ? handoff : record)));
       if (hadFocus) {
         requestAnimationFrame(() => {
-          if (!card?.isConnected) return;
           if (document.activeElement !== button && document.activeElement !== document.body) return;
-          card.querySelector<HTMLElement>('[data-handoff-next-action]')?.focus();
+          const nextAction = card?.isConnected
+            ? card.querySelector<HTMLElement>('[data-handoff-next-action]')
+            : filterBar.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
+          nextAction?.focus();
         });
       }
     } catch {
@@ -89,6 +102,13 @@ export function SetterHandoffInbox() {
       setPending('');
     }
   }
+
+  const activeFilter = selected ? 'all' : filter;
+  const counts = { all: handoffs.length, proposed: 0, reviewed: 0, accepted: 0 };
+  handoffs.forEach(({ status }) => counts[status]++);
+  const visible = activeFilter === 'all'
+    ? handoffs
+    : handoffs.filter((handoff) => handoff.status === activeFilter);
 
   return (
     <section
@@ -137,8 +157,30 @@ export function SetterHandoffInbox() {
             No appointment handoffs yet. Proposals from Ava’s setter rehearsal will appear here.
           </p>
         )}
+        {!selected && !loading && !error && handoffs.length > 0 && (
+          <>
+            <div ref={filterBar} role="group" aria-label="Filter handoffs" className="flex flex-wrap gap-2">
+              {statusFilters.map(({ value, label }) => (
+                <button
+                  type="button"
+                  key={value}
+                  aria-pressed={filter === value}
+                  className={`pbk-btn ${filter === value ? 'pbk-btn-primary' : 'pbk-btn-ghost'}`}
+                  onClick={() => setFilter(value)}
+                >
+                  {label} <span>({counts[value]})</span>
+                </button>
+              ))}
+            </div>
+            <p role="status" className="text-sm text-[var(--text-secondary)]">
+              {visible.length
+                ? `Showing ${visible.length} of ${handoffs.length} loaded handoffs.`
+                : statusFilters.find(({ value }) => value === filter)?.empty}
+            </p>
+          </>
+        )}
         {!loading &&
-          handoffs.map((handoff) => (
+          visible.map((handoff) => (
             <article
               key={handoff.id}
               className="pbk-inbox-approval-card risk-low min-w-0 break-words"

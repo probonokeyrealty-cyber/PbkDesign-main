@@ -223,6 +223,45 @@ try {
       await expect(book).toHaveCount(0);
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 90_000 });
       await expect(setter.getByRole('button', { name: 'Start setter rehearsal' })).toBeVisible();
+      const staffSession = { ok: true, actor: 'Synthetic Staff' };
+      for (const [id, name] of [
+        ['f65ccbe3-4f8a-49df-98f8-2da9d39c4e18', 'Synthetic Review Lead'],
+        ['acdbe077-e705-4834-a2d0-6cfafb8b5fe4', 'Synthetic Closer Lead'],
+      ]) {
+        const result = await setterHandoffRequest(db, {
+          method: 'POST',
+          session: staffSession,
+          body: {
+            id, leadId, leadName: name, time: '2030-02-11T10:00',
+            zone: 'America/Los_Angeles', participants: 'Seller and closer',
+            contactPlan: 'Closer calls seller', agreement: true, simulation: true,
+          },
+        });
+        assert.equal(result.status, 201);
+        if (name === 'Synthetic Closer Lead') {
+          const update = await setterHandoffRequest(db, {
+            method: 'PATCH', id, session: staffSession, body: { action: 'review' },
+          });
+          assert.equal(update.status, 200);
+        }
+      }
+      await page.goto(origin + '/inbox#inbox-setter-handoffs', { waitUntil: 'domcontentloaded' });
+      const filters = handoffs.getByRole('group', { name: 'Filter handoffs' });
+      await expect(filters.getByRole('button', { name: 'All handoffs (3)' })).toBeVisible();
+      for (const [label, name] of [
+        ['Needs staff review (1)', 'Synthetic Review Lead'],
+        ['Waiting for closer (1)', 'Synthetic Closer Lead'],
+        ['Accepted (1)', 'Synthetic Seller'],
+      ]) {
+        const choice = filters.getByRole('button', { name: label });
+        await choice.click();
+        await expect(choice).toHaveAttribute('aria-pressed', 'true');
+        await expect(handoffs.getByRole('article')).toHaveCount(1);
+        await expect(handoffs.getByRole('heading', { name, exact: true })).toBeVisible();
+      }
+      await filters.getByRole('button', { name: 'All handoffs (3)' }).click();
+      await expect(handoffs.getByRole('article')).toHaveCount(3);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       assert.deepEqual(handoffWrites, ['submit', 'submit', 'review', 'accept']);
       assert.equal(submittedIds.length, 2);
       assert.equal(submittedIds[0], submittedIds[1], 'Retry must reuse the saved proposal ID');

@@ -117,7 +117,11 @@ async function main() {
   child.stdout.resume();
 
   try {
-    await waitForBridge(baseUrl);
+    try {
+      await waitForBridge(baseUrl);
+    } catch (error) {
+      throw new Error(`${error.message} ${stderr.join('').trim().split('\n').slice(-6).join('\n')}`, { cause: error });
+    }
     const session = await requestJson(baseUrl, '/api/auth/team', { passcode: teamPasscode, actor: 'Fictional staff reviewer' });
     assert.equal(session.status, 200, 'Fictional staff sign-in should succeed.');
     assert.ok(session.json.token, 'Fictional staff sign-in must return a session token.');
@@ -290,6 +294,48 @@ async function main() {
     assert.equal(coldEmail.json.approval.metadata?.executionParams?.fromEmail, 'fictional.sender@example.net',
       'The pending email approval must retain the selected sender.');
 
+    const setMode = async (operatingMode) => {
+      const mode = await requestJson(baseUrl, '/api/settings', { ui: { operatingMode } });
+      assert.equal(mode.status, 200, JSON.stringify(mode.json));
+      assert.equal(mode.json.settings?.operatingMode, operatingMode);
+      assert.equal(mode.json.settings?.ui?.operatingMode, operatingMode);
+    };
+    const manualText = {
+      leadId, channel: 'sms', phone: callRequest.phone, message: 'Fictional mode test.',
+      manual: true, manualSend: true, source: 'unified_inbox_manual',
+    };
+    const conflict = await requestJson(baseUrl, '/api/settings', { operatingMode: 'off', ui: { operatingMode: 'autopilot_full' } });
+    assert.equal(conflict.status, 400, 'Conflicting settings must be rejected.');
+    await setMode('off');
+    const offText = await requestJson(baseUrl, '/api/messages', { ...manualText, idempotencyKey: randomUUID() }, staffHeaders);
+    assertPendingApproval('Off signed text without a saved consent check', offText, 'telnyx_sms');
+    const offEmail = await requestJson(baseUrl, '/api/messages', {
+      ...manualText, channel: 'email', email: 'manual.actions@example.com', idempotencyKey: randomUUID(),
+    }, staffHeaders);
+    assert.equal(offEmail.json.result, 'provider_missing', JSON.stringify(offEmail.json));
+    assert.equal(offEmail.json.approval, undefined, 'An eligible signed manual email does not queue a second approval.');
+    const unsigned = await requestJson(baseUrl, '/api/messages', { ...manualText, idempotencyKey: randomUUID() });
+    assert.equal(unsigned.json.result, 'draft_only', 'Request flags alone must not authorize a manual send.');
+    const offCall = await requestJson(baseUrl, '/api/calls', { ...callRequest, idempotencyKey: randomUUID() }, staffHeaders);
+    assertPendingApproval('Off signed staff call', offCall, 'telnyx_call');
+
+    await setMode('autopilot_no_texts');
+    const draft = await requestJson(baseUrl, '/api/messages', { ...manualText, idempotencyKey: randomUUID() }, staffHeaders);
+    assert.equal(draft.json.result, 'draft_only');
+    assert.equal(draft.json.providerAttempted, false);
+    assert.equal(draft.json.approval, undefined);
+
+    await setMode('autopilot_full');
+    const fullText = await requestJson(baseUrl, '/api/lead/send-message', {
+      ...manualText, consentStatus: 'verified', verifiedSmsConsent: true, idempotencyKey: randomUUID(),
+    }, staffHeaders);
+    assertPendingApproval('Full signed text with only request-supplied consent', fullText, 'telnyx_sms');
+    const forgedEligibility = await requestJson(baseUrl, '/invoke', {
+      toolName: 'telnyx_sms',
+      params: { ...manualText, eligibleAutomation: true, operatorSend: true },
+    }, staffHeaders);
+    assert.equal(forgedEligibility.json.result?.result, 'queued_for_approval', 'Only server-selected routes grant automation authority.');
+
     const dnc = await requestJson(baseUrl, '/api/dnc', { phone: callRequest.phone, reason: 'Fictional opt-out' });
     assert.equal(dnc.status, 200);
     const restrictedCall = await requestJson(baseUrl, '/api/calls', {
@@ -298,6 +344,9 @@ async function main() {
     }, staffHeaders);
     assert.equal(restrictedCall.json.result, 'safety_blocked');
     assert.equal(restrictedCall.json.providerAttempted, false);
+    const restrictedText = await requestJson(baseUrl, '/api/messages', { ...manualText, idempotencyKey: randomUUID() }, staffHeaders);
+    assert.equal(restrictedText.json.result, 'safety_blocked');
+    assert.equal(restrictedText.json.providerAttempted, false);
 
     console.log(
       JSON.stringify(

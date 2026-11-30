@@ -2,6 +2,7 @@ import { describe, expect, test } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { normalizeOperatingMode } from './autopilot-mode-policy.mjs';
 import { createScopedState, controlledExecution } from './controlled-execution-scope.mjs';
 
 // Execute production functions without importing the bridge's startup, storage or providers.
@@ -45,7 +46,7 @@ function harness(state) {
     buildDefaultAvaStories: () => [], getLeadScoringWeights: () => ({}),
     buildAvaNegotiationPersona: () => ({}), buildDefaultNegotiationTactics: () => [],
     buildDefaultEmotionalIntelligenceRules: () => [], buildDefaultCityKnowledge: () => [],
-    ensureRuntimeSettings: value => value.settings,
+    ensureRuntimeSettings: value => value.settings, normalizeOperatingMode,
     sanitizeAvaAssistantSessionSnapshot: value => value, sanitizeAvaAssistantExchangeSnapshot: value => value,
     formatMoneyCompact: String, getRuntimeOperatingMode: () => 'approval',
     buildManualControlStatus: () => ({}), normalizeAgentDebugId: String, agentDebugMatches: () => false,
@@ -110,6 +111,21 @@ function readCallRoute(context, path, query = '') {
 }
 
 describe('bridge call history read isolation', () => {
+  test.each([
+    ['off', 'off'],
+    ['autopilot_no_texts', 'autopilot_no_texts'],
+    ['autopilot_full', 'autopilot_full'],
+    ['unrecognized', 'approval'],
+  ])('state snapshots project %s as %s without altering settings or call history', (configured, expected) => {
+    const state = sampleState(), calls = state.calls;
+    state.settings.ui = { operatingMode: configured };
+    const before = copy(state);
+    const context = harness(state);
+    expect(context.buildStateSnapshot().status.mode).toBe(expected);
+    expect(state.settings).toEqual(before.settings);
+    expectPreserved(state, before, calls);
+  });
+
   test('founder queue excludes stale connected calls without changing history', () => {
     const state = sampleState(), calls = state.calls;
     calls[0].status = 'connected';

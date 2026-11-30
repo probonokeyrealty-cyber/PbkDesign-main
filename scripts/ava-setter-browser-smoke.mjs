@@ -53,6 +53,15 @@ try {
           const result = await setterHandoffRequest(db, {
             method,
             body,
+            loadEvidence: async (id) => ({ evidence: {
+              leadId: id,
+              askingPrice: { status: 'confirmed', value: 165000, revision: {
+                id: 'qa-asking-price-v2', source: 'staff_verified', recordedAt: '2026-11-25T20:00:00.000Z',
+              } },
+              authority: { status: 'unresolved', value: 'unresolved', revision: {
+                id: 'qa-authority-v1', source: 'staff_verified', recordedAt: '2026-11-25T20:00:00.000Z',
+              } },
+            } }),
             id: handoffPath[1],
             leadId: url.searchParams.get('leadId') || '',
             session: {
@@ -149,6 +158,10 @@ try {
       await expect(handoffs.getByText('PBK closer calls seller', { exact: true })).toBeVisible();
       await expect(handoffs.getByText('Awaiting staff review', { exact: true })).toBeVisible();
       await expect(handoffs.getByRole('button', { name: 'Accept as closer' })).toHaveCount(0);
+      await expect(handoffs.getByText('$165,000', { exact: true })).toBeVisible();
+      await expect(handoffs.getByText(/Revision qa-asking-price-v2/)).toBeVisible();
+      await expect(handoffs.getByText('Still to confirm', { exact: true })).toBeVisible();
+      await expect(handoffs.getByText(/Revision qa-authority-v1/)).toBeVisible();
       await handoffs.getByRole('button', { name: 'Mark reviewed' }).click();
       await expect(
         handoffs.getByText('Ready for closer acceptance', { exact: true })

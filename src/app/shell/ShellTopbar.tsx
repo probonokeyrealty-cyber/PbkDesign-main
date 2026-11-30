@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { Moon, Power, Search, Sun } from 'lucide-react';
+import { Moon, Search, Sun } from 'lucide-react';
 import { useRuntimeSnapshot } from '../hooks/useRuntimeSnapshot';
 import {
   fetchGlobalSearchRequest,
@@ -13,6 +13,17 @@ interface ShellTopbarProps {
   theme: 'dark' | 'light';
   themeDataSource?: string;
   onToggleTheme: () => void;
+}
+
+const AUTOPILOT_MODES = {
+  off: 'Off',
+  autopilot_no_texts: 'No Texts',
+  autopilot_full: 'Full Autopilot',
+} as const;
+type AutopilotMode = keyof typeof AUTOPILOT_MODES;
+
+function isAutopilotMode(mode: string): mode is AutopilotMode {
+  return Object.hasOwn(AUTOPILOT_MODES, mode);
 }
 
 type SearchResult = {
@@ -109,8 +120,7 @@ export function ShellTopbar({
 }: ShellTopbarProps) {
   const navigate = useNavigate();
   const { snapshot, refresh } = useRuntimeSnapshot(10000);
-  const [autopilot, setAutopilot] = useState(false);
-  const [autopilotPending, setAutopilotPending] = useState(false);
+  const [pendingMode, setPendingMode] = useState<AutopilotMode | null>(null);
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
@@ -134,13 +144,10 @@ export function ShellTopbar({
     'Set account in bridge settings'
   );
 
-  useEffect(() => {
-    const mode = text(
-      settingsUi.operatingMode || settings.operatingMode || status.mode,
-      'approval'
-    ).toLowerCase();
-    setAutopilot(mode === 'autopilot');
-  }, [settings.operatingMode, settingsUi.operatingMode, status.mode]);
+  const savedMode = text(settingsUi.operatingMode || settings.operatingMode || status.mode, 'approval');
+  const selectedMode = pendingMode ?? (isAutopilotMode(savedMode) ? savedMode : '');
+  const previousModeLabel = savedMode === 'manual' ? 'Legacy Manual'
+    : savedMode === 'autopilot' ? 'Legacy Autopilot' : 'Approval first';
 
   const fallbackSearchResults = useMemo<SearchResult[]>(() => {
     const needle = query.trim().toLowerCase();
@@ -223,28 +230,24 @@ export function ShellTopbar({
     navigate(result.to);
   };
 
-  const handleAutopilotToggle = async () => {
-    const nextAutopilot = !autopilot;
-    setAutopilot(nextAutopilot);
-    setAutopilotPending(true);
+  const handleAutopilotChange = async (operatingMode: string) => {
+    if (!isAutopilotMode(operatingMode) || pendingMode || operatingMode === savedMode) return;
+    setPendingMode(operatingMode);
     try {
-      const operatingMode = nextAutopilot ? 'autopilot' : 'approval';
-      await updateRuntimeSettingsRequest({
+      const response = await updateRuntimeSettingsRequest({
         operatingMode,
         ui: { operatingMode },
         actor: 'ShellTopbar',
       });
+      if (!response.ok || response.settings?.operatingMode !== operatingMode) {
+        throw new Error('The bridge did not confirm the operating mode.');
+      }
       await refresh();
       showUiToast({
         tone: 'success',
-        title: nextAutopilot ? 'Autopilot enabled' : 'Autopilot disabled',
-        desc:
-          operatingMode === 'autopilot'
-            ? 'Low-risk runtime actions can follow bridge autopilot policy.'
-            : 'Runtime actions are back in approval-first mode.',
+        title: `Autopilot: ${AUTOPILOT_MODES[operatingMode]}`,
       });
     } catch (error) {
-      setAutopilot(!nextAutopilot);
       showUiToast({
         tone: 'error',
         title: 'Autopilot update failed',
@@ -252,7 +255,7 @@ export function ShellTopbar({
           error instanceof Error ? error.message : 'The bridge did not save the operating mode.',
       });
     } finally {
-      setAutopilotPending(false);
+      setPendingMode(null);
     }
   };
 
@@ -324,24 +327,20 @@ export function ShellTopbar({
       </div>
 
       <div className="pbk-shell-topbar-actions flex items-center gap-2 min-w-0">
-        <button
-          type="button"
-          onClick={() => void handleAutopilotToggle()}
-          disabled={autopilotPending}
+        <select
+          aria-label="Autopilot mode"
+          aria-busy={pendingMode !== null}
+          value={selectedMode}
+          onChange={(event) => void handleAutopilotChange(event.target.value)}
+          disabled={pendingMode !== null}
           data-source="PATCH /api/settings"
-          className={[
-            'pbk-shell-autopilot inline-flex items-center gap-2 px-3 h-9 rounded-md text-xs font-medium transition-colors disabled:cursor-wait disabled:opacity-60',
-            autopilot
-              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-              : 'bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200',
-          ].join(' ')}
-          aria-pressed={autopilot}
+          className="pbk-shell-autopilot h-9 rounded-md border border-slate-700 bg-slate-900 px-2 text-xs font-medium text-slate-200 disabled:cursor-wait disabled:opacity-60"
         >
-          <Power size={14} />
-          <span className="pbk-shell-autopilot-label">
-            {autopilotPending ? 'Saving...' : `Autopilot ${autopilot ? 'ON' : 'OFF'}`}
-          </span>
-        </button>
+          <option value="" disabled>{previousModeLabel}</option>
+          {Object.entries(AUTOPILOT_MODES).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
+        </select>
 
         <button
           type="button"

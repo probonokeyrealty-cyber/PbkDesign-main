@@ -260,9 +260,11 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Campaign launch and worker dispatch use the exact approval channel. See the reviewed validation receipt.
   // Setter rehearsals require a verified staff session and write only to the shared handoff table.
   // The setter handoff tests cover privacy, replay, and review before closer acceptance.
+  // Direct Autopilot SMS requires verified consent; reviewable consent still requires approval.
+  // Ava and Inbox resolve pinned evidence for the exact saved lead. The Inbox write stores only the rehearsal snapshot.
   // The staff Analyzer review reads one exact Postgres lead and records a private evidence manifest.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '3de4a717656ccadb76d09b369856d00e6b093a0d400581eddf22df72212ddb51');
+    '7d396bba8b1d0ebdd05900d51f7e2e1df98967b7f6ef268792ed8e50d30b033f');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

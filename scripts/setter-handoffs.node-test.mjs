@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { startIsolatedBridge } from './bridge-smoke-isolation.mjs';
+import { resolveLeadReviewEvidence } from './lead-review-evidence.mjs';
 import { ensureSetterHandoffSchema, setterHandoffRequest } from './setter-handoffs.mjs';
 
 test('the original synthetic proposal is private, replay-safe, and reviewed before closer acceptance', async () => {
@@ -35,9 +36,15 @@ test('the original synthetic proposal is private, replay-safe, and reviewed befo
     );
     assert.equal((await run('POST', { body: { ...proposal, agreement: false } })).status, 400);
     assert.equal((await run('POST', { body: { ...proposal, simulation: false } })).status, 400);
+    const saved = { askingPrice: [
+      { id: 'price-v1', value: 180000, recordedAt: '2026-11-20', source: 'staff_verified' },
+      { id: 'price-v2', value: 165000, recordedAt: '2026-11-21', source: 'staff_verified', supersedes: 'price-v1' },
+    ] };
+    const evidence = resolveLeadReviewEvidence({ leadId: proposal.leadId }, proposal.leadId, saved);
+    const loadEvidence = async () => ({ evidence });
     const attempts = await Promise.all([
-      run('POST', { body: proposal }),
-      run('POST', { body: proposal }),
+      run('POST', { body: proposal, loadEvidence }),
+      run('POST', { body: proposal, loadEvidence }),
     ]);
     assert.deepEqual(attempts.map((x) => x.status).sort(), [200, 201]);
     assert.equal(
@@ -48,6 +55,12 @@ test('the original synthetic proposal is private, replay-safe, and reviewed befo
     assert.equal(lookup.body.handoff.status, 'proposed');
     assert.equal(lookup.body.handoff.proposedBy, 'Ava QA');
     assert.equal(lookup.body.handoff.time, proposal.time);
+    assert.equal(lookup.body.handoff.reviewEvidence.askingPrice.revision.id, 'price-v2');
+    assert.deepEqual(lookup.body.handoff.reviewEvidence, evidence);
+    const replay = await run('POST', { body: proposal, loadEvidence: async () => {
+      throw new Error('A replay should use the saved snapshot');
+    } });
+    assert.deepEqual(replay.body.handoff.reviewEvidence, evidence);
     assert.equal((await run('PATCH', { id, body: { action: 'accept' } }, 'Closer QA')).status, 409);
     assert.equal((await run('PATCH', { id, body: { action: 'review' } }, null)).status, 401);
     const review = await run('PATCH', { id, body: { action: 'review' } }, 'Reviewer QA');

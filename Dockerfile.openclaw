@@ -189,6 +189,7 @@ COPY scripts/ava-live-turn-contract.mjs ./scripts/ava-live-turn-contract.mjs
 COPY scripts/pbk-intelligence-context.mjs ./scripts/pbk-intelligence-context.mjs
 COPY scripts/pbk-intelligence-context-runtime.mjs ./scripts/pbk-intelligence-context-runtime.mjs
 COPY scripts/safety-validator.mjs ./scripts/safety-validator.mjs
+COPY scripts/autopilot-mode-policy.mjs ./scripts/autopilot-mode-policy.mjs
 COPY scripts/ava-eval-suite.mjs ./scripts/ava-eval-suite.mjs
 COPY scripts/observability.mjs ./scripts/observability.mjs
 COPY scripts/system-source-health.mjs ./scripts/system-source-health.mjs
@@ -267,6 +268,8 @@ COPY scripts/conversation-projector.mjs ./scripts/conversation-projector.mjs
 COPY scripts/conversation-live-projector.mjs ./scripts/conversation-live-projector.mjs
 COPY scripts/conversation-schema.mjs ./scripts/conversation-schema.mjs
 COPY scripts/setter-handoffs.mjs ./scripts/setter-handoffs.mjs
+COPY scripts/lead-review-evidence.mjs ./scripts/lead-review-evidence.mjs
+COPY scripts/lead-review-evidence-hosted-smoke.mjs ./scripts/lead-review-evidence-hosted-smoke.mjs
 COPY scripts/conversation-store.mjs ./scripts/conversation-store.mjs
 COPY scripts/backfill-conversations.mjs ./scripts/backfill-conversations.mjs
 COPY scripts/provider-action-dispatch-policy.mjs ./scripts/provider-action-dispatch-policy.mjs

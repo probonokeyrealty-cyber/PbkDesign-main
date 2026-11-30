@@ -4,7 +4,7 @@ Date: 2026-11-30 (America/Los_Angeles)
 Implementation branch: `codex/analyzer-claim-verification-20261130`
 Implementation base: `4087bf527fc5ff16ac351340b745c09f329de73e`
 Bridge-only release branch: `codex/analyzer-bridge-release-20261130`
-Release base: current live bridge `6fa8fe1ac426440cbc9de54546f0f78ac0659d30`
+Release base: current live bridge `9bab8d27a8337acd98acc26fddacbed6401fc0c8`
 Status: implementation and review fixes complete locally; verification matrix complete with the test-reference rerun qualification below. The founder authorized a scoped commit, push and deployment on 2026-11-30. Release gates and hosted verification are pending; authorization is not evidence of deployment.
 
 ## Changes
@@ -134,15 +134,22 @@ handoff focus assertion. Neither failure is represented as a passing qualificati
 
 To avoid broadening a bridge release into unrelated UI repairs, the release branch
 starts from the exact current live bridge revision and applies only the Analyzer
-commits. It changes no frontend file or test baseline from that deployed revision.
-The combined bridge and Analyzer modules are identical to the main-based candidate;
+commits. It changes no frontend file or UI test baseline from that deployed revision.
+At that point the combined bridge and Analyzer modules matched the main-based candidate;
 fresh complete CI still runs on the release branch. The current Netlify frontend
 is not rolled back or redeployed, and main's UI regressions remain separate work.
 
 AST reconstruction against that live revision proves all bridge bytes
-outside the Analyzer handler and imports unchanged. The combined release's canary
-fingerprint is `0f27c81ea9a7f01ac94ba6b3bb2fe82c9f42888d70e8bbd7a3cae398f18e9718`.
+outside the Analyzer handler and imports unchanged. The original combined canary
+fingerprint was `0f27c81ea9a7f01ac94ba6b3bb2fe82c9f42888d70e8bbd7a3cae398f18e9718`.
 No fingerprint assertion or exclusion changed. Fresh release gates remain required.
+
+During verification, another authorized release deployed inbound-routing
+deduplication (`9bab8d27`) on top of `6fa8fe1a`. The Analyzer branch retains that
+exact deployed fix. AST reconstruction against `9bab8d27` again proves that all
+bridge bytes outside the approved Analyzer handler/imports are unchanged. The
+updated combined pin is `044cb6cf8e535828744486d4cc92bf2bd255b8fec084028435fe9111a4461f84`.
+No new routing change was authored for the Analyzer release.
 
 ## Safeguards
 

@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import { classifyAvaLiveObjectionV2 } from './ava-live-turn-contract.mjs';
 import { summarizePhoneTurnTiming } from './ava-phone-latency.mjs';
 import { guardAvaResponse, isAvaStopContactRequest, resolveAvaOptOutSave } from './ava-response-guard.mjs';
+import { planStaffAvaPriceTurn, renderStaffAvaPriceRecall } from './ava-staff-voice-turn.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -116,6 +117,52 @@ function sourceBetween(startMarker, endMarker, afterMarker = '') {
   return source.slice(start, end);
 }
 
+const qaUsageWriteSource = sourceBetween('      const usageWrite = recordTokenUsage(', '      if (!answer) {',
+  'async function runGeminiGenerateContent(');
+let releaseQaUsage;
+let qaUsageStarted = false;
+const qaUsageContext = vm.createContext({
+  params: { deferUsageWrite: true }, model: 'staff-test', usage: {}, payload: {},
+  recordTokenUsage() {
+    qaUsageStarted = true;
+    return new Promise(resolve => { releaseQaUsage = resolve; });
+  },
+});
+const qaReplyReturned = vm.runInContext(`(async () => { ${qaUsageWriteSource}\n return true; })()`, qaUsageContext);
+assert.equal(qaUsageStarted, true, 'Staff usage accounting must still be attempted');
+assert.equal(await qaReplyReturned, true, 'Staff reply must be ready while accounting is still pending');
+releaseQaUsage();
+
+const ttsFixtureStop = new Error('Captured phone TTS request');
+let ttsBody, ttsOptions;
+const sendPhoneTts = vm.runInNewContext(
+  '(' + sourceBetween('async function sendElevenLabsTtsToTelnyxMediaStream(', 'async function sendAvaPhoneReplyAudio(') + ')',
+  {
+    sanitizeAvaSpokenOutput: text => text,
+    PBK_TELNYX_ELEVENLABS_MEDIA_REPLY_ENABLED: true,
+    TELNYX_BIDIRECTIONAL_MEDIA_MODE: 'mp3',
+    ELEVENLABS_TTS_ENABLED: true,
+    ELEVENLABS_API_KEY: 'fixture',
+    WebSocket: { OPEN: 1 },
+    TELNYX_ELEVENLABS_MEDIA_REPLY_MIN_MS: 0,
+    TELNYX_ELEVENLABS_OUTPUT_FORMAT: 'fixture',
+    ELEVENLABS_TELNYX_TTS_TIMEOUT_MS: 1000,
+    process: { env: {} },
+    fetchElevenLabsTts(body, _text, options) {
+      ttsBody = body;
+      ttsOptions = options;
+      throw ttsFixtureStop;
+    },
+  },
+);
+const mediaFixture = { telnyxMediaSocket: { readyState: 1 }, streamId: 'fixture', transcript: [] };
+await assert.rejects(sendPhoneTts({ ...mediaFixture, staffVoiceQa: {} }, 'Rehearsal'), error => error === ttsFixtureStop);
+assert.equal(ttsBody.logProsody, false, 'Staff rehearsals must not write to prosody learning');
+assert.equal(ttsOptions.logSpokenOutput, false);
+await assert.rejects(sendPhoneTts(mediaFixture, 'Normal call'), error => error === ttsFixtureStop);
+assert.equal(ttsBody.logProsody, true, 'Regular call prosody behavior is preserved');
+assert.equal(ttsOptions.logSpokenOutput, true);
+
 const optOutSaves = [];
 for (const transcript of [
   'I never call anyone on Saturdays.',
@@ -221,7 +268,7 @@ assert.equal(retryWrites, 0, 'Unrelated speech must not retry an unconfirmed sav
 assert.equal(await optOutRuntime.beginTelnyxLiveOptOutSave(failedSession), true);
 assert.equal(retryWrites, 1, 'A repeated explicit caller request can retry a failed save');
 
-const staffPhone = '+12025550124';
+const staffPhone = '+12025551765';
 const qaCall = { id: 'staff-qa-call', phone: staffPhone, staffVoiceQa: true };
 let persistedQaReceipt = null;
 Object.assign(optOutRuntime, {
@@ -278,13 +325,31 @@ assert.equal(persistedQaReceipt.status, 'ended');
 assert.equal(persistedQaReceipt.leadId, undefined);
 
 const staffReply = await buildReply({
-  session: { phone: staffPhone, callId: qaCall.id, staffVoiceQa: { model: 'gemma' } },
+  session: { phone: staffPhone, callId: qaCall.id, staffVoiceQa: { model: 'gemma', phone: staffPhone } },
   transcript: 'Stop contacting me.',
   persistLiveOptOut: true,
 });
 assert(persistedQaReceipt.staffVoiceQaOptOutSavedAt);
 assert.match(staffReply.text, /saved the test opt-out/i);
 assert.doesNotMatch(staffReply.text, /\?/);
+let modelMessages;
+Object.assign(optOutRuntime, {
+  planStaffAvaPriceTurn, renderStaffAvaPriceRecall,
+  GEMINI_LIVE_MODEL: 'fixture-model',
+  runGeminiGenerateContent: async messages => {
+    modelMessages = messages;
+    return { ok: true, answer: 'PRICE 215000' };
+  },
+  fetch: () => assert.fail('The fixture must not reach a provider'),
+});
+const priceSession = { staffVoiceQa: { model: 'gemini', phone: staffPhone } };
+const rehearsal = transcript => buildReply({ session: priceSession, transcript, persistLiveOptOut: true });
+await rehearsal('My asking price is');
+await rehearsal('215,000.');
+assert.match((await rehearsal('Can you repeat my asking price? My unrelated note is private.')).text, /\$215,000/);
+assert.equal(modelMessages.at(-1).content, 'Repeat the latest asking price.');
+assert.equal(modelMessages.at(-2).content, 'My asking price is $215,000.');
+assert.doesNotMatch(JSON.stringify(modelMessages), /unrelated note/);
 
 const clock = Date.now();
 const mediaStart = sourceBetween("    if (event.event === 'start')", "    if (event.event === 'media' && event.media?.payload)", 'async function handleTelnyxDeepgramMediaSocket(');

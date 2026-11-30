@@ -270,8 +270,9 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Staff chat retains only the saved review's exact revision UUIDs in its citations.
   // Committed call opt-outs save independently of speech. Staff voice rehearsals
   // require an approved dispatch and keep their receipts outside seller records and learning.
+  // Staff price rehearsals assemble transcript fragments and verify recall against the saved turn without writing spoken text to shared diagnostics.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    'fed6a38a1becff750a2aeef5571a7c8148c67d2d821acbfedaf131254ef4cd56');
+    '824843513f209886672c56e201582659ac604f5c755be571b012da3f27a06a77');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

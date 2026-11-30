@@ -871,8 +871,11 @@ assert(
     /status:\s*'blocked'/.test(conversationRoutes) &&
     /parsed\.channel === 'sms'[\s\S]*reviewableSmsConsent[\s\S]*!manualOneToOneSend[\s\S]*forceApproval:\s*true/.test(
       conversationRoutes
+    ) &&
+    /verifiedSmsConsent: parsed\.channel === 'sms' && hasVerifiedConversationConsent\(consentStatus\)/.test(
+      conversationRoutes
     ),
-  'Conversation sends must hard-block denied consent, but manual one-to-one SMS may bypass reviewable-consent approval.'
+  'Conversation sends must hard-block denied consent and pass saved SMS consent into the dispatch policy.'
 );
 
 assert(

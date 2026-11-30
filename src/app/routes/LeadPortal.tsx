@@ -13,6 +13,7 @@ import '../../styles/fleet-context.css';
 import '../../styles/faster-triage.css';
 import { PbkDataSource } from '../../components/pbk/index';
 import { AvaLeadReviewCard } from '../components/leads/AvaLeadReviewCard';
+import { LeadEvidenceConfirmation } from '../components/leads/LeadEvidenceConfirmation';
 import { AvaAppointmentSetter } from '../components/leads/AvaAppointmentSetter';
 import { GhlLeadPipeline, type GhlPipeline } from '../components/leads/GhlLeadPipeline';
 import { LeadPortalContactability } from '../components/leads/LeadPortalContactability';
@@ -1245,6 +1246,13 @@ export function LeadPortal() {
                 onChange={(value) => updateDraft('bantNextStep', value)}
               />
             </div>
+          )}
+          {editOpen && draft && draftLeadId === leadId && (
+            <LeadEvidenceConfirmation
+              key={draftLeadId}
+              leadId={draftLeadId}
+              askingPrice={draft.askingPrice}
+            />
           )}
           <DialogFooter>
             <button

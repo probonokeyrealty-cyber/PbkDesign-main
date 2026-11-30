@@ -265,8 +265,9 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // The staff Analyzer review reads one exact Postgres lead and records a private evidence manifest.
   // Ava's price objection receipt records the exact skill decision and speech outcome.
   // The existing lead review reads the scoped receipt without starting provider actions.
+  // Staff confirmation adds only to the exact lead's evidence history.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    'cb53b31e914908f13a571018faf6b8413808bb2bb0b8d0db79da46b497ba7256');
+    'ee2182f4f8d1823cddba8e9d697820a49e7af4b06734f840c0d6e7acb65db5e2');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

@@ -169,6 +169,7 @@ import { createLiveConversationProjector, projectTelnyxSmsReceipt } from './conv
 import { ensureConversationSchema } from './conversation-schema.mjs';
 import { ensureSetterHandoffSchema, setterHandoffRequest } from './setter-handoffs.mjs';
 import { resolveLeadReviewEvidence } from './lead-review-evidence.mjs';
+import { leadEvidenceRequest } from './lead-evidence-capture.mjs';
 import { createConversationStore as createConversationStoreBase } from './conversation-store.mjs';
 import { captureRuntimeSourceWriteBinding, runtimeSourceWriteReturning, recordRuntimeSourceEvidence } from './runtime-source-evidence.mjs';
 import {
@@ -75379,6 +75380,30 @@ const server = createServer(async (request, response) => {
   try {
     if (shouldBlockForRuntimeStateBootstrap(request.method, pathname)) {
       sendRuntimeStateBootstrapUnavailable(response);
+      return;
+    }
+
+    const leadEvidenceMatch = matchPath(pathname, '/api/leads/:id/review-evidence');
+    if (leadEvidenceMatch) {
+      response.setHeader('Cache-Control', 'no-store');
+      const session = verifyTeamSessionToken(request.headers['x-pbk-team-token']);
+      try {
+        let leadId;
+        try { leadId = decodeURIComponent(leadEvidenceMatch.groups.id); } catch { leadId = ''; }
+        const method = request.method;
+        const result = await leadEvidenceRequest(getPgPool(), {
+          method, session, leadId,
+          body: session.ok && method === 'POST' ? await readBody(request) : undefined,
+        });
+        json(response, result.status, result.body);
+      } catch (error) {
+        const status = Number(error?.statusCode);
+        if (status === 400 || status === 413) {
+          json(response, status, { ok: false, error: 'Invalid evidence request.' });
+        } else {
+          json(response, 503, { ok: false, error: 'Saved lead evidence is temporarily unavailable.' });
+        }
+      }
       return;
     }
 

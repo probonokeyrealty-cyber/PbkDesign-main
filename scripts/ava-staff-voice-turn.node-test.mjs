@@ -1,7 +1,31 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isAvaStopContactRequest } from './ava-response-guard.mjs';
-import { createAvaStaffVoiceTurnBuffer } from './ava-staff-voice-turn.mjs';
+import { createAvaStaffVoiceTurnBuffer, planStaffAvaPriceTurn, renderStaffAvaPriceRecall } from './ava-staff-voice-turn.mjs';
+
+test('scheduling and unrelated remarks get a fixed rehearsal response', () => {
+  for (const line of ['Can you do 8 PM tomorrow?', 'What property are you calling about?', 'Schedule me Tuesday at 7']) {
+    const plan = planStaffAvaPriceTurn(line, 215000);
+    assert.equal(plan.type, 'redirect');
+    assert.equal(plan.price, 215000);
+    assert.doesNotMatch(plan.text, /8 PM|Tuesday|appointment|schedule/i);
+  }
+});
+
+test('recall accepts only a model token matching the latest price the caller supplied', () => {
+  let plan = planStaffAvaPriceTurn('My asking price is $230,000.');
+  assert.equal(plan.price, 230000);
+  plan = planStaffAvaPriceTurn('Actually, my asking price is $215,000.', plan.price);
+  assert.equal(plan.price, 215000);
+  plan = planStaffAvaPriceTurn('Can you repeat my corrected asking price?', plan.price);
+  assert.match(renderStaffAvaPriceRecall(plan, 'PRICE 215000').text, /\$215,000/);
+  assert.equal(renderStaffAvaPriceRecall(plan, 'PRICE 215000').verified, true);
+  for (const invalid of ['PRICE 230000', 'PRICE 215000. Can you do 8 PM?', 'Could you meet tomorrow?']) {
+    const result = renderStaffAvaPriceRecall(plan, invalid);
+    assert.equal(result.verified, false);
+    assert.doesNotMatch(result.text, /meet|tomorrow|8 PM|\$230,000/i);
+  }
+});
 
 function fixture() {
   const callbacks = new Map();

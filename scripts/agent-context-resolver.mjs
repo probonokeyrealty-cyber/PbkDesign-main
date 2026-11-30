@@ -13,6 +13,9 @@ const digest = value => createHash('sha256').update(JSON.stringify(value, (_key,
     : item
 ))).digest('hex');
 
+export const hashAnalyzerValue = digest;
+export const hashAnalyzerContext = context => digest(context);
+
 function parseDate(value) {
   const time = Date.parse(value);
   return Number.isFinite(time) ? new Date(time).toISOString() : null;
@@ -181,7 +184,7 @@ export function createAnalyzerContextStore(query) {
     const { contextId, workspaceId, leadId, surface, asOf, status, artifacts, gaps } = context;
     if (!['ready', 'partial'].includes(status)) throw new Error('Only authorized evidence reviews can be recorded.');
     const manifest = artifacts.map(({ fields: _fields, ...entry }) => entry);
-    const contextHash = digest(context);
+    const contextHash = hashAnalyzerContext(context);
     const result = await query(
       'INSERT INTO public.pbk_agent_context_snapshots ' +
       '(id, workspace_id, lead_id, surface, schema_version, resolved_by, as_of, status, manifest, gaps, context_hash) ' +
@@ -222,6 +225,10 @@ const gapLabels = {
   },
 };
 
+export function analyzerContextGapMessages(context) {
+  return [...new Set(context.gaps.map(({ kind, reason }) => gapLabels[kind]?.[reason]).filter(Boolean))];
+}
+
 export function summarizeAnalyzerContext(context) {
   const lines = context.status === 'unavailable' ? [] : ['Here is the Analyzer evidence saved for this lead.'];
   for (const item of context.artifacts) {
@@ -248,7 +255,7 @@ export function summarizeAnalyzerContext(context) {
       lines.push('• Saved Analyzer result from ' + item.observedAt.slice(0, 10) + ', ' + figures.join(', ') + version + '. The comp basis of this result is unverified.');
     }
   }
-  for (const label of new Set(context.gaps.map(({ kind, reason }) => gapLabels[kind]?.[reason]).filter(Boolean))) {
+  for (const label of analyzerContextGapMessages(context)) {
     lines.push(label);
   }
   return { answer: lines.join('\n\n'), artifactRefs: context.artifacts.map(({ fields: _fields, ...artifact }) => artifact) };

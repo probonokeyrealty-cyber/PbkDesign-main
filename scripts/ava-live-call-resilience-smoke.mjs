@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { classifyAvaLiveObjectionV2 } from './ava-live-turn-contract.mjs';
 import { summarizePhoneTurnTiming } from './ava-phone-latency.mjs';
+import { guardAvaResponse, isAvaStopContactRequest, resolveAvaOptOutSave } from './ava-response-guard.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -15,7 +16,7 @@ const checks = [
   {
     name: 'live spoken replies use guardAvaResponse before phone audio',
     pass:
-      /import\s+\{\s*guardAvaResponse\s*\}\s+from\s+['"]\.\/ava-response-guard\.mjs['"]/.test(source) &&
+      /import\s+\{[^}]*\bguardAvaResponse\b[^}]*\}\s+from\s+['"]\.\/ava-response-guard\.mjs['"]/.test(source) &&
       /function\s+guardTelnyxLiveSpokenReply\s*\(/.test(source) &&
       /guardTelnyxLiveSpokenReply\([^)]*\)/.test(source),
   },
@@ -98,6 +99,79 @@ function sourceBetween(startMarker, endMarker, afterMarker = '') {
   assert.ok(start >= 0 && end > start, `Missing source section: ${startMarker}`);
   return source.slice(start, end);
 }
+
+const optOutSaves = [];
+let finishDncWrite;
+const optOutRuntime = vm.createContext({
+  guardAvaResponse, isAvaStopContactRequest, resolveAvaOptOutSave,
+  normalizePhone: value => String(value || ''),
+  recordCallTrace: () => {},
+  handleEvent: (event, payload) => {
+    optOutSaves.push({ event, payload });
+    return new Promise(resolve => { finishDncWrite = resolve; });
+  },
+});
+const buildReply = vm.runInContext(`${sourceBetween(
+  'function beginTelnyxLiveOptOutSave(',
+  '  const intent = classifyAvaLiveObjectionV2(transcript).intent;',
+)}\n}\nbuildTelnyxLiveAvaReply`, optOutRuntime);
+const optOutSession = { phone: '+12025550123' };
+const preview = await buildReply({ session: optOutSession, transcript: 'Stop contacting me.' });
+assert.equal(preview.optOutSaved, false);
+assert.equal(optOutSaves.length, 0, 'Preview must not write to DNC');
+
+let repliedBeforeCommit = false;
+const liveReply = buildReply({ session: optOutSession, transcript: 'Stop contacting me.', persistLiveOptOut: true })
+  .then(result => { repliedBeforeCommit = true; return result; });
+await Promise.resolve();
+assert.equal(repliedBeforeCommit, false, 'Saved confirmation must wait for the DNC write');
+assert.equal(optOutSaves.length, 1);
+assert.equal(optOutSaves[0].event, 'dnc-add');
+assert.equal(optOutSaves[0].payload.phone, optOutSession.phone);
+finishDncWrite({ ok: true, entry: { phone: optOutSession.phone } });
+const savedReply = await liveReply;
+assert.equal(savedReply.optOutSaved, true);
+assert.match(savedReply.text, /saved your request/i);
+assert.doesNotMatch(savedReply.text, /\?/);
+const laterReply = await buildReply({ session: optOutSession, transcript: 'Are you still there?', persistLiveOptOut: true });
+assert.doesNotMatch(laterReply.text, /\?/);
+assert.equal(optOutSaves.length, 1, 'Later turns must not write the same opt-out again');
+
+optOutRuntime.handleEvent = async () => { throw Error('Database unavailable'); };
+const failedReply = await buildReply({ session: { phone: optOutSession.phone }, transcript: 'No more calls.', persistLiveOptOut: true });
+assert.equal(failedReply.optOutSaved, false);
+assert.match(failedReply.text, /could not confirm/i);
+assert.doesNotMatch(failedReply.text, /\?/);
+
+const staffPhone = '+12025550124';
+const qaCall = { id: 'staff-qa-call', phone: staffPhone };
+let persistedQaReceipt = null;
+Object.assign(optOutRuntime, {
+  AVA_STAFF_VOICE_QA_PHONE: staffPhone,
+  avaStaffVoiceQaPermits: new Map([
+    ['armed', { phone: staffPhone, model: 'gemma', expiresAt: Date.now() + 60_000 }],
+    ['expired', { phone: staffPhone, model: 'gemma', expiresAt: 0 }],
+  ]),
+  getCallById: id => id === qaCall.id ? qaCall : null,
+  upsertCall: (_state, call) => { persistedQaReceipt = call; },
+  persistState: async () => {},
+  isoNow: () => new Date().toISOString(),
+  state: {},
+  handleEvent: () => { assert.fail('Staff opt-out must not enter the production DNC lane'); },
+});
+const getStaffPermit = vm.runInContext(`(${sourceBetween('function getAvaStaffVoiceQaPermit(', 'const TOTP_REQUIRED')})`, optOutRuntime);
+assert.equal(getStaffPermit('armed', staffPhone).model, 'gemma');
+assert.equal(getStaffPermit('armed', '+12025550125'), null);
+assert.equal(getStaffPermit('expired', staffPhone), null);
+assert.equal(getStaffPermit('unknown', staffPhone), null);
+const staffReply = await buildReply({
+  session: { phone: staffPhone, callId: qaCall.id, staffVoiceQa: { model: 'gemma' } },
+  transcript: 'Stop contacting me.',
+  persistLiveOptOut: true,
+});
+assert(persistedQaReceipt.staffVoiceQaOptOutSavedAt);
+assert.match(staffReply.text, /saved the test opt-out/i);
+assert.doesNotMatch(staffReply.text, /\?/);
 
 const clock = Date.now();
 const mediaStart = sourceBetween("    if (event.event === 'start')", "    if (event.event === 'media' && event.media?.payload)", 'async function handleTelnyxDeepgramMediaSocket(');

@@ -267,8 +267,9 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // The existing lead review reads the scoped receipt without starting provider actions.
   // Staff confirmation adds only to the exact lead's evidence history.
   // Scenario evidence binds to the durable profile after a concurrent insert.
+  // Staff chat retains only the saved review's exact revision UUIDs in its citations.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '33daaa28bfd89ecc1964391d92d6c3395642b49a8ef072604e92626e3c6b5181');
+    'ba935697ddcdbcb78ba72ece46e342097812b1636898826a8a26acf24a80f7a6');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

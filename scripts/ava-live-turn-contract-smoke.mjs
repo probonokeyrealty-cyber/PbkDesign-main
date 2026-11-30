@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-import { guardAvaResponse } from './ava-response-guard.mjs';
+import { guardAvaResponse, isAvaStopContactRequest } from './ava-response-guard.mjs';
 
 import {
   AVA_LIVE_TURN_CONTRACT_REVISION,
@@ -451,6 +451,8 @@ const buildPhoneReply = vm.runInNewContext(
   '(' + bridge.slice(entryStart, boundaryEnd) + 'throw new Error("Unexpected phone reply fallback"); })',
   {
     classifyAvaLiveObjectionV2,
+    guardAvaResponse,
+    isAvaStopContactRequest,
     buildAvaLiveTurnContract,
     applyAvaLiveTurnContractToSession,
     isAvaFocusedCoachingIntent,
@@ -502,7 +504,8 @@ const optOutReply = await buildPhoneReply({
   transcript: "Don't call again. I won't pay any upfront fees.",
   session: fictionalSession,
 });
-assert.equal(optOutReply.replyMode, 'fast_local_stop_contact');
+assert.equal(optOutReply.replyMode, 'stop_contact');
+assert.match(optOutReply.text, /could not confirm/i);
 assert(!optOutReply.text.includes('?'));
 
 console.log(

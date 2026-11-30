@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { test } from '@jest/globals';
-import { appendAssistantMessage, normalizeAssistantSession } from './ava-assistant-chat.mjs';
+import { appendAssistantMessage, buildAssistantPrompt, normalizeAssistantSession, summarizeAvaSavedLeadReview } from './ava-assistant-chat.mjs';
 
 const source = readFileSync(new URL('./openclaw-local-server.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const explanation = `${'Here is a useful explanation with a concrete example. '.repeat(70)}\n\nFinal detail: preserve the complete ending.`;
@@ -45,6 +45,42 @@ test('follow-up context retains the end of a detailed assistant answer', () => {
   assert.equal(normalizeAssistantSession(session).history[0].content, explanation);
   const redacted = appendAssistantMessage({}, 'assistant', `${explanation} sk-proj-abcdefghijklmnopqrst`);
   assert.match(redacted.history[0].content, /\[redacted-secret\]$/);
+});
+
+test('staff review keeps saved evidence UUIDs in citations while removing unrelated IDs', () => {
+  const priceId = '12345678-1234-4234-8234-4000000000ab';
+  const authorityId = '23456789-2345-4345-9345-4000000000cd';
+  const unrelatedId = '34567890-3456-4456-a456-4000000000ef';
+  const { answer, toolResult } = summarizeAvaSavedLeadReview({
+    leadId: 'synthetic',
+    nextStep: { title: 'Review contact records', detail: 'Verify consent.' },
+    evidence: {
+      property: { recorded: true },
+      qualification: { missing: ['authority'] },
+      underwriting: { recorded: true },
+      leadReview: {
+        askingPrice: { status: 'confirmed', value: 164500, revision: { id: priceId, recordedAt: '2026-11-30T00:00:00Z' } },
+        authority: { status: 'unresolved', revision: { id: authorityId } },
+      },
+    },
+  });
+  const context = fixture();
+  const input = `${answer} Other reference (revision ${unrelatedId}). Raw reference ${priceId}.`;
+  const reply = context.normalizeAvaAssistantAnswer(input, toolResult);
+  assert.ok(reply.includes(`$164,500 (staff verified 2026-11-30, revision ${priceId})`));
+  assert.ok(reply.includes(`authority is unresolved (revision ${authorityId})`));
+  assert.ok(!reply.includes(unrelatedId));
+  assert.ok(!reply.includes(`Raw reference ${priceId}`));
+  assert.ok(!context.normalizeAvaAssistantAnswer(input).includes(priceId));
+  assert.ok(!context.sanitizeAvaSpokenOutput(input).includes(priceId));
+  const stored = appendAssistantMessage({}, 'assistant', reply);
+  assert.match(stored.history[0].content, /revision on file/);
+  assert.ok(!stored.history[0].content.includes(priceId));
+  assert.ok(!stored.history[0].content.includes(authorityId));
+  const prompt = buildAssistantPrompt({ history: [{ role: 'assistant', content: reply }] });
+  assert.ok(prompt.includes('$164,500'));
+  assert.ok(!prompt.includes(priceId));
+  assert.ok(!prompt.includes(authorityId));
 });
 
 test('a long generated explanation retains its complete tail beyond the old 64000-character history cutoff', () => {

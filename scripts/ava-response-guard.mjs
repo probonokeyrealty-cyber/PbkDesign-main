@@ -7,6 +7,21 @@ const FALSE_URGENCY_PATTERN =
 const LEGAL_TAX_RISK_PATTERN =
   /\b(?:you do not need (?:an? )?(?:lawyer|attorney|cpa)|don't need (?:an? )?(?:lawyer|attorney|cpa)|ignore (?:your )?(?:lawyer|attorney|cpa)|(?:give|provide|offer)\s+(?:legal|tax)\s+advice|tax advice|legal advice)\b/gi;
 const MONEY_PATTERN = /\$?\b(\d{2,3}(?:,\d{3})+|\d{5,7})(?:\.\d{1,2})?\b/g;
+const STOP_CONTACT_PATTERN = /\b(?:stop\s+(?:calling|contacting|texting|messaging)|(?:do not|don't|never)\s+(?:call|contact|text|message|reach out)|remove me|unsubscribe|take me off|leave me alone|no further contact|no more (?:calls|texts|messages|contact))\b/i;
+const OPT_OUT_SAVED_CLAIM = /\b(?:(?:removed|unsubscribed|blocked|opted)\s+you\b|(?:saved|processed|recorded|logged|honored)\s+(?:your\s+)?(?:opt[- ]?out|(?:stop[- ]contact|do[- ]not[- ]contact)\s+request|request\s+to\s+(?:stop|be removed))|(?:you're|you are|you've been|you have been)\s+(?:off\s+(?:our|the)\s+list|removed|unsubscribed|opted out|on\s+(?:our|the)\s+do[- ]not[- ]contact\s+list))\b/i;
+
+export function isAvaStopContactRequest(transcript = '') {
+  return STOP_CONTACT_PATTERN.test(clean(transcript).replace(/[’‘]/g, "'"));
+}
+
+export async function resolveAvaOptOutSave(saveOptOut) {
+  if (typeof saveOptOut !== 'function') return false;
+  try {
+    return (await saveOptOut()) === true;
+  } catch {
+    return false;
+  }
+}
 
 function clean(value = '') {
   return String(value || '').replace(/\s+/g, ' ').trim();
@@ -82,12 +97,25 @@ export function guardAvaResponse(input = {}) {
   const evidence = input.evidence && typeof input.evidence === 'object' ? input.evidence : {};
   const phase = String(input.phase || input.state?.phase || '').trim().toLowerCase();
 
-  if (input.shouldStopContact === true || /\b(?:stop calling|do not call|don't call|remove me|unsubscribe|take me off)\b/i.test(transcript)) {
+  if (input.shouldStopContact === true || isAvaStopContactRequest(transcript)) {
     return guardResult({
       result: 'blocked',
       blocked: true,
       reasons: ['stop_contact_boundary'],
-      answer: "I understand. We'll stop contacting you. Thank you for letting me know.",
+      answer: input.optOutSaved === true
+        ? input.staffVoiceQa
+          ? 'I’ve saved the test opt-out. Goodbye.'
+          : 'I’ve saved your request to stop contact. Goodbye.'
+        : 'I understand you want us to stop contacting you. I could not confirm that the request was saved. Goodbye.',
+    });
+  }
+
+  if (OPT_OUT_SAVED_CLAIM.test(originalAnswer.replace(/[’‘]/g, "'"))) {
+    return guardResult({
+      result: 'blocked',
+      blocked: true,
+      reasons: ['unverified_opt_out_claim'],
+      answer: 'I could not confirm that an opt-out was saved.',
     });
   }
 

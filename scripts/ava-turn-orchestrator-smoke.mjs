@@ -37,8 +37,29 @@ const stopGuard = guardAvaResponse({
 assert.equal(stopGuard.result, 'blocked');
 assert.equal(stopGuard.blocked, true);
 assert(stopGuard.reasons.includes('stop_contact_boundary'));
-assert.match(stopGuard.answer, /stop contacting/i);
+assert.match(stopGuard.answer, /could not confirm/i);
 assert.doesNotMatch(stopGuard.answer, /offer|tomorrow/i);
+
+for (const transcript of [
+  'Please stop contacting me.',
+  'Do not call, text, or contact me again.',
+  'No more calls or texts.',
+  'Don’t text me again.',
+  'Remove me from your list.',
+]) {
+  const candidate = "I've already removed you. Would you like a callback?";
+  const unconfirmed = guardAvaResponse({ transcript, answer: candidate });
+  assert.match(unconfirmed.answer, /could not confirm/i, transcript);
+  assert.doesNotMatch(unconfirmed.answer, /already removed|callback|\?/i, transcript);
+  const saved = guardAvaResponse({ transcript, answer: candidate, optOutSaved: true });
+  assert.match(saved.answer, /saved your request/i, transcript);
+  assert.doesNotMatch(saved.answer, /callback|\?/i, transcript);
+}
+
+assert.doesNotMatch(guardAvaResponse({
+  transcript: 'Goodbye.',
+  answer: "I've removed you from our contact list.",
+}).answer, /removed you/i);
 
 const repeatGuard = guardAvaResponse({
   answer: 'What number would feel fair to you?',

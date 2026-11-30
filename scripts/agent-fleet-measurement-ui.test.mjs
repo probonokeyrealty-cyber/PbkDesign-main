@@ -34,6 +34,7 @@ const fleet = loadFunctions(
     'formatAgentHealthTimestamp',
     'formatAgentLatency',
     'getAgentReadiness',
+    'describeAgentReadinessBlocker',
     'getAgentHealthFacts',
   ],
   {
@@ -91,9 +92,26 @@ test('Ava failure-only measurement overrides healthy heartbeats and probe latenc
   assert.equal(result.latencyLabel, '6.5s p95');
   assert.equal(result.latencyDetail, '7 samples; 2.5s budget');
   assert.equal(result.readiness.label, 'Latency over budget');
-  assert.match(result.readinessDetail, /dataFreshness not ready/);
-  assert.match(result.readinessDetail, /fleetReadiness not ready/);
+  assert.match(result.readinessDetail, /Fresh saved lead or call evidence is missing/);
+  assert.match(result.readinessDetail, /The shared lead context has not passed its readiness checks/);
   assert.equal(result.readiness.state, 'degraded');
+});
+
+test('evidence gaps explain what would verify the workflow without changing readiness', () => {
+  const blockers = ['latency_not_sampled', 'last_success_missing', 'dataFreshness_not_ready', 'fleetReadiness_not_ready'];
+  const missing = facts(measurement({ blockers, metrics: { latencySamples: 0 } }));
+  assert.equal(missing.readiness.state, 'local');
+  assert.match(missing.readinessDetail, /Verified timing evidence is incomplete/);
+  assert.match(missing.readinessDetail, /No verified successful run/);
+  assert.equal(missing.readiness.nextStep, 'Review a completed run for a verified result and timing evidence.');
+
+  const timed = facts(measurement({ blockers: blockers.slice(1), metrics: { latencySamples: 1, latencyP95Ms: 100 } }));
+  assert.equal(timed.readiness.state, 'local');
+  assert.equal(timed.readiness.nextStep, 'Review a completed run for a verified result.');
+
+  const context = facts(measurement({ blockers: blockers.slice(2) }));
+  assert.equal(context.readiness.state, 'local');
+  assert.equal(context.readiness.nextStep, 'Check that the workflow used current evidence from the saved lead or call.');
 });
 
 test('missing measurements never promote heartbeat, checkedAt, or call prose to success', () => {

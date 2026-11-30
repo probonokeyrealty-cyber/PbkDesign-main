@@ -790,14 +790,37 @@ function getAgentReadiness(agent: FleetAgent, healthProbe?: AgentHealthProbe): {
       nextStep: 'Review the latency samples and budget before relying on this agent for time-sensitive work.',
     };
   }
+  let nextStep = 'Review the evidence gaps below and collect a verified result from the affected workflow.';
+  if (!capability) {
+    nextStep = 'Check whether the system is connected and whether a readiness snapshot is available.';
+  } else if (blockers.includes('latency_not_sampled')) {
+    nextStep = 'Review a completed run for a verified result and timing evidence.';
+  } else if (blockers.includes('last_success_missing')) {
+    nextStep = 'Review a completed run for a verified result.';
+  } else if (blockers.includes('dataFreshness_not_ready')) {
+    nextStep = 'Check that the workflow used current evidence from the saved lead or call.';
+  }
   return {
     state: 'local',
     missingTools,
     label: capability ? 'More evidence needed' : 'Readiness data unavailable',
-    nextStep: capability
-      ? 'Review the evidence gaps below and collect a verified result from the affected workflow.'
-      : 'Check whether the system is connected and whether a readiness snapshot is available.',
+    nextStep,
   };
+}
+
+function describeAgentReadinessBlocker(blocker: string) {
+  switch (blocker) {
+    case 'latency_not_sampled':
+      return 'Verified timing evidence is incomplete.';
+    case 'last_success_missing':
+      return 'No verified successful run is recorded.';
+    case 'dataFreshness_not_ready':
+      return 'Fresh saved lead or call evidence is missing.';
+    case 'fleetReadiness_not_ready':
+      return 'The shared lead context has not passed its readiness checks.';
+    default:
+      return `${blocker.replace(/[:_]/g, ' ')}.`;
+  }
 }
 
 function getAgentHealthFacts({
@@ -837,7 +860,7 @@ function getAgentHealthFacts({
         ? 'tools unknown'
         : '',
     readinessDetail:
-      capability?.blockers?.map((blocker) => blocker.replace(/[:_]/g, ' ')).join('; ') ||
+      capability?.blockers?.map(describeAgentReadinessBlocker).join(' ') ||
       (missingTools.length
         ? `${missingTools.length} tool gap${missingTools.length === 1 ? '' : 's'}`
         : ''),

@@ -173,7 +173,7 @@ assert(
   'Ava Chat must render screenshots and structured sidecar results inline.'
 );
 assert(
-  /showUiToast\(\{[\s\S]*title: result\.result[\s\S]*releaseSubmit\(\);[\s\S]*Promise\.allSettled/.test(
+  /const awaitingApproval = result\.result === .queued_for_approval.;\s*showUiToast\(\{[^}]*title: awaitingApproval[^}]*\}\);\s*releaseSubmit\(\);\s*const refreshResults = await Promise\.allSettled/.test(
     avaChat
   ),
   'A successful queue response must be acknowledged before non-critical refresh work.'

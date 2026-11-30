@@ -81,7 +81,7 @@ if (process.argv.includes('--seed-staging') || process.argv.includes('--seed-exi
       assert.doesNotMatch(answer, /180,000|qa-authority-v1/);
     } else {
       assert.equal(evidence.authority.revision.id, 'qa-authority-v1');
-      assert.match(answer, /Who needs to approve the sale, and who can sign/);
+      assert.match(answer, /Who is involved in deciding whether to sell, and who has final say/);
       assert.doesNotMatch(answer, /165,000|qa-asking-price-v2/);
     }
     if (snapshots.has(leadId)) assert.deepEqual(evidence, snapshots.get(leadId));

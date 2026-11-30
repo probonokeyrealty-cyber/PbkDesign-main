@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveLeadReviewEvidence } from './lead-review-evidence.mjs';
+import { runAvaMissionController } from './ava-mission-controller.mjs';
 import { summarizeAvaSavedLeadReview } from './ava-assistant-chat.mjs';
 
 const a = 'pbk-qa-ava-specialist-links-mwu2qwk1';
@@ -23,15 +24,26 @@ const review = (leadId) => summarizeAvaSavedLeadReview({
   nextStep: { title: 'Review saved lead', detail: 'Check the saved evidence.' },
 });
 
-test('A → B → A uses only the open lead and cites its current revision', () => {
+test('A → B → A uses only the open lead and cites its current revision', async () => {
   const first = review(a);
   assert.equal(first.toolResult.evidence.leadReview.askingPrice.revision.id, 'price-v2');
   assert.match(first.answer, /\$165,000.*price-v2/);
   assert.doesNotMatch(first.answer, /180,000|authority-v1/);
   const second = review(b);
   assert.match(second.answer, /authority-v1/);
-  assert.match(second.answer, /Who needs to approve the sale, and who can sign/);
+  assert.match(second.answer, /Who is involved in deciding whether to sell, and who has final say/);
   assert.doesNotMatch(second.answer, /165,000|price-v2/);
+  const mission = await runAvaMissionController({
+    text: 'Review this lead.',
+    leadId: b,
+    assistantIntent: { intent: 'saved_lead_review', readOnly: true },
+    assistantPlan: { action: 'tool_plan', usedIntent: 'saved_lead_review', toolPlan: {
+      toolName: 'getSavedLeadReview', providerWrite: false, params: { leadId: b },
+    } },
+    answer: second.answer,
+    toolResult: second.toolResult,
+  });
+  assert.equal(mission.controlEnvelope.decision, 'allow');
   assert.deepEqual(review(a), first);
   assert.equal(first.toolResult.writeMode, 'read_only');
 });

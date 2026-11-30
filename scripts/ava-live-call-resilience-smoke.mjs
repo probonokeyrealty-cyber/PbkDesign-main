@@ -143,6 +143,36 @@ assert.equal(failedReply.optOutSaved, false);
 assert.match(failedReply.text, /could not confirm/i);
 assert.doesNotMatch(failedReply.text, /\?/);
 
+const staffPhone = '+12025550124';
+const qaCall = { id: 'staff-qa-call', phone: staffPhone };
+let persistedQaReceipt = null;
+Object.assign(optOutRuntime, {
+  AVA_STAFF_VOICE_QA_PHONE: staffPhone,
+  avaStaffVoiceQaPermits: new Map([
+    ['armed', { phone: staffPhone, model: 'gemma', expiresAt: Date.now() + 60_000 }],
+    ['expired', { phone: staffPhone, model: 'gemma', expiresAt: 0 }],
+  ]),
+  getCallById: id => id === qaCall.id ? qaCall : null,
+  upsertCall: (_state, call) => { persistedQaReceipt = call; },
+  persistState: async () => {},
+  isoNow: () => new Date().toISOString(),
+  state: {},
+  handleEvent: () => { assert.fail('Staff opt-out must not enter the production DNC lane'); },
+});
+const getStaffPermit = vm.runInContext(`(${sourceBetween('function getAvaStaffVoiceQaPermit(', 'const TOTP_REQUIRED')})`, optOutRuntime);
+assert.equal(getStaffPermit('armed', staffPhone).model, 'gemma');
+assert.equal(getStaffPermit('armed', '+12025550125'), null);
+assert.equal(getStaffPermit('expired', staffPhone), null);
+assert.equal(getStaffPermit('unknown', staffPhone), null);
+const staffReply = await buildReply({
+  session: { phone: staffPhone, callId: qaCall.id, staffVoiceQa: { model: 'gemma' } },
+  transcript: 'Stop contacting me.',
+  persistLiveOptOut: true,
+});
+assert(persistedQaReceipt.staffVoiceQaOptOutSavedAt);
+assert.match(staffReply.text, /saved the test opt-out/i);
+assert.doesNotMatch(staffReply.text, /\?/);
+
 const clock = Date.now();
 const mediaStart = sourceBetween("    if (event.event === 'start')", "    if (event.event === 'media' && event.media?.payload)", 'async function handleTelnyxDeepgramMediaSocket(');
 assert.match(mediaStart, /session\.telnyxMediaCodec = normalizeTelnyxMediaCodec\([\s\S]*?\);\s*void openTelnyxDeepgram\(\)/,

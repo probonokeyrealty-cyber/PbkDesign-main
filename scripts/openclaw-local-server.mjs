@@ -728,6 +728,15 @@ const SKILL_MANAGER_SESSION_SHA256 = String(process.env.PBK_SKILL_MANAGER_SESSIO
 const TEAM_SESSION_TTL_MS = Math.max(5 * 60 * 1000, Number(process.env.PBK_TEAM_SESSION_TTL_MS || 8 * 60 * 60 * 1000));
 const TEAM_APPROVAL_LIMIT = Math.max(1, Number(process.env.PBK_TEAM_APPROVAL_LIMIT || 150000));
 const OPERATOR_PHONE = normalizePhone(process.env.PBK_OPERATOR_PHONE || HUMAN_AGENT_PHONE || '');
+const AVA_STAFF_VOICE_QA_PHONE = normalizePhone(process.env.PBK_AVA_STAFF_VOICE_QA_PHONE || '');
+const AVA_STAFF_VOICE_QA_MODELS = new Set(['gemini', 'gemma']);
+const avaStaffVoiceQaPermits = new Map();
+
+function getAvaStaffVoiceQaPermit(commandId, phone) {
+  const permit = avaStaffVoiceQaPermits.get(commandId);
+  return permit && permit.expiresAt > Date.now() && phone &&
+    phone === AVA_STAFF_VOICE_QA_PHONE && phone === permit.phone ? permit : null;
+}
 const TOTP_REQUIRED = /^(1|true|yes)$/i.test(String(process.env.PBK_TOTP_REQUIRED || '').trim());
 const TOTP_SECRET = String(process.env.PBK_TOTP_SECRET || '').trim();
 const TOTP_WINDOW = Math.max(0, Math.min(3, Number(process.env.PBK_TOTP_WINDOW || 1)));
@@ -60260,6 +60269,14 @@ const toolHandlers = {
 
     if (telnyxMeta.voiceReady && fromNumber) {
       const webhookUrl = getTelnyxWebhookUrl(params);
+      const staffVoiceQa = getAvaStaffVoiceQaPermit(params.commandId, phone);
+      if (params.staffVoiceQaRequired === true && !staffVoiceQa) {
+        return { ok: false, result: 'staff_voice_qa_permit_expired' };
+      }
+      if (staffVoiceQa && (Array.isArray(params.to) || staffVoiceQa.callId ||
+        !getTelnyxDeepgramStreamUrl() || !TELNYX_MEDIA_STREAM_TOKEN)) {
+        return { ok: false, result: 'staff_voice_qa_unavailable' };
+      }
       const requestPayload = {
         connection_id: params.connectionId || TELNYX_CONNECTION_ID,
         from: fromNumber,
@@ -60271,6 +60288,7 @@ const toolHandlers = {
           address: context.address,
           phone,
           actor: params.actor || 'ava-acquisition-v3',
+          ...(staffVoiceQa ? { staffVoiceQaCommandId: params.commandId } : {}),
           streamBidirectionalMode: getTelnyxBidirectionalMediaParams().stream_bidirectional_mode || '',
         }),
       };
@@ -60328,6 +60346,7 @@ const toolHandlers = {
       }
 
       const providerCall = telnyxResponse.body?.data || {};
+      if (staffVoiceQa && providerCall.call_control_id) staffVoiceQa.callId = providerCall.call_control_id;
       const completedBeforeAcknowledgement = state.calls.find((item) =>
         item.verifiedTelnyxCompletion?.callId &&
         item.verifiedTelnyxCompletion.callId === providerCall.call_control_id
@@ -72007,6 +72026,7 @@ function guardTelnyxLiveSpokenReply(reply = {}, { session = {}, contextCall = nu
     query: transcript,
     shouldStopContact: reply.replyMode === 'stop_contact',
     optOutSaved: reply.optOutSaved === true,
+    staffVoiceQa: Boolean(session.staffVoiceQa),
     phase: activeTurnContract?.phase || session.goalInference?.phase || '',
     authorityKnown: hasAvaLiveAuthorityEvidence(session, contextCall, reply),
     evidence: {
@@ -72675,6 +72695,13 @@ function beginTelnyxLiveOptOutSave(session, contextCall) {
   if (session.liveOptOutSave) return session.liveOptOutSave;
   const phone = normalizePhone(session.phone || contextCall?.phone || '');
   session.liveOptOutSave = resolveAvaOptOutSave(/^\+[1-9]\d{7,14}$/.test(phone) ? async () => {
+    if (session.staffVoiceQa) {
+      const call = getCallById(session.callId);
+      if (!call || normalizePhone(call.phone) !== AVA_STAFF_VOICE_QA_PHONE) return false;
+      upsertCall(state, { ...call, staffVoiceQaOptOutSavedAt: isoNow() });
+      await persistState(state);
+      return true;
+    }
     const result = await handleEvent('dnc-add', {
       phone,
       source: 'call-opt-out',
@@ -72685,15 +72712,50 @@ function beginTelnyxLiveOptOutSave(session, contextCall) {
   return session.liveOptOutSave;
 }
 
+async function buildAvaStaffVoiceQaReply(session, transcript) {
+  const messages = [{
+    role: 'system',
+    content: 'You are Ava in a PBK staff-only voice rehearsal. Reply naturally in one or two short sentences. Recall the latest corrected asking price if asked. Never claim any record was updated and do not make an offer. Output spoken words only.',
+  }, ...(session.staffVoiceQaHistory || []), { role: 'user', content: transcript }];
+  const mode = session.staffVoiceQa.model;
+  let text = '';
+  try {
+    if (mode === 'gemini') {
+      const result = await runGeminiGenerateContent(messages, {
+        model: GEMINI_LIVE_MODEL, responseFormat: 'text', maxTokens: 128, retryAttempts: 0,
+        attemptTimeoutMs: 2500,
+      });
+      if (result.ok) text = result.answer;
+    } else if (mode === 'gemma') {
+      const response = await fetch('https://api.telnyx.com/v2/ai/chat/completions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${TELNYX_API_KEY}`, 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(2500),
+        body: JSON.stringify({ model: 'google/gemma-4-31B-it', service_tier: 'priority', temperature: 0.2, max_tokens: 128, messages }),
+      });
+      if (response.ok) text = (await response.json()).choices?.[0]?.message?.content || '';
+    }
+  } catch {
+    // A failed sample must not silently fall back to the other contender.
+  }
+  const normalized = sanitizeAvaSpokenOutput(text);
+  session.staffVoiceQaHistory = [...messages.slice(1), ...(normalized ? [{ role: 'assistant', content: normalized }] : [])].slice(-12);
+  return {
+    text: normalized || 'The test reply did not complete.',
+    replyMode: `staff_voice_qa_${mode}${normalized ? '' : '_failed'}`,
+  };
+}
+
 async function buildTelnyxLiveAvaReply({ session = {}, transcript = '', contextCall = null, persistLiveOptOut = false, onPriceObjectionDecision } = {}) {
   if (isAvaStopContactRequest(transcript) || (persistLiveOptOut && session.liveOptOutSave)) {
     const optOutSaved = persistLiveOptOut && await beginTelnyxLiveOptOutSave(session, contextCall);
     return {
-      text: guardAvaResponse({ shouldStopContact: true, optOutSaved }).answer,
+      text: guardAvaResponse({ shouldStopContact: true, optOutSaved, staffVoiceQa: Boolean(session.staffVoiceQa) }).answer,
       replyMode: 'stop_contact',
       optOutSaved,
     };
   }
+  if (persistLiveOptOut && session.staffVoiceQa) return buildAvaStaffVoiceQaReply(session, transcript);
   const intent = classifyAvaLiveObjectionV2(transcript).intent;
   if (isAvaFocusedCoachingIntent(intent)) {
     const turnContract = buildAvaLiveTurnContract({ session, transcript, contextCall });
@@ -74925,6 +74987,15 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
       session.leadName = getSpokenLeadName(clientState.leadName || session.leadName);
       session.address = clientState.address || session.address;
       session.phone = normalizePhone(clientState.phone || session.phone);
+      const staffVoiceQa = getAvaStaffVoiceQaPermit(clientState.staffVoiceQaCommandId, session.phone);
+      if (staffVoiceQa && session.callId && (!staffVoiceQa.callId || staffVoiceQa.callId === session.callId)) {
+        staffVoiceQa.callId = session.callId;
+        session.staffVoiceQa = staffVoiceQa;
+      } else if (clientState.staffVoiceQaCommandId) {
+        session.avaReplySuppressed = true;
+        socket.close(1008, 'Staff voice QA unavailable');
+        return;
+      }
       session.leadSource = clientState.leadSource || session.leadSource;
       session.telnyxAiAssistantStarted = Boolean(clientState.telnyxAiAssistantStarted || session.telnyxAiAssistantStarted);
       session.mediaPlaybackMode = clientState.streamBidirectionalMode || event.start?.stream_bidirectional_mode || event.start?.streamBidirectionalMode || session.mediaPlaybackMode || '';
@@ -82390,7 +82461,27 @@ const server = createServer(async (request, response) => {
 
     if (request.method === 'POST' && matchesPath(pathname, ['/api/operator/call', '/api/ava/call-operator'])) {
       const body = await readBody(request);
-      const routeTool = await executeRouteToolHandler('pbk_call_operator', body, 'operator-call-route');
+      let callParams = body;
+      if (Object.hasOwn(body, 'staffVoiceQaModel')) {
+        const phone = normalizePhone(body.phone || '');
+        const model = body.staffVoiceQaModel;
+        if (!AVA_STAFF_VOICE_QA_MODELS.has(model) || !phone || phone !== AVA_STAFF_VOICE_QA_PHONE || !phone.endsWith('1765')) {
+          json(response, 400, { ok: false, result: 'staff_voice_qa_destination_or_model_denied' });
+          return;
+        }
+        const now = Date.now();
+        for (const [key, permit] of avaStaffVoiceQaPermits) {
+          if (permit.expiresAt <= now) avaStaffVoiceQaPermits.delete(key);
+        }
+        const commandId = randomUUID();
+        avaStaffVoiceQaPermits.set(commandId, { phone, model, expiresAt: now + 15 * 60_000, callId: '' });
+        callParams = {
+          phone, commandId, staffVoiceQaRequired: true, forceApproval: true, streamSentiment: true, streamCodec: 'PCMA',
+          leadName: 'PBK staff voice QA', address: 'Internal voice rehearsal', timeLimitSecs: 180,
+          reason: `Staff-only Ava voice rehearsal (${model})`,
+        };
+      }
+      const routeTool = await executeRouteToolHandler('pbk_call_operator', callParams, 'operator-call-route');
       json(response, getRouteToolStatusCode(routeTool, { failureStatus: 409 }), buildRouteToolResponse(routeTool));
       return;
     }

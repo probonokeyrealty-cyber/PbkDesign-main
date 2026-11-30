@@ -103,7 +103,9 @@ export function guardAvaResponse(input = {}) {
       blocked: true,
       reasons: ['stop_contact_boundary'],
       answer: input.optOutSaved === true
-        ? 'I’ve saved your request to stop contact. Goodbye.'
+        ? input.staffVoiceQa
+          ? 'I’ve saved the test opt-out. Goodbye.'
+          : 'I’ve saved your request to stop contact. Goodbye.'
         : 'I understand you want us to stop contacting you. I could not confirm that the request was saved. Goodbye.',
     });
   }

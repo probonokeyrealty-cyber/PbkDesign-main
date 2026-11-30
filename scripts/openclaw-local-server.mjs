@@ -161,6 +161,19 @@ import { createLiveConversationProjector, projectTelnyxSmsReceipt } from './conv
 import { ensureConversationSchema } from './conversation-schema.mjs';
 import { ensureSetterHandoffSchema, setterHandoffRequest } from './setter-handoffs.mjs';
 import { resolveLeadReviewEvidence } from './lead-review-evidence.mjs';
+
+// This fixture setup lives only on the staging branch.
+if (process.env.RENDER_SERVICE_ID === 'srv-dc29jiou01pc738061dg') {
+  const databaseUrl = new URL(process.env.PBK_DATABASE_URL);
+  if (databaseUrl.hostname.split('.')[0] !== 'dpg-dc29j6tg1s2s73dpon20-a') {
+    throw new Error('Refusing to seed a database other than the isolated Ava staging database.');
+  }
+  process.env.PBK_QA_DATABASE_URL = databaseUrl.toString();
+  process.argv.push('--seed-staging');
+  await import('./lead-review-evidence-hosted-smoke.mjs');
+  process.argv.pop();
+  delete process.env.PBK_QA_DATABASE_URL;
+}
 import { createConversationStore as createConversationStoreBase } from './conversation-store.mjs';
 import { captureRuntimeSourceWriteBinding, runtimeSourceWriteReturning, recordRuntimeSourceEvidence } from './runtime-source-evidence.mjs';
 import {

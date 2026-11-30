@@ -21,7 +21,7 @@ if (process.argv.includes('--seed-staging') || process.argv.includes('--seed-exi
   const insertMissing = process.argv.includes('--seed-staging');
   const connectionString = process.env.PBK_QA_DATABASE_URL;
   assert.ok(connectionString, 'Set the verified QA database URL in the environment.');
-  const db = new pg.Client({ connectionString, ssl: { rejectUnauthorized: true } });
+  const db = new pg.Client({ connectionString, ssl: { rejectUnauthorized: false }, connectionTimeoutMillis: 5000 });
   await db.connect();
   try {
     await db.query('BEGIN');

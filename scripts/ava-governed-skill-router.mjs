@@ -33,6 +33,7 @@ export function readGovernedAnalyzerEvidence({
       || !Number.isFinite(run.repairsMid) || run.repairsMid < 0) return null;
   return {
     leadId,
+    ...(run.id ? { analyzerRunId: String(run.id) } : {}),
     recordedAt: run.createdAt,
     targetOffer: run.targetOffer,
     repairEstimate: run.repairsMid,
@@ -410,11 +411,40 @@ export function buildGovernedSkillNextMove(selection = {}) {
   };
 }
 
+function buildPriceObjectionDecision(skills, scored, selected, context) {
+  const leadId = String(context.leadId || '').trim();
+  const turn = classifyAvaLiveObjectionV2(String(context.sellerLine || ''));
+  if (!leadId || !['price_too_low', 'competing_offer'].includes(turn.objection)) return null;
+
+  const isPriceSkill = (skill) => Boolean(skill?.versionId) &&
+    normalize(skill.source) === 'skill_governance' &&
+    ['active', 'canary'].includes(normalize(skill.status || skill.activationStatus)) &&
+    skill.triggerPolicy?.requiredEvidence === SAVED_ANALYZER_EVIDENCE &&
+    scopeMatches(skill, context);
+  const selectedPriceSkill = isPriceSkill(selected?.skill) ? selected.skill : null;
+  const skill = selectedPriceSkill || scored.find(({ skill }) => isPriceSkill(skill))?.skill || skills.find(isPriceSkill);
+  if (!skill) return null;
+
+  const candidate = scored.find((entry) => entry.skill === skill);
+  const rolloutDecision = candidate ? 'included' : 'excluded';
+  const guardrailResult = !candidate ? 'not_evaluated'
+    : candidate.reasons.includes('guardrail_blocked') ? 'blocked' : 'passed';
+  const evidence = selectedPriceSkill && context.savedAnalyzer?.leadId === leadId ? context.savedAnalyzer : null;
+  return {
+    leadId,
+    analyzerRunId: evidence?.analyzerRunId || '',
+    analyzerRecordedAt: evidence?.recordedAt || '',
+    skillVersionId: skill.versionId,
+    rolloutDecision,
+    guardrailResult,
+    decision: selectedPriceSkill ? 'selected' : 'not_selected',
+  };
+}
+
 export function selectGovernedAvaSkill(params = {}) {
   const currentSkillId = String(params.currentSkillId || params.activeSkillId || '').trim();
-  const eligible = (Array.isArray(params.skills) ? params.skills : []).filter((skill) =>
-    isEligible(skill, params)
-  );
+  const skills = Array.isArray(params.skills) ? params.skills : [];
+  const eligible = skills.filter((skill) => isEligible(skill, params));
   const scored = eligible
     .map((skill) => scoreSkill(skill, params))
     .sort(
@@ -459,7 +489,9 @@ export function selectGovernedAvaSkill(params = {}) {
     reasonCodes.push('trigger_expired');
   }
 
+  const priceObjectionDecision = buildPriceObjectionDecision(skills, scored, selected, params);
   return {
+    ...(priceObjectionDecision ? { priceObjectionDecision } : {}),
     ok: true,
     result: selected ? 'governed_skill_selected' : 'no_governed_skill_triggered',
     action,

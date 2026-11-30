@@ -3464,6 +3464,25 @@ export type AvaLeadReview = {
   reviewedAt: string;
   writeMode: 'read_only';
   consultationRecords?: AvaConsultationRecord[];
+  priceObjectionHistory?: {
+    status: 'available' | 'unavailable';
+    receipts: {
+      id: string;
+      createdAt: string;
+      analyzerRunId: string;
+      analyzerRecordedAt: string;
+      skillVersionId: string;
+      rolloutDecision: 'included' | 'excluded';
+      guardrailResult: 'passed' | 'blocked' | 'not_evaluated';
+      decision: 'selected' | 'not_selected';
+      speechBlocked: boolean;
+      action:
+        | 'skill_reply_sent'
+        | 'other_reply_sent'
+        | 'audio_unconfirmed'
+        | 'awaiting_speech_proof';
+    }[];
+  };
   consultationDecisions?: {
     version: 1;
     rex: ConsultationSkipReason | 'elevated_score' | 'score_below_threshold' | 'score_unavailable';

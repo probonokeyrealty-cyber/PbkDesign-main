@@ -239,8 +239,9 @@ async function verify(engine, viewport, device = {}, theme = 'dark') {
     ).toBeVisible();
     await expect(evidence.getByText('Latency over budget', { exact: true })).toBeVisible();
     await expect(evidence).toContainText('Review the latency samples and budget');
-    await expect(evidence).toContainText('dataFreshness not ready');
-    await expect(evidence).toContainText('fleetReadiness not ready');
+    await expect(evidence).toContainText('No verified successful run is recorded.');
+    await expect(evidence).toContainText('Fresh saved lead or call evidence is missing.');
+    await expect(evidence).toContainText('The shared lead context has not passed its readiness checks.');
     await expect(evidence.getByText('Tools and health clear', { exact: true })).toHaveCount(0);
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),

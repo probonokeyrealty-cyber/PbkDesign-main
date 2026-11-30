@@ -1,8 +1,10 @@
 # Analyzer Claim Verification: Local Handoff
 
 Date: 2026-11-30 (America/Los_Angeles)
-Branch: `codex/analyzer-claim-verification-20261130`
-Base: `4087bf527fc5ff16ac351340b745c09f329de73e`
+Implementation branch: `codex/analyzer-claim-verification-20261130`
+Implementation base: `4087bf527fc5ff16ac351340b745c09f329de73e`
+Bridge-only release branch: `codex/analyzer-bridge-release-20261130`
+Release base: current live bridge `6fa8fe1ac426440cbc9de54546f0f78ac0659d30`
 Status: implementation and review fixes complete locally; verification matrix complete with the test-reference rerun qualification below. The founder authorized a scoped commit, push and deployment on 2026-11-30. Release gates and hosted verification are pending; authorization is not evidence of deployment.
 
 ## Changes
@@ -114,8 +116,8 @@ focused suites and the final full suite are the verification gates for those fix
 
 ## Release Preparation
 
-The release must retain the existing live staff-voice fix (`6fa8fe1a`) as well as
-current main changes. Publish an isolated branch, not main, and deploy its exact
+The release must retain the existing live staff-voice fix (`6fa8fe1a`). Publish an
+isolated branch, not main, and deploy its exact
 SHA to the existing Render bridge only. No Netlify deployment, migration, feature
 flag, billing or provider-authority change is included. Netlify's saved project
 visibility was freshly checked: production Private and Deploy Preview Private.
@@ -123,8 +125,21 @@ Render CLI access is authenticated to the existing PBK workspace. Automatic
 deployment configuration remains unchanged; a future main release can supersede
 this branch release until the Analyzer change is separately merged.
 
-The isolated branch was rebased onto `b3e9134a` and retains deployed voice commit
-`6fa8fe1a`. AST reconstruction against that live revision proves all bridge bytes
+The initial main-based branch was rebased onto `b3e9134a` and retained deployed
+voice commit `6fa8fe1a`. Its Release Qualification run `46442540012` reproduced an
+unrelated duplicate UI status locator. Main's existing `cb72d8f9` fix passed the
+unchanged Today regression locally on Chromium desktop/mobile and WebKit mobile.
+Main's own qualification run `46441907090` independently fails an appointment
+handoff focus assertion. Neither failure is represented as a passing qualification.
+
+To avoid broadening a bridge release into unrelated UI repairs, the release branch
+starts from the exact current live bridge revision and applies only the Analyzer
+commits. It changes no frontend file or test baseline from that deployed revision.
+The combined bridge and Analyzer modules are identical to the main-based candidate;
+fresh complete CI still runs on the release branch. The current Netlify frontend
+is not rolled back or redeployed, and main's UI regressions remain separate work.
+
+AST reconstruction against that live revision proves all bridge bytes
 outside the Analyzer handler and imports unchanged. The combined release's canary
 fingerprint is `0f27c81ea9a7f01ac94ba6b3bb2fe82c9f42888d70e8bbd7a3cae398f18e9718`.
 No fingerprint assertion or exclusion changed. Fresh release gates remain required.

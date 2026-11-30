@@ -730,13 +730,33 @@ const TEAM_SESSION_TTL_MS = Math.max(5 * 60 * 1000, Number(process.env.PBK_TEAM_
 const TEAM_APPROVAL_LIMIT = Math.max(1, Number(process.env.PBK_TEAM_APPROVAL_LIMIT || 150000));
 const OPERATOR_PHONE = normalizePhone(process.env.PBK_OPERATOR_PHONE || HUMAN_AGENT_PHONE || '');
 const AVA_STAFF_VOICE_QA_PHONE = normalizePhone(process.env.PBK_AVA_STAFF_VOICE_QA_PHONE || '');
+const AVA_STAFF_VOICE_QA_TEMP_TARGET = (() => {
+  try {
+    const input = JSON.parse(process.env.PBK_AVA_STAFF_VOICE_QA_TEMP_TARGET || 'null');
+    const phone = normalizePhone(input?.phone || '');
+    const expiresAt = Date.parse(input?.expiresAt || '');
+    if (/^\+[1-9]\d{7,14}$/.test(phone) && expiresAt > Date.now() && expiresAt <= Date.now() + 15 * 60_000) {
+      return { phone, expiresAt };
+    }
+  } catch {
+    // Fail closed for an invalid temporary destination.
+  }
+  return null;
+})();
 const AVA_STAFF_VOICE_QA_MODELS = new Set(['gemini', 'gemma']);
 const avaStaffVoiceQaPermits = new Map();
+
+function isAvaStaffVoiceQaDestination(phone, model) {
+  if (!phone) return false;
+  if (phone === AVA_STAFF_VOICE_QA_PHONE && phone.endsWith('1765')) return true;
+  return model === 'gemma' && phone === AVA_STAFF_VOICE_QA_TEMP_TARGET?.phone &&
+    AVA_STAFF_VOICE_QA_TEMP_TARGET.expiresAt > Date.now();
+}
 
 function getAvaStaffVoiceQaPermit(commandId, phone) {
   const permit = avaStaffVoiceQaPermits.get(commandId);
   return permit && permit.expiresAt > Date.now() && phone &&
-    phone === AVA_STAFF_VOICE_QA_PHONE && phone === permit.phone ? permit : null;
+    phone === permit.phone && isAvaStaffVoiceQaDestination(phone, permit.model) ? permit : null;
 }
 const TOTP_REQUIRED = /^(1|true|yes)$/i.test(String(process.env.PBK_TOTP_REQUIRED || '').trim());
 const TOTP_SECRET = String(process.env.PBK_TOTP_SECRET || '').trim();
@@ -72709,7 +72729,7 @@ function beginTelnyxLiveOptOutSave(session, contextCall) {
   session.liveOptOutSave = resolveAvaOptOutSave(/^\+[1-9]\d{7,14}$/.test(phone) ? async () => {
     if (session.staffVoiceQa) {
       const call = getCallById(session.callId);
-      if (!call || normalizePhone(call.phone) !== AVA_STAFF_VOICE_QA_PHONE) return false;
+      if (!call || !phone || phone !== session.staffVoiceQa.phone || normalizePhone(call.phone) !== phone) return false;
       upsertCall(state, { ...call, staffVoiceQaOptOutSavedAt: isoNow() });
       await persistState(state);
       return true;
@@ -82494,7 +82514,7 @@ const server = createServer(async (request, response) => {
       if (Object.hasOwn(body, 'staffVoiceQaModel')) {
         const phone = normalizePhone(body.phone || '');
         const model = body.staffVoiceQaModel;
-        if (!AVA_STAFF_VOICE_QA_MODELS.has(model) || !phone || phone !== AVA_STAFF_VOICE_QA_PHONE || !phone.endsWith('1765')) {
+        if (!AVA_STAFF_VOICE_QA_MODELS.has(model) || !isAvaStaffVoiceQaDestination(phone, model)) {
           json(response, 400, { ok: false, result: 'staff_voice_qa_destination_or_model_denied' });
           return;
         }

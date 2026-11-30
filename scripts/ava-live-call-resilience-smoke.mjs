@@ -159,14 +159,18 @@ assert.equal(failedReply.optOutSaved, false);
 assert.match(failedReply.text, /could not confirm/i);
 assert.doesNotMatch(failedReply.text, /\?/);
 
-const staffPhone = '+12025550124';
+const staffPhone = '+12025551765';
+const temporaryStaffPhone = '+12025550124';
 const qaCall = { id: 'staff-qa-call', phone: staffPhone };
 let persistedQaReceipt = null;
 Object.assign(optOutRuntime, {
   AVA_STAFF_VOICE_QA_PHONE: staffPhone,
+  AVA_STAFF_VOICE_QA_TEMP_TARGET: { phone: temporaryStaffPhone, expiresAt: Date.now() + 60_000 },
   avaStaffVoiceQaPermits: new Map([
     ['armed', { phone: staffPhone, model: 'gemma', expiresAt: Date.now() + 60_000 }],
     ['expired', { phone: staffPhone, model: 'gemma', expiresAt: 0 }],
+    ['temp-gemma', { phone: temporaryStaffPhone, model: 'gemma', expiresAt: Date.now() + 60_000 }],
+    ['temp-gemini', { phone: temporaryStaffPhone, model: 'gemini', expiresAt: Date.now() + 60_000 }],
   ]),
   getCallById: id => id === qaCall.id ? qaCall : null,
   upsertCall: (_state, call) => { persistedQaReceipt = call; },
@@ -175,13 +179,18 @@ Object.assign(optOutRuntime, {
   state: {},
   handleEvent: () => { assert.fail('Staff opt-out must not enter the production DNC lane'); },
 });
-const getStaffPermit = vm.runInContext(`(${sourceBetween('function getAvaStaffVoiceQaPermit(', 'const TOTP_REQUIRED')})`, optOutRuntime);
+const getStaffPermit = vm.runInContext(`${sourceBetween('function isAvaStaffVoiceQaDestination(', 'const TOTP_REQUIRED')}\ngetAvaStaffVoiceQaPermit`, optOutRuntime);
 assert.equal(getStaffPermit('armed', staffPhone).model, 'gemma');
 assert.equal(getStaffPermit('armed', '+12025550125'), null);
 assert.equal(getStaffPermit('expired', staffPhone), null);
 assert.equal(getStaffPermit('unknown', staffPhone), null);
+assert.equal(getStaffPermit('temp-gemma', temporaryStaffPhone).model, 'gemma');
+assert.equal(getStaffPermit('temp-gemini', temporaryStaffPhone), null);
+assert.equal(getStaffPermit('temp-gemma', staffPhone), null);
+optOutRuntime.AVA_STAFF_VOICE_QA_TEMP_TARGET.expiresAt = 0;
+assert.equal(getStaffPermit('temp-gemma', temporaryStaffPhone), null);
 const staffReply = await buildReply({
-  session: { phone: staffPhone, callId: qaCall.id, staffVoiceQa: { model: 'gemma' } },
+  session: { phone: staffPhone, callId: qaCall.id, staffVoiceQa: { model: 'gemma', phone: staffPhone } },
   transcript: 'Stop contacting me.',
   persistLiveOptOut: true,
 });

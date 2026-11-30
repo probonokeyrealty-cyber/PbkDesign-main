@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { test } from '@jest/globals';
-import { appendAssistantMessage, normalizeAssistantSession, summarizeAvaSavedLeadReview } from './ava-assistant-chat.mjs';
+import { appendAssistantMessage, buildAssistantPrompt, normalizeAssistantSession, summarizeAvaSavedLeadReview } from './ava-assistant-chat.mjs';
 
 const source = readFileSync(new URL('./openclaw-local-server.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const explanation = `${'Here is a useful explanation with a concrete example. '.repeat(70)}\n\nFinal detail: preserve the complete ending.`;
@@ -73,6 +73,14 @@ test('staff review keeps saved evidence UUIDs in citations while removing unrela
   assert.ok(!reply.includes(`Raw reference ${priceId}`));
   assert.ok(!context.normalizeAvaAssistantAnswer(input).includes(priceId));
   assert.ok(!context.sanitizeAvaSpokenOutput(input).includes(priceId));
+  const stored = appendAssistantMessage({}, 'assistant', reply);
+  assert.match(stored.history[0].content, /revision on file/);
+  assert.ok(!stored.history[0].content.includes(priceId));
+  assert.ok(!stored.history[0].content.includes(authorityId));
+  const prompt = buildAssistantPrompt({ history: [{ role: 'assistant', content: reply }] });
+  assert.ok(prompt.includes('$164,500'));
+  assert.ok(!prompt.includes(priceId));
+  assert.ok(!prompt.includes(authorityId));
 });
 
 test('a long generated explanation retains its complete tail beyond the old 64000-character history cutoff', () => {

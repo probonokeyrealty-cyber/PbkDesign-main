@@ -157,6 +157,8 @@ export function redactAssistantSecrets(value = '') {
 export function sanitizeAssistantTurn(value = '', maxLength = MAX_TURN_CONTENT, { preserveFormatting = false } = {}) {
   const raw = String(value || '');
   const compacted = redactAssistantSecrets(raw)
+    // Exact evidence IDs belong in the live staff reply, not portable chat history.
+    .replace(/(\brevision )[\da-f]{8}-[\da-f]{4}-[1-5][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}(?=\))/gi, '$1on file')
     .replace(preserveFormatting ? /[^\S\r\n]+/g : /\s+/g, ' ')
     .trim();
   const truncated = compacted.length > maxLength;

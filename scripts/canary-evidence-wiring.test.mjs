@@ -264,8 +264,9 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Ava and Inbox resolve pinned evidence for the exact saved lead. The Inbox write stores only the rehearsal snapshot.
   // Ava's price objection receipt records the exact skill decision and speech outcome.
   // The existing lead review reads the scoped receipt without starting provider actions.
+  // Staff confirmation adds only to the exact lead's evidence history.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    'b09d7a6d37109027512a01ee9798ab425e6f3c3e7c6586a64a7879c11fd6e3be');
+    '4cd4df9d8075ed1d618894801f38cc95434465a78ccf1d3b5c33c9e2a4f32662');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

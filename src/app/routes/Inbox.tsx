@@ -1513,11 +1513,14 @@ export function Inbox() {
         resolutionKeys.forEach((resolutionKey) => next.add(resolutionKey));
         return next;
       });
-      await refreshInbox();
       setActionStatus({
         tone: 'success',
-        text: status === 'approved' ? 'Approved. Ava can continue.' : 'Decision sent to Ava.',
+        text:
+          status === 'approved'
+            ? 'Approval recorded. Check delivery status separately.'
+            : 'Decision sent to Ava.',
       });
+      void loadMessages(messagePage);
       setApprovalFeedbackById((current) => ({
         ...current,
         [approvalId]: status === 'approved' ? 'Approved' : 'Decision sent',

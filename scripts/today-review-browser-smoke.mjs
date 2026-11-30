@@ -31,6 +31,14 @@ async function verify(browserType, viewport, device = {}) {
     let changed = false;
     let preflightOffline = false;
     let offlineReads = 0;
+    let holdMetadata = false;
+    let holdRefresh = false;
+    let metadataReads = 0;
+    let refreshReads = 0;
+    let releaseMetadata;
+    let releaseRefresh;
+    const metadataHeld = new Promise((resolve) => { releaseMetadata = resolve; });
+    const refreshHeld = new Promise((resolve) => { releaseRefresh = resolve; });
     let release;
     let respond;
     const responseHeld = new Promise((resolve) => { respond = resolve; });
@@ -38,7 +46,16 @@ async function verify(browserType, viewport, device = {}) {
     await page.route('**/*', async (route) => {
       const request = route.request();
       const url = new URL(request.url());
+      if (holdMetadata && ['/api/quotas', '/api/tooling/status'].includes(url.pathname)) {
+        metadataReads++;
+        await metadataHeld;
+        return route.fulfill({ json: { ok: true, quotas: {}, tooling: {} } });
+      }
       if (url.pathname === '/state' && request.method() === 'GET') {
+        if (holdRefresh && resolved) {
+          refreshReads++;
+          await refreshHeld;
+        }
         if (unavailable || preflightOffline) {
           offlineReads++;
           return route.fulfill({ status: 503, json: { error: 'Fixture offline' } });
@@ -86,6 +103,7 @@ async function verify(browserType, viewport, device = {}) {
     await expect(review.getByText('Approval queue unavailable.')).toBeVisible();
     await expect(review.getByText('No pending approvals right now.')).toHaveCount(0);
     unavailable = false;
+    holdMetadata = true;
     await page.goto(origin + '/ava-chat');
     const composer = page.locator('textarea').first();
     await composer.fill('Open Approvals');
@@ -97,7 +115,10 @@ async function verify(browserType, viewport, device = {}) {
     await expect(page.getByText('Drafted a follow-up')).toBeVisible();
     const row = review.locator('[data-approval-id="qa-sms"]');
     const approve = row.getByRole('button', { name: 'Review approval' });
+    await expect.poll(() => metadataReads).toBeGreaterThan(0);
     await expect(row.getByText(seller.message)).toBeVisible();
+    holdMetadata = false;
+    releaseMetadata();
     // Advance polling explicitly so it cannot consume a preflight-only outage.
     // Leave headroom for the browser round trip on a busy Windows/WebKit host.
     await page.clock.pauseAt(await page.evaluate(() => Date.now() + 60_000));
@@ -160,6 +181,7 @@ async function verify(browserType, viewport, device = {}) {
     await expect(review.locator('[data-approval-id="qa-other"]').getByRole('button', {
       name: 'Review approval',
     })).toBeDisabled();
+    holdRefresh = true;
     release();
     await expect(row).toHaveCount(0);
     await expect(review.locator('[data-approval-id="qa-other"]')).toBeVisible();
@@ -171,6 +193,12 @@ async function verify(browserType, viewport, device = {}) {
     await expect(receipt).toContainText('Approved');
     await expect(receipt).toContainText('Delivery not confirmed');
     await expect(receipt.getByRole('button')).toHaveCount(0);
+    await expect(review.locator('[data-approval-id="qa-other"]').getByRole('button', {
+      name: 'Review approval',
+    })).toBeEnabled();
+    await expect.poll(() => refreshReads).toBeGreaterThan(0);
+    holdRefresh = false;
+    releaseRefresh();
     if (process.env.PBK_TODAY_REVIEW_SCREENSHOTS === '1') {
       await receipt.scrollIntoViewIfNeeded();
       await page.screenshot({ path: `.pbk-local/decision-receipt-${browserType.name()}-${viewport.width}.png` });

@@ -800,7 +800,9 @@ function SettingsVectorCapacityPanel({
 }
 
 export function Settings() {
-  const { snapshot, quotas, tooling, loading, error, refresh } = useRuntimeSnapshot(5000, true);
+  const { snapshot, quotas, tooling, loading, error, refresh } = useRuntimeSnapshot(5000, true, {
+    includeDiagnostics: true,
+  });
   const [manualRefresh, setManualRefresh] = useState(false);
   const adminDialog = useRef<HTMLDialogElement>(null);
   const adminTrigger = useRef<HTMLButtonElement>(null);

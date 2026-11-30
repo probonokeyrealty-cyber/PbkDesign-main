@@ -110,7 +110,11 @@ function subscribeRuntimeSnapshotStream(listener: RuntimeSnapshotListener) {
   };
 }
 
-export function useRuntimeSnapshot(pollMs = 5000, reportFirstFailure = false) {
+export function useRuntimeSnapshot(
+  pollMs = 5000,
+  reportFirstFailure = false,
+  { includeDiagnostics = false } = {}
+) {
   const [snapshot, setSnapshot] = useState<RuntimeSnapshot | null>(null);
   const [quotas, setQuotas] = useState<RuntimeQuotas | null>(null);
   const [tooling, setTooling] = useState<RuntimeToolingStatus | null>(null);
@@ -119,6 +123,7 @@ export function useRuntimeSnapshot(pollMs = 5000, reportFirstFailure = false) {
   const failuresRef = useRef(0);
   const timerRef = useRef<number | null>(null);
   const inFlightRef = useRef(false);
+  const diagnosticsInFlightRef = useRef(false);
   const hasHydratedRef = useRef(false);
   const latestSnapshotRef = useRef<RuntimeSnapshot | null>(null);
 
@@ -135,14 +140,18 @@ export function useRuntimeSnapshot(pollMs = 5000, reportFirstFailure = false) {
     if (inFlightRef.current) return latestSnapshotRef.current;
     inFlightRef.current = true;
     try {
-      const [nextSnapshot, nextQuotas, nextTooling] = await Promise.all([
-        fetchRuntimeState(),
-        fetchRuntimeQuotas().catch(() => null),
-        fetchRuntimeToolingStatus().catch(() => null),
-      ]);
+      const snapshotRequest = fetchRuntimeState();
+      if (includeDiagnostics && !diagnosticsInFlightRef.current) {
+        diagnosticsInFlightRef.current = true;
+        void Promise.allSettled([
+          fetchRuntimeQuotas().then(setQuotas, () => setQuotas(null)),
+          fetchRuntimeToolingStatus().then(setTooling, () => setTooling(null)),
+        ]).then(() => {
+          diagnosticsInFlightRef.current = false;
+        });
+      }
+      const nextSnapshot = await snapshotRequest;
       applySnapshot(nextSnapshot);
-      setQuotas(nextQuotas);
-      setTooling(nextTooling);
       return nextSnapshot;
     } catch (nextError) {
       failuresRef.current += 1;
@@ -158,12 +167,14 @@ export function useRuntimeSnapshot(pollMs = 5000, reportFirstFailure = false) {
       inFlightRef.current = false;
       setLoading(false);
     }
-  }, [applySnapshot, reportFirstFailure]);
+  }, [applySnapshot, includeDiagnostics, reportFirstFailure]);
 
   useEffect(() => subscribeRuntimeSnapshotStream(applySnapshot), [applySnapshot]);
 
   useEffect(() => {
     let cancelled = false;
+    let hydrating = false;
+    let refreshRequested = false;
     const getNextDelay = () => {
       if (typeof navigator !== 'undefined' && navigator.onLine === false)
         return Math.max(60000, pollMs);
@@ -184,12 +195,20 @@ export function useRuntimeSnapshot(pollMs = 5000, reportFirstFailure = false) {
     };
 
     const hydrate = async () => {
+      if (hydrating) return;
+      hydrating = true;
       try {
         await refresh();
       } catch {
         // refresh already stores the visible error state.
+      } finally {
+        hydrating = false;
       }
-      if (!cancelled) {
+      if (cancelled) return;
+      if (refreshRequested) {
+        refreshRequested = false;
+        void hydrate();
+      } else {
         timerRef.current = window.setTimeout(hydrate, getNextDelay());
       }
     };
@@ -200,7 +219,8 @@ export function useRuntimeSnapshot(pollMs = 5000, reportFirstFailure = false) {
       if (cancelled) return;
       if (timerRef.current) window.clearTimeout(timerRef.current);
       failuresRef.current = 0;
-      hydrate();
+      if (hydrating) refreshRequested = true;
+      else void hydrate();
     };
     const reconnectWhenVisible = () => {
       if (!document.hidden) reconnectNow();

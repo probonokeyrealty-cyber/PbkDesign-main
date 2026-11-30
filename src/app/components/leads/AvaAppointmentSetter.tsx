@@ -8,6 +8,18 @@ import {
   type SetterHandoff,
 } from '../../utils/setterHandoffs';
 
+import {
+  formatSetterTime,
+  handoffStatus,
+  handoffStep,
+  handoffSteps,
+  SetterProgress,
+  setterTimeZones,
+} from '../SetterProgress';
+
+const rehearsalStages = ['rapport', 'discovery', 'recap', 'next', 'handoff'] as const;
+const rehearsalSteps = ['Rapport', 'Discovery', 'Recap', 'Appointment plan', 'Handoff'] as const;
+
 const discoveryFields = [
   ['budget', 'Budget / asking price'],
   ['authority', 'Authority / decision-makers'],
@@ -20,11 +32,11 @@ type Stage = 'rapport' | 'discovery' | 'recap' | 'next' | 'handoff' | 'callback'
 type Outcome = '' | 'book' | 'introduction' | 'callback' | 'stop';
 
 const stageTitles: Record<Stage, string> = {
-  rapport: '1. Build rapport',
-  discovery: '2. BANT+ discovery',
-  recap: '3. Confirm the seller recap',
-  next: '4. Agree on the next step',
-  handoff: '5. Closer handoff',
+  rapport: 'Build rapport',
+  discovery: 'Gather the seller’s details',
+  recap: 'Confirm the seller recap',
+  next: 'Agree on the next step',
+  handoff: 'Review the handoff',
   callback: 'Simulated callback',
   stopped: 'Rehearsal stopped',
 };
@@ -64,6 +76,7 @@ function SetterRehearsal({
   }, [stage]);
 
   const scheduled = outcome === 'book' || outcome === 'callback';
+  const currentStep = rehearsalStages.findIndex((step) => step === stage);
   const hasPlan = scheduled || outcome === 'introduction';
 
   async function sendToInbox() {
@@ -84,7 +97,7 @@ function SetterRehearsal({
       setProposal(handoff);
       onProposed(handoff);
     } catch {
-      setSubmitError('Could not save the handoff in Inbox. Try again.');
+      setSubmitError('We couldn’t confirm the proposal was saved. Try again to check the same proposal.');
     } finally {
       setSubmitting(false);
     }
@@ -108,6 +121,9 @@ function SetterRehearsal({
 
   return (
     <div className="min-w-0 space-y-3 text-sm">
+      {currentStep >= 0 && (
+        <SetterProgress steps={rehearsalSteps} current={currentStep} label="Rehearsal progress" />
+      )}
       <h3 ref={heading} tabIndex={-1} className="font-semibold">
         {stageTitles[stage]}
       </h3>
@@ -267,13 +283,9 @@ function SetterRehearsal({
                     onChange={(event) => changePlan(setZone, event.target.value)}
                   >
                     <option value="">Choose a time zone</option>
-                    <option value="America/Los_Angeles">Pacific</option>
-                    <option value="America/Denver">Mountain</option>
-                    <option value="America/Phoenix">Arizona</option>
-                    <option value="America/Chicago">Central</option>
-                    <option value="America/New_York">Eastern</option>
-                    <option value="America/Anchorage">Alaska</option>
-                    <option value="Pacific/Honolulu">Hawaii</option>
+                    {setterTimeZones.map(([value, label]) => (
+                      <option key={value} value={value}>{label}</option>
+                    ))}
                   </select>
                 </label>
               </>
@@ -339,6 +351,16 @@ function SetterRehearsal({
               Stop rehearsal
             </button>
           )}
+          <button
+            type="button"
+            className="pbk-btn pbk-btn-ghost"
+            onClick={() => {
+              setAgreement(false);
+              setStage('recap');
+            }}
+          >
+            Back to recap
+          </button>
         </>
       )}
       {(stage === 'handoff' || stage === 'callback') && (
@@ -353,7 +375,7 @@ function SetterRehearsal({
           <div className="space-y-1 break-words">
             {scheduled && (
               <p>
-                {time.replace('T', ' ')} ({zone})
+                <time dateTime={time}>{formatSetterTime(time, zone)}</time>
               </p>
             )}
             <p>Participants: {participants.trim()}</p>
@@ -363,12 +385,23 @@ function SetterRehearsal({
               <time dateTime={recapConfirmedAt}>{new Date(recapConfirmedAt).toLocaleString()}</time>
             </p>
           </div>
-          {recap}
+          {proposal && (
+            <SetterProgress
+              steps={handoffSteps}
+              current={handoffStep[proposal.status]}
+              label="Inbox handoff progress"
+            />
+          )}
           <p role="status" className="font-semibold">
             {proposal?.status === 'accepted' || acceptedAt
               ? 'Closer owns the next step'
               : 'Ava owns the next step'}
+            {proposal && proposal.status !== 'accepted' && ` · ${handoffStatus[proposal.status]}`}
           </p>
+          <details className="pbk-setter-details">
+            <summary>Seller recap</summary>
+            {recap}
+          </details>
           {acceptedAt && (
             <p>
               Simulated acceptance at{' '}
@@ -377,6 +410,15 @@ function SetterRehearsal({
           )}
           {stage === 'handoff' && outcome === 'book' && (
             <div className="flex flex-wrap gap-2">
+              {!proposal && !submitting && !submitError && (
+                <button
+                  type="button"
+                  className="pbk-btn pbk-btn-ghost"
+                  onClick={() => setStage('next')}
+                >
+                  Edit appointment plan
+                </button>
+              )}
               {proposal ? (
                 <Link className="pbk-btn pbk-btn-primary" to={setterHandoffInbox(proposal.id)}>
                   Open handoff in Inbox
@@ -453,13 +495,17 @@ export function AvaAppointmentSetter({ leadId, leadName }: { leadId: string; lea
         <ClipboardCheck size={19} aria-hidden="true" />
       </header>
       <p className="mb-3 text-sm text-[var(--text-secondary)]">
-        Use fictional details. Only proposals you send to Inbox are shared with staff. This
-        rehearsal creates no CRM activity, appointment, or outreach.
+        Use fictional details to practice preparing an appointment. Saved proposals go to the staff
+        Inbox for review. This rehearsal creates no booking or outreach.
       </p>
       {latest && !started && (
-        <div className="mb-3 space-y-1 text-sm">
+        <div className="pbk-setter-details mb-3 space-y-2 text-sm">
+          <p className="font-semibold">Latest handoff</p>
+          <p><time dateTime={latest.time}>{formatSetterTime(latest.time, latest.zone)}</time></p>
+          <SetterProgress steps={handoffSteps} current={handoffStep[latest.status]} label="Latest handoff progress" />
           <p role="status">
-            {latest.status === 'accepted' ? 'Closer owns the next step' : 'Ava owns the next step'}
+            {handoffStatus[latest.status]}
+            {latest.status !== 'accepted' && ' · Ava owns the next step'}
           </p>
           <Link className="pbk-btn pbk-btn-ghost" to={setterHandoffInbox(latest.id)}>
             View latest handoff in Inbox

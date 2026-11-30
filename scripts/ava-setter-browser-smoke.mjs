@@ -104,6 +104,8 @@ try {
       const setter = page.getByRole('region', { name: 'Ava appointment setter' });
       await setter.getByText('Start setter rehearsal').click();
       await expect(setter.getByText('Ava rehearsal prompt')).toBeVisible();
+      const progress = setter.getByRole('list', { name: 'Rehearsal progress' });
+      await expect(progress.locator('[aria-current=step]')).toContainText('Rapport');
       const discovery = setter.getByRole('button', { name: 'Continue to discovery' });
       await expect(discovery).toBeDisabled();
       await setter.getByLabel('Right person and property confirmed').check();
@@ -144,19 +146,26 @@ try {
       await agreement.check();
       await book.click();
       await expect(setter.getByText('Simulated booking only', { exact: true })).toBeVisible();
-      await expect(setter.getByText('2030-02-10 15:30 (America/Los_Angeles)')).toBeVisible();
+      await expect(setter.getByText('Feb 10, 2030, 3:30 PM · Pacific time')).toBeVisible();
       await expect(setter.getByText('Ava owns the next step', { exact: true })).toBeVisible();
+      await setter.getByRole('button', { name: 'Edit appointment plan' }).click();
+      await expect(progress.locator('[aria-current=step]')).toContainText('Appointment plan');
+      await expect(setter.getByLabel('Appointment date and time')).toHaveValue('2030-02-10T15:30');
+      await book.click();
+      await setter.getByText('Seller recap', { exact: true }).click();
       await expect(setter.getByText('Within 120 days', { exact: true })).toBeVisible();
       await setter.getByRole('button', { name: 'Send proposal to Inbox' }).click();
       await setter.getByRole('link', { name: 'Open handoff in Inbox' }).click();
       const handoffs = page.getByRole('region', { name: 'Ava appointment handoffs' });
       await expect(handoffs).toBeFocused();
-      await expect(handoffs.getByText('2030-02-10 15:30 (America/Los_Angeles)')).toBeVisible();
+      await expect(handoffs.getByText('Feb 10, 2030, 3:30 PM · Pacific time')).toBeVisible();
       await expect(
         handoffs.getByText('Seller, co-owner and PBK closer', { exact: true })
       ).toBeVisible();
       await expect(handoffs.getByText('PBK closer calls seller', { exact: true })).toBeVisible();
       await expect(handoffs.getByText('Awaiting staff review', { exact: true })).toBeVisible();
+      const handoffProgress = handoffs.getByRole('list', { name: 'Handoff progress' });
+      await expect(handoffProgress.locator('[aria-current=step]')).toContainText('Staff review');
       await expect(handoffs.getByRole('button', { name: 'Accept as closer' })).toHaveCount(0);
       await expect(handoffs.getByText('$165,000', { exact: true })).toBeVisible();
       await expect(handoffs.getByText(/Revision qa-asking-price-v2/)).toBeVisible();
@@ -170,9 +179,12 @@ try {
       await expect(
         handoffs.getByText('Ready for closer acceptance', { exact: true })
       ).toBeVisible();
+      await expect(handoffProgress.locator('[aria-current=step]')).toContainText('Closer acceptance');
       await handoffs.getByRole('button', { name: 'Accept as closer' }).click();
       await expect(handoffs.getByText('Closer owns the next step', { exact: true })).toBeVisible();
       await expect(handoffs.getByText('Synthetic Closer', { exact: true })).toBeVisible();
+      await expect(handoffProgress.locator('[data-complete]')).toHaveCount(3);
+      await expect(handoffProgress.locator('[aria-current=step]')).toHaveCount(0);
       assert.ok(
         await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
         'Viewport must not overflow'

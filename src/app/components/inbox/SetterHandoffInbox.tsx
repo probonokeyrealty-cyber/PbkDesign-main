@@ -7,10 +7,12 @@ import {
   type SetterHandoff,
 } from '../../utils/setterHandoffs';
 
-const statusLabels = {
-  proposed: 'Awaiting staff review',
-  reviewed: 'Ready for closer acceptance',
-  accepted: 'Closer owns the next step',
+import { formatSetterTime, handoffStatus, handoffStep, handoffSteps, SetterProgress } from '../SetterProgress';
+
+const nextStep: Record<SetterHandoff['status'], string> = {
+  proposed: 'Check the proposed time, participants, and who will call. Then mark the proposal reviewed.',
+  reviewed: 'The closer can accept now. Ava owns the next step until then.',
+  accepted: 'Open the lead to see the updated owner.',
 };
 
 export function SetterHandoffInbox() {
@@ -85,8 +87,7 @@ export function SetterHandoffInbox() {
         <div>
           <h2 id="setter-handoff-heading">Ava appointment handoffs</h2>
           <p>
-            Review Ava’s appointment proposals and see who owns the next step. These are staff
-            rehearsals.
+            Review practice proposals and pass them to the closer. No appointments are booked here.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -132,9 +133,18 @@ export function SetterHandoffInbox() {
                   <div className="approval-type">Simulated appointment</div>
                   <h3>{handoff.leadName}</h3>
                   <p>
-                    {handoff.time.replace('T', ' ')} ({handoff.zone})
+                    <time dateTime={handoff.time}>{formatSetterTime(handoff.time, handoff.zone)}</time>
                   </p>
                 </div>
+              </div>
+              <div className="pbk-setter-details my-3 space-y-2">
+                <p role="status" className="font-semibold">{handoffStatus[handoff.status]}</p>
+                <p className="text-sm">{nextStep[handoff.status]}</p>
+                <SetterProgress
+                  steps={handoffSteps}
+                  current={handoffStep[handoff.status]}
+                  label="Handoff progress"
+                />
               </div>
               <dl className="my-3 space-y-2 text-sm">
                 <div>
@@ -148,6 +158,7 @@ export function SetterHandoffInbox() {
                 <div>
                   <dt className="font-semibold">Submitted by</dt>
                   <dd>{handoff.proposedBy}</dd>
+                  <dd><time dateTime={handoff.proposedAt}>{new Date(handoff.proposedAt).toLocaleString()}</time></dd>
                 </div>
                 {handoff.reviewEvidence?.leadId === handoff.leadId && (
                   <>
@@ -171,25 +182,17 @@ export function SetterHandoffInbox() {
                   <div>
                     <dt className="font-semibold">Reviewed by</dt>
                     <dd>{handoff.reviewedBy}</dd>
+                    {handoff.reviewedAt && <dd><time dateTime={handoff.reviewedAt}>{new Date(handoff.reviewedAt).toLocaleString()}</time></dd>}
                   </div>
                 )}
                 {handoff.acceptedBy && (
                   <div>
                     <dt className="font-semibold">Accepted by</dt>
                     <dd>{handoff.acceptedBy}</dd>
+                    {handoff.acceptedAt && <dd><time dateTime={handoff.acceptedAt}>{new Date(handoff.acceptedAt).toLocaleString()}</time></dd>}
                   </div>
                 )}
               </dl>
-              <p role="status" className="mb-2 font-semibold">
-                {statusLabels[handoff.status]}
-              </p>
-              <p className="mb-3 text-sm">
-                {handoff.status === 'proposed'
-                  ? 'Check the proposed time, participants, and contact plan. The closer can accept after you mark it reviewed.'
-                  : handoff.status === 'reviewed'
-                    ? 'Ava owns the next step until the closer accepts. Accepting updates the owner on this rehearsal.'
-                    : 'Open the lead to see the updated owner. This rehearsal did not book an appointment.'}
-              </p>
               <div className="flex flex-wrap gap-2">
                 {handoff.status !== 'accepted' && (
                   <button

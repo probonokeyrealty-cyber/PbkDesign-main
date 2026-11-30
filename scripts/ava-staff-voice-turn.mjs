@@ -2,20 +2,33 @@ const QUIET_MS = 700;
 const MAX_TURN_MS = 4000;
 const PRICE_IN_CONTEXT = /\b(?:asking price|ask(?:ing)?|price|want|take|make that|correction|meant)\s*(?:is|was|of|to|:)?\s*\$?\s*(\d{2,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|thousand|grand|m|million)?\b/gi;
 const PRICE_RECALL = /\b(?:repeat|recall|remind|summari[sz]e|what(?:'s| is| was| did)|tell me)\b.{0,65}\b(?:price|number|say|tell|said)\b/i;
+const OPEN_PRICE_STATEMENT = /\b(?:asking price|price|make that|correction|meant)\s*(?:is|was|of|to)?[\s.,:]*$/i;
+const AMOUNT_ONLY = /^\s*\$?\s*(\d{2,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(k|thousand|grand|m|million)?\s*(?:dollars?)?\s*[.!]?\s*$/i;
 const REDIRECT = 'This is a staff price rehearsal. Please say your asking price, correct it, or ask me to repeat it.';
 
-export function planStaffAvaPriceTurn(transcript, knownPrice = null) {
+function staffPriceAmount(match) {
+  if (!match) return null;
+  const amount = Number(match[1].replace(/,/g, '')) *
+    (/^(m|million)$/i.test(match[2] || '') ? 1_000_000 : match[2] ? 1000 : 1);
+  return Number.isSafeInteger(amount) && amount >= 10_000 && amount <= 100_000_000 ? amount : null;
+}
+
+export function planStaffAvaPriceTurn(transcript, knownPrice = null, waitingForAmount = false) {
   const callerText = String(transcript || '').trim();
   if (PRICE_RECALL.test(callerText)) {
     return { type: 'recall', price: knownPrice, text: 'I could not confirm the asking price. Please say it again.' };
   }
   const stated = [...callerText.matchAll(PRICE_IN_CONTEXT)]
-    .map(match => Number(match[1].replace(/,/g, '')) * (/^(m|million)$/i.test(match[2] || '') ? 1_000_000 : match[2] ? 1000 : 1))
-    .filter(amount => Number.isSafeInteger(amount) && amount >= 10_000 && amount <= 100_000_000).at(-1);
+    .map(staffPriceAmount).filter(Boolean).at(-1)
+    ?? (waitingForAmount ? staffPriceAmount(callerText.match(AMOUNT_ONLY)) : null);
+  if (!stated && OPEN_PRICE_STATEMENT.test(callerText)) {
+    return { type: 'await_amount', price: knownPrice, text: 'I heard the asking-price statement. Please say just the amount.' };
+  }
   if (!stated) return { type: 'redirect', price: knownPrice, text: REDIRECT };
   return {
     type: 'statement',
     price: stated,
+    historyText: `My asking price is $${stated.toLocaleString('en-US')}.`,
     text: `I heard your asking price is $${stated.toLocaleString('en-US')}. You can correct it or ask me to repeat it.`,
   };
 }

@@ -72753,10 +72753,11 @@ function beginTelnyxLiveOptOutSave(session, contextCall) {
 
 async function buildAvaStaffVoiceQaReply(session, transcript) {
   const mode = session.staffVoiceQa.model;
-  const plan = planStaffAvaPriceTurn(transcript, session.staffVoiceQaPrice);
+  const plan = planStaffAvaPriceTurn(transcript, session.staffVoiceQaPrice, session.staffVoiceQaWaitingForAmount);
+  session.staffVoiceQaWaitingForAmount = plan.type === 'await_amount';
   if (plan.type === 'statement') {
     session.staffVoiceQaPrice = plan.price;
-    session.staffVoiceQaHistory = [...(session.staffVoiceQaHistory || []), { role: 'user', content: transcript }].slice(-12);
+    session.staffVoiceQaHistory = [...(session.staffVoiceQaHistory || []), { role: 'user', content: plan.historyText }].slice(-12);
   }
   if (plan.type !== 'recall') {
     return { text: plan.text, replyMode: `staff_voice_qa_${plan.type}` };
@@ -73966,7 +73967,9 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
       return;
     }
     const confirmsAuthorityFromLastQuestion = isAvaLiveAuthorityQuestion(session.lastAvaReplySpoken || session.lastAvaSpokenPreview || '') && isAffirmativeAvaAuthorityAnswer(item.transcript || transcriptForReply);
-    if (isWeakTelnyxSellerUtterance(transcriptForReply) && !confirmsAuthorityFromLastQuestion && !isTelnyxLiveAudioCheckUtterance(transcriptForReply) && !isTelnyxLiveGreetingOnlyUtterance(transcriptForReply)) {
+    const staffAmountAnswer = session.staffVoiceQa && session.staffVoiceQaWaitingForAmount &&
+      planStaffAvaPriceTurn(item.transcript, session.staffVoiceQaPrice, true).type === 'statement';
+    if (isWeakTelnyxSellerUtterance(transcriptForReply) && !staffAmountAnswer && !confirmsAuthorityFromLastQuestion && !isTelnyxLiveAudioCheckUtterance(transcriptForReply) && !isTelnyxLiveGreetingOnlyUtterance(transcriptForReply)) {
       session.fullIntelligenceWeakTranscriptPromoted = false;
       recordCallTrace('ava_phone_reply_skipped', {
         ...session,
@@ -74617,8 +74620,10 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
     }
     const confirmsAuthority = isAvaLiveAuthorityQuestion(session.lastAvaReplySpoken || session.lastAvaSpokenPreview || '') &&
       isAffirmativeAvaAuthorityAnswer(transcript);
+    const staffAmountAnswer = session.staffVoiceQa && session.staffVoiceQaWaitingForAmount &&
+      planStaffAvaPriceTurn(transcript, session.staffVoiceQaPrice, true).type === 'statement';
     const replyWorthy = committedTranscript && !callerNameOnly && !shouldSkipTelnyxLiveAckOnlyReply(session, transcript) &&
-      (actionableTranscript || confirmsAuthority || isTelnyxLiveAudioCheckUtterance(transcript) ||
+      (actionableTranscript || staffAmountAnswer || confirmsAuthority || isTelnyxLiveAudioCheckUtterance(transcript) ||
         isTelnyxLiveGreetingOnlyUtterance(transcript) || Boolean(expandAvaLiveOptionLetterAnswer(session, transcript)));
     // Only a turn that can drive or interrupt a reply supersedes the one already in flight.
     const turnVersion = replyWorthy ? markTelnyxSellerTranscriptVersion() : Number(session.sellerTranscriptVersion || 0);

@@ -27,6 +27,17 @@ test('recall accepts only a model token matching the latest price the caller sup
   }
 });
 
+test('accepts an adjacent amount after a split asking-price statement', () => {
+  const prefix = planStaffAvaPriceTurn('My asking price my asking price is', 230000);
+  assert.equal(prefix.type, 'await_amount');
+  assert.equal(planStaffAvaPriceTurn('215,000.', prefix.price).type, 'redirect');
+  const amount = planStaffAvaPriceTurn('215,000.', prefix.price, prefix.type === 'await_amount');
+  assert.equal(amount.type, 'statement');
+  assert.equal(amount.price, 215000);
+  assert.equal(amount.historyText, 'My asking price is $215,000.');
+  assert.equal(planStaffAvaPriceTurn('8 PM', prefix.price, true).type, 'redirect');
+});
+
 function fixture() {
   const callbacks = new Map();
   const results = [];

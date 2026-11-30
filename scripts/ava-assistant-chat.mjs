@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { authorityDiscoveryQuestion } from './lead-review-evidence.mjs';
 
 const MAX_ASSISTANT_HISTORY = 40;
 const MAX_TURN_CONTENT = 1800;
@@ -903,8 +904,17 @@ export function summarizeAvaSavedLeadReview(review) {
     missing.length && 'qualification (' + missing.join(', ') + ')',
     !evidence.underwriting.recorded && 'underwriting',
   ].filter(Boolean);
+  const { askingPrice, authority } = evidence.leadReview || {};
+  const price = askingPrice?.status === 'confirmed'
+    ? `Current confirmed asking price: ${new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(askingPrice.value)} (staff verified ${askingPrice.revision.recordedAt.slice(0, 10)}, revision ${askingPrice.revision.id}).`
+    : askingPrice?.status === 'conflicting' || askingPrice?.status === 'unverified'
+      ? 'The saved asking-price evidence needs verification.' : '';
+  const authorityQuestion = authority?.status === 'unresolved'
+    ? `Decision-making authority is unresolved (revision ${authority.revision.id}). Discovery question: ${authorityDiscoveryQuestion}` : '';
   const answer = [
     nextStep.title + '. ' + nextStep.detail,
+    price,
+    authorityQuestion,
     gaps.length ? 'Still missing: ' + gaps.join('; ') + '.' : '',
     'No lead data changed and no outreach was sent.',
   ].filter(Boolean).join(' ');

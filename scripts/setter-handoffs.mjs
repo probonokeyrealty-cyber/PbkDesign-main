@@ -1,7 +1,7 @@
 // Internal rehearsal records. This module has no calendar, CRM, or delivery integrations.
 const table = 'public.pbk_setter_handoffs';
 const columns = `id, lead_id AS "leadId", lead_name AS "leadName", appointment_time AS time,
-  time_zone AS zone, participants, contact_plan AS "contactPlan", status,
+  time_zone AS zone, participants, contact_plan AS "contactPlan", review_evidence AS "reviewEvidence", status,
   proposed_by AS "proposedBy", proposed_at AS "proposedAt",
   reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt",
   accepted_by AS "acceptedBy", accepted_at AS "acceptedAt"`;
@@ -35,6 +35,7 @@ export function ensureSetterHandoffSchema(db) {
       accepted_by TEXT,
       accepted_at TIMESTAMPTZ
     );
+    ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS review_evidence JSONB;
     ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY;
     REVOKE ALL ON TABLE ${table} FROM PUBLIC;
     CREATE INDEX IF NOT EXISTS pbk_setter_handoffs_lead_idx
@@ -88,31 +89,36 @@ async function readById(db, id) {
   return rows[0];
 }
 
-async function submit(db, body, actor) {
+function replayProposal(handoff, proposal, actor) {
+  if (!handoff || handoff.proposedBy !== actor
+      || Object.entries(proposal).some(([key, value]) => handoff[key] !== value)) {
+    return fail(409, 'This handoff ID already belongs to another proposal.');
+  }
+  return success({ handoff });
+}
+
+async function submit(db, body, actor, loadEvidence) {
   const proposal = readProposal(body);
   if (!proposal)
     return fail(400, 'Provide a valid simulated appointment and confirm seller agreement.');
   const { id, leadId, leadName, time, zone, participants, contactPlan } = proposal;
+  const existing = await readById(db, id);
+  if (existing) return replayProposal(existing, proposal, actor);
+  const snapshot = await loadEvidence?.(leadId);
+  if (snapshot?.status) return fail(snapshot.status, snapshot.error);
   const { rows } = await db.query(
     `
     INSERT INTO ${table}
-      (id, lead_id, lead_name, appointment_time, time_zone, participants, contact_plan, proposed_by)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+      (id, lead_id, lead_name, appointment_time, time_zone, participants, contact_plan, proposed_by, review_evidence)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
     ON CONFLICT (id) DO NOTHING
     RETURNING ${columns}
   `,
-    [id, leadId, leadName, time, zone, participants, contactPlan, actor]
+    [id, leadId, leadName, time, zone, participants, contactPlan, actor,
+      snapshot?.evidence ? JSON.stringify(snapshot.evidence) : null]
   );
   if (rows[0]) return success({ handoff: rows[0] }, 201);
-  const handoff = await readById(db, id);
-  if (
-    !handoff ||
-    handoff.proposedBy !== actor ||
-    Object.entries(proposal).some(([key, value]) => handoff[key] !== value)
-  ) {
-    return fail(409, 'This handoff ID already belongs to another proposal.');
-  }
-  return success({ handoff });
+  return replayProposal(await readById(db, id), proposal, actor);
 }
 
 async function decide(db, id, action, actor) {
@@ -139,7 +145,7 @@ async function decide(db, id, action, actor) {
 
 export async function setterHandoffRequest(
   db,
-  { method, session, id = '', leadId = '', body = {} }
+  { method, session, id = '', leadId = '', body = {}, loadEvidence }
 ) {
   if (!session?.ok) return fail(401, 'PBK staff sign-in is required.');
   if (!db) return fail(503, 'Shared Inbox handoffs are temporarily unavailable.');
@@ -160,7 +166,7 @@ export async function setterHandoffRequest(
     const handoff = await readById(db, id);
     return handoff ? success({ handoff }) : fail(404, 'Appointment handoff not found.');
   }
-  if (method === 'POST' && !id && body && typeof body === 'object') return submit(db, body, actor);
+  if (method === 'POST' && !id && body && typeof body === 'object') return submit(db, body, actor, loadEvidence);
   if (method === 'PATCH' && id) return decide(db, id, body?.action, actor);
   return fail(405, 'Unsupported handoff request.');
 }

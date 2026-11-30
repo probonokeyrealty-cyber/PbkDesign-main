@@ -30733,7 +30733,7 @@ function looksLikeStrategistMetaText(value = '') {
   return /\b(we need to generate|we are asked to|given a transcript|based on the given situation|generate (?:a )?json|json response|immediatescript|nextquestion|returntobusiness|approvalneeded|pbk strategist|operatorread)\b/i.test(text) || /^\s*\{[\s\S]*"(?:strategy|risk|rule|nextQuestion|immediateScript)"/i.test(text);
 }
 
-function sanitizeAvaSpokenOutput(value = '', fallback = '', { preserveFormatting = false } = {}) {
+function sanitizeAvaSpokenOutput(value = '', fallback = '', { preserveFormatting = false, evidenceRevisionIds = [] } = {}) {
   const cleanCandidate = (candidate = '') =>
     String(candidate || '')
       .replace(/```(?:json|text)?/gi, '')
@@ -30748,8 +30748,9 @@ function sanitizeAvaSpokenOutput(value = '', fallback = '', { preserveFormatting
       .replace(/\b(?:internal|debug|diagnostic|system)\s+(?:id|number|phone|call|stream|control)[^,.?!]*(?:[,.?!]|\s|$)/gi, ' ')
       .replace(/\b(?:call[_\s-]?control[_\s-]?id|stream[_\s-]?id|lead[_\s-]?id|utterance[_\s-]?id|session[_\s-]?id|request[_\s-]?id)\s*[:=]?\s*[a-z0-9_.:-]{6,}/gi, ' ')
       .replace(/\b(?:phone|mobile|cell|from|to|caller)\s*(?:number)?\s*[:=]\s*(?:\+?1[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}\b/gi, ' ')
-      .replace(/(?<![$\d])(?:\+?1[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}(?!\d)/g, ' ')
-      .replace(/\b[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\b/gi, ' ')
+      .replace(/\b([a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})\b|(?<![$\d])(?:\+?1[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}(?!\d)/gi,
+        (match, uuid, offset, text) =>
+          evidenceRevisionIds.includes(uuid) && text.slice(offset - 9, offset) === 'revision ' && text[offset + match.length] === ')' ? match : ' ')
       .replace(/\b(?:call|stream|session|lead|req|request)[-_]?[a-z0-9]{10,}\b/gi, ' ')
       .replace(/\b(?:internal\s+)?(?:m\s*number|model\s+number|debug\s+number|system\s+number)\b[^,.?!]*(?:[,.?!]|\s|$)/gi, ' ')
       .replace(/\[(?:laughs|whispers|excited|sighs|sad|softly|focused)\]/gi, '')
@@ -66702,16 +66703,21 @@ function parseAvaDeepSeekDecisionAnswer(answer = '') {
   };
 }
 
-function normalizeAvaAssistantAnswer(answer = '') {
+function normalizeAvaAssistantAnswer(answer = '', toolResult) {
   const text = String(answer || '').trim();
   if (!text) return '';
+  const leadReview = toolResult?.result === 'ava_lead_review_summary' ? toolResult.evidence?.leadReview : null;
+  const evidenceRevisionIds = [
+    leadReview?.askingPrice?.status === 'confirmed' && leadReview.askingPrice.revision?.id,
+    leadReview?.authority?.status === 'unresolved' && leadReview.authority.revision?.id,
+  ].filter(Boolean);
   const parsed = extractJsonObjectFromText(text);
   if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
     const candidate = parsed.reply || parsed.answer || parsed.response || parsed.message || parsed.question || '';
     const normalized = sanitizeAvaSpokenOutput(candidate, '', { preserveFormatting: true });
     if (normalized) return normalized;
   }
-  return sanitizeAvaSpokenOutput(text, text, { preserveFormatting: true });
+  return sanitizeAvaSpokenOutput(text, text, { preserveFormatting: true, evidenceRevisionIds });
 }
 
 function getAvaDeepSeekDecisionFromToolResult(toolResult = null) {
@@ -67639,7 +67645,7 @@ async function handleInternalAvaAssistantChatRequest(request) {
     }));
   }
 
-  answer = normalizeAvaAssistantAnswer(request.avaStream ? sanitizeAvaStreamReply(answer) : answer);
+  answer = normalizeAvaAssistantAnswer(request.avaStream ? sanitizeAvaStreamReply(answer) : answer, toolResult);
 
   if (!pendingAssistantAction && assistantPlan.action === 'lead_confirmation_required' && assistantPlan.toolPlan?.toolName === 'confirmLeadMatch') {
     pendingAssistantAction = {

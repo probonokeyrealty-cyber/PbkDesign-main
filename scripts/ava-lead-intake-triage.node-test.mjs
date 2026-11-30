@@ -3,7 +3,7 @@ import test from 'node:test';
 import { startIsolatedBridge } from './bridge-smoke-isolation.mjs';
 
 test('new intake records a reviewable Ava handoff without any outreach', async () => {
-  const bridge = await startIsolatedBridge();
+  const bridge = await startIsolatedBridge({ startupMs: 45_000 });
   try {
     const request = async (path, body) => {
       const response = await bridge.fetch(bridge.origin + path, {

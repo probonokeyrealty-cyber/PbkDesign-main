@@ -95,7 +95,7 @@ focused suites and the final full suite are the verification gates for those fix
 - The whole-bridge fingerprint must change when its reviewed handler changes.
   Only that reference/comment is refreshed after scoped AST comparison; the entire
   bridge outside the existing read-only canary projection remains pinned. Its
-  expected digest is `82f6089bddddca378a8f1f570539b2e6257314dd437f20fae118645b3bcf0024`.
+  implementation digest was `82f6089bddddca378a8f1f570539b2e6257314dd437f20fae118645b3bcf0024`.
 - Reuse the complete-run results for unchanged runtime/tests and rerun the only
   changed test-reference suite. The limitation is no single all-green full-process
   run after that reference change; the evidence above is intentionally explicit.
@@ -122,6 +122,12 @@ visibility was freshly checked: production Private and Deploy Preview Private.
 Render CLI access is authenticated to the existing PBK workspace. Automatic
 deployment configuration remains unchanged; a future main release can supersede
 this branch release until the Analyzer change is separately merged.
+
+The isolated branch was rebased onto `b3e9134a` and retains deployed voice commit
+`6fa8fe1a`. AST reconstruction against that live revision proves all bridge bytes
+outside the Analyzer handler and imports unchanged. The combined release's canary
+fingerprint is `0f27c81ea9a7f01ac94ba6b3bb2fe82c9f42888d70e8bbd7a3cae398f18e9718`.
+No fingerprint assertion or exclusion changed. Fresh release gates remain required.
 
 ## Safeguards
 

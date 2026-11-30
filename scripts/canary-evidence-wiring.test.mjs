@@ -260,8 +260,9 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Campaign launch and worker dispatch use the exact approval channel. See the reviewed validation receipt.
   // Setter rehearsals require a verified staff session and write only to the shared handoff table.
   // The setter handoff tests cover privacy, replay, and review before closer acceptance.
+  // Direct Autopilot SMS requires verified consent; reviewable consent still requires approval.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    'eeb4ce2d5e11a2b3e8cae6bdcddbc1904633d96022dd5c73e8161fded4d29464');
+    '36b8df9df7c69dd11e30e106d21d446aea0ba6f5d755ed277433d9c7e9b38e31');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

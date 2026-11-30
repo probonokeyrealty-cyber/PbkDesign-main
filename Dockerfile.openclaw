@@ -188,6 +188,7 @@ COPY scripts/ava-live-turn-contract.mjs ./scripts/ava-live-turn-contract.mjs
 COPY scripts/pbk-intelligence-context.mjs ./scripts/pbk-intelligence-context.mjs
 COPY scripts/pbk-intelligence-context-runtime.mjs ./scripts/pbk-intelligence-context-runtime.mjs
 COPY scripts/safety-validator.mjs ./scripts/safety-validator.mjs
+COPY scripts/autopilot-mode-policy.mjs ./scripts/autopilot-mode-policy.mjs
 COPY scripts/ava-eval-suite.mjs ./scripts/ava-eval-suite.mjs
 COPY scripts/observability.mjs ./scripts/observability.mjs
 COPY scripts/system-source-health.mjs ./scripts/system-source-health.mjs

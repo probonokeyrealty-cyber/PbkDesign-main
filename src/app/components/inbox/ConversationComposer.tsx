@@ -22,6 +22,7 @@ import {
   fetchSenderIdentitiesRequest,
   fetchSenderRecommendationRequest,
   refineConversationDraftRequest,
+  RuntimeBridgeError,
   sendConversationMessageRequest,
   syncSenderIdentitiesRequest,
   type CommunicationSenderIdentity,
@@ -617,6 +618,11 @@ export function ConversationComposer({
       }
       onSent();
     } catch (error) {
+      if (error instanceof RuntimeBridgeError && error.code === 'draft_only') {
+        hold = false;
+        setSendOutcome({ tone: 'warning', title: 'Not sent', detail: error.message });
+        return;
+      }
       setSendOutcome({
         tone: 'error',
         title: 'Send unconfirmed',

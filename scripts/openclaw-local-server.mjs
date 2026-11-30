@@ -128,7 +128,8 @@ import { synthesizeFishPhoneAudio } from './ava-fish-phone-tts.mjs';
 import { createAvaStaffVoiceTurnBuffer, planStaffAvaPriceTurn, renderStaffAvaPriceRecall } from './ava-staff-voice-turn.mjs';
 import { appendAssistantMessage, buildAssistantPrompt, createAssistantSessionId, detectAssistantIntent, findAssistantLeadMatch, findAssistantStreetLeads, normalizeAssistantSession, planAssistantIntent, readAvaSavedLeadReviewId, sanitizeAssistantTurn, summarizeAvaSavedLeadReview, summarizeAvaTodayWorkQueue } from './ava-assistant-chat.mjs';
 import { runAvaMissionController } from './ava-mission-controller.mjs';
-import { bindAnalyzerScenario, createAnalyzerContextStore, resolveAgentContext, summarizeAnalyzerContext } from './agent-context-resolver.mjs';
+import { bindAnalyzerScenario, createAnalyzerContextStore } from './agent-context-resolver.mjs';
+import { reviewSavedAnalyzer } from './saved-analyzer-review.mjs';
 import { buildLeadCommitEnvelope } from './lead-field-provenance.mjs';
 import { loadBatchReviewRoster } from './batch-review-roster.mjs';
 import { loadAppliedBatchLeads, runBatchApply } from './batch-apply.mjs';
@@ -67269,44 +67270,29 @@ async function handleSavedAnalyzerReview(request, body, requestTiming, timingTur
   const session = getTeamAuthMeta(request, body);
   const canRead = session.ok && session.source === 'session-token' && getTeamPermissions(session).canViewLeads === true;
   const enabled = process.env.PBK_AVA_ANALYZER_REVIEW_ENABLED === '1';
-  const store = createAnalyzerContextStore(queryPgRows);
-  let context = null;
-  let snapshot = null;
-  let failedSnapshot = false;
-
-  if (canRead && enabled && leadId) {
-    context = await requestTiming.measure('analyzer_context_read', () => resolveAgentContext({
-      staffScope: { workspaceId: 'pbk', canViewLeads: true },
-      leadId, surface: 'analyzer', asOf: isoNow(),
-    }, store));
-    if (context.status !== 'unavailable') {
-      request.avaStream?.signal.throwIfAborted();
-      try {
-        snapshot = await requestTiming.measure('analyzer_context_snapshot', () => store.recordSnapshot(context));
-      } catch {
-        failedSnapshot = true;
-      }
-    }
-  }
-  const status = !canRead ? 'access_restricted' : !enabled ? 'disabled' : !leadId ? 'lead_required'
-    : failedSnapshot ? 'snapshot_unavailable' : context.status;
-  const messages = {
-    access_restricted: 'Sign in to the PBK staff workspace to review saved Analyzer evidence.',
-    disabled: 'Saved Analyzer review is not enabled for this workspace.',
-    lead_required: 'Open a saved lead in Ava Chat, then ask me to review its saved Analyzer evidence.',
-    snapshot_unavailable: 'I could not record the saved evidence references. Try the review again shortly.',
-  };
-  const summary = messages[status] ? { answer: messages[status], artifactRefs: [] } : summarizeAnalyzerContext(context);
-  if (request.avaStream) await request.avaStream.onAnswer(summary.answer);
+  const disconnected = new AbortController();
+  const stop = () => disconnected.abort();
+  request.once?.('aborted', stop);
+  request.socket?.once?.('close', stop);
+  const signal = AbortSignal.any([disconnected.signal, request.avaStream?.signal, request.signal].filter(Boolean));
+  if (request.aborted || request.socket?.destroyed) stop();
+  try {
+  const review = await reviewSavedAnalyzer({ staffScope: { workspaceId: 'pbk', canViewLeads: canRead },
+    enabled, leadId, asOf: isoNow(), signal }, { store: createAnalyzerContextStore(queryPgRows),
+    measure: (stage, callback) => requestTiming.measure(stage, callback) });
+  const { snapshot, status } = review;
+  signal.throwIfAborted();
+  if (request.avaStream) await request.avaStream.onAnswer(review.answer);
+  signal.throwIfAborted();
   requestTiming.markFirstToken();
-  markAgentTimingFirstContent(timingTurn, summary.answer);
+  markAgentTimingFirstContent(timingTurn, review.answer);
   return {
     statusCode: 200,
     body: {
       ok: true,
       mode: 'command-center-assistant',
       sessionId: getPublicAvaAssistantSessionId(request, body),
-      answer: summary.answer,
+      answer: review.answer,
       suggestions: [],
       usedIntent: 'saved_analyzer_review',
       assistantAction: 'tool_plan',
@@ -67314,12 +67300,16 @@ async function handleSavedAnalyzerReview(request, body, requestTiming, timingTur
       toolPlan: null,
       toolResult: {
         ok: Boolean(snapshot), result: 'ava_analyzer_review', status, writeMode: 'read_only',
-        providerWrite: false, snapshot, artifactRefs: summary.artifactRefs,
-        gaps: failedSnapshot ? [] : context?.gaps || [],
+        providerWrite: false, snapshot, artifactRefs: review.artifactRefs,
+        gaps: review.gaps, verification: review.verification,
       },
       requestTiming: requestTiming.snapshot(),
     },
   };
+  } finally {
+    request.off?.('aborted', stop);
+    request.socket?.off?.('close', stop);
+  }
 }
 
 async function handleInternalAvaAssistantChatRequest(request) {

@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import {
   bindAnalyzerScenario, createAnalyzerContextStore, resolveAgentContext, summarizeAnalyzerContext,
 } from './agent-context-resolver.mjs';
+import * as resolver from './agent-context-resolver.mjs';
 
 const asOf = '2099-01-03T00:00:00.000Z';
 const savedAt = '2099-01-02T00:00:00.000Z';
@@ -14,6 +15,21 @@ const comparable = { id: 'sale-fixture', address: '124 Fictional Street', price:
 const scenarioId = 'd3c9a319-c769-471e-8865-b6b46ddf9011';
 const scope = { workspaceId: 'pbk', canViewLeads: true };
 const request = { staffScope: scope, leadId: 'lead-fixture', surface: 'analyzer', asOf };
+
+test('shared hash helpers preserve the existing private snapshot identity and key order', async () => {
+  assert.equal(typeof resolver.hashAnalyzerContext, 'function');
+  assert.equal(typeof resolver.hashAnalyzerValue, 'function');
+  const context = { contextId: '00000000-0000-4000-8000-000000000001', workspaceId: 'pbk', leadId: 'lead-fixture',
+    surface: 'analyzer', schema: 'pbk.analyzer-review.v1', asOf, status: 'partial', artifacts: [], gaps: [{ kind: 'analysis', reason: 'missing' }] };
+  const store = createAnalyzerContextStore(async (_sql, values) => ({ rows: [{ id: values[0] }] }));
+  assert.equal(resolver.hashAnalyzerContext(context), 'f01ea1c1c1d783efe746e055b75f016fe28159067bbf812815cee01b8985ba86');
+  assert.equal(resolver.hashAnalyzerContext(context), (await store.recordSnapshot(context)).contextHash);
+  assert.equal(resolver.hashAnalyzerContext(Object.fromEntries(Object.entries(context).reverse())), resolver.hashAnalyzerContext(context));
+  for (const patch of [{ contextId: 'other' }, { asOf: savedAt }, { gaps: [] }]) {
+    assert.notEqual(resolver.hashAnalyzerContext({ ...context, ...patch }), resolver.hashAnalyzerContext(context));
+  }
+  assert.deepEqual(resolver.analyzerContextGapMessages(context), ['There is no saved Analyzer result with usable figures.']);
+});
 
 function profile() {
   return {

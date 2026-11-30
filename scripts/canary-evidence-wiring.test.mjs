@@ -271,8 +271,11 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Committed call opt-outs save independently of speech. Staff voice rehearsals
   // require an approved dispatch and keep their receipts outside seller records and learning.
   // Staff price rehearsals assemble transcript fragments and verify recall against the saved turn without writing spoken text to shared diagnostics.
+  // Analyzer claim verification changes only handleSavedAnalyzerReview and its imports.
+  // AST scope comparison against 4087bf52 confirms all other bridge bytes are unchanged;
+  // the real-handler wiring suite covers staff scope, exact snapshots and Stop races.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '824843513f209886672c56e201582659ac604f5c755be571b012da3f27a06a77');
+    '82f6089bddddca378a8f1f570539b2e6257314dd437f20fae118645b3bcf0024');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

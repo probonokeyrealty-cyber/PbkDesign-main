@@ -39,4 +39,3 @@ export function resolveLeadReviewEvidence(lead, leadId, records) {
 }
 
 export const authorityDiscoveryQuestion = 'Who is involved in deciding whether to sell, and who has final say?';
-

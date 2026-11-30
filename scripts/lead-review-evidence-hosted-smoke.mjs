@@ -100,4 +100,3 @@ if (process.argv.includes('--seed-staging') || process.argv.includes('--seed-exi
   }
   console.log('A → B → A passed and both simulated Inbox handoffs cite the matching evidence.');
 }
-

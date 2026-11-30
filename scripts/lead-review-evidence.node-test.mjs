@@ -54,4 +54,3 @@ test('conflicting confirmed prices and mismatched lead identity cannot produce a
   assert.equal(resolveLeadReviewEvidence(lead, a, lead.leadReviewEvidence).askingPrice.status, 'conflicting');
   assert.equal(resolveLeadReviewEvidence(lead, b), null);
 });
-

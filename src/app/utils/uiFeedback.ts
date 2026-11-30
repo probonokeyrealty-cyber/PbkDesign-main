@@ -25,7 +25,7 @@ export function toastRetry(title: string, desc: string, retryFn: () => void | Pr
     title,
     desc,
     tone: 'warning',
-    actionLabel: 'Retry',
+    actionLabel: 'Try again',
     retryId,
   });
 }
@@ -53,6 +53,11 @@ export function toastUndo({
     actionLabel: undoLabel,
     undoId,
   });
+}
+
+export function discardToastAction({ retryId, undoId }: UiToastPayload) {
+  if (retryId) retryHandlers.delete(retryId);
+  if (undoId) undoHandlers.delete(undoId);
 }
 
 export async function runToastRetry(retryId: string) {

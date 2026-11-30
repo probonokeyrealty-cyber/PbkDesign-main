@@ -1712,10 +1712,13 @@ function AvaChatSession({ scope, initialDraft }: { scope: AvaChatScope; initialD
       }
       setDraft('');
       setTranscript(command);
+      const awaitingApproval = result.result === 'queued_for_approval';
       showUiToast({
-        tone: 'success',
-        title: result.result === 'queued_for_approval' ? 'Ready for your approval' : 'Ava is on it',
-        desc: result.message || 'Ava picked up your request.',
+        tone: awaitingApproval ? 'info' : 'success',
+        title: awaitingApproval ? 'Waiting for your approval' : 'Ava received your request',
+        desc: awaitingApproval
+          ? 'Review the request in the approval queue before it can proceed.'
+          : undefined,
       });
       releaseSubmit();
 
@@ -1760,19 +1763,19 @@ function AvaChatSession({ scope, initialDraft }: { scope: AvaChatScope; initialD
         });
         showUiToast({
           tone: decision === 'approved' ? 'success' : 'info',
-          title: decision === 'approved' ? 'Approved' : 'Denied',
+          title: decision === 'approved' ? 'Approval saved' : 'Request declined',
           desc:
             decision === 'approved'
-              ? 'Ava will continue now that you approved it.'
-              : 'Ava will leave that request stopped.',
+              ? 'Check the request for its latest status.'
+              : 'The request stays stopped.',
         });
         await Promise.allSettled([refresh(), load({ silent: true })]);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : `Could not ${decision} this approval.`;
-        setSubmitError(message);
+      } catch {
+        const message = 'Check the request’s current status before trying again.';
+        setSubmitError(`We couldn’t confirm your decision. ${message}`);
         showUiToast({
           tone: 'error',
-          title: 'Approval update failed',
+          title: 'Couldn’t confirm your decision',
           desc: message,
           critical: true,
         });

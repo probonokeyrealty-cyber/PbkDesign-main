@@ -247,6 +247,18 @@
   flex-wrap: wrap;
   gap: 12px;
 }
+.portal-file {
+  max-width: 100%;
+  padding: 12px;
+  border: 1px solid var(--portal-border);
+  border-radius: 12px;
+}
+.portal-file p {
+  margin: 0 0 8px;
+}
+.portal-file p:last-child {
+  margin-bottom: 0;
+}
 .portal-check {
   flex-direction: row !important;
   align-items: center;
@@ -369,9 +381,34 @@
   border-radius: 12px;
   margin: 20px 0 !important;
 }
+.portal-save-status:not(:empty) {
+  margin-top: 10px;
+  color: var(--portal-muted);
+  font-size: 14px;
+}
+.portal-receipt h3 {
+  margin-bottom: 8px;
+}
+.portal-receipt .portal-line {
+  margin-top: 14px;
+  justify-content: flex-start;
+}
+.portal-empty p {
+  margin: 6px 0 12px;
+}
 .portal-inquiry {
   border-bottom: 1px solid var(--portal-border);
   padding: 24px 0;
+}
+.portal-inquiry-actions {
+  margin-top: 12px;
+}
+.portal-inquiry-actions p {
+  margin-bottom: 0;
+}
+.portal-inquiry .portal-facts dd {
+  min-width: 0;
+  text-align: end;
 }
 .portal-history {
   padding: 16px 0;

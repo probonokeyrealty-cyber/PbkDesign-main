@@ -88,8 +88,8 @@ function dispatchShortcutEvent(eventName: string, label: string) {
     if (detail.handled) return;
     showUiToast({
       tone: 'info',
-      title: 'Shortcut not handled',
-      desc: `${label} has no active panel on this page.`,
+      title: 'Shortcut unavailable here',
+      desc: `Open the page where you want to use ${label}.`,
     });
   }, 0);
 }
@@ -125,7 +125,6 @@ export function ParadiseLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const [prefs, setPrefs] = useState(() => readPbkPrefs());
-  const [systemTheme, setSystemTheme] = useState(() => getSystemPbkTheme());
   const [prefsSource, setPrefsSource] = useState('Device prefs');
   const [shortcutOpen, setShortcutOpen] = useState(false);
   const [skeletonOn, setSkeletonOn] = useState(false);
@@ -145,15 +144,12 @@ export function ParadiseLayout() {
         });
         setPrefsSource('Bridge settings');
         await refresh();
-      } catch (error) {
+      } catch {
         setPrefsSource('Device prefs');
         showUiToast({
           tone: 'warning',
-          title: 'Shell preference saved locally',
-          desc:
-            error instanceof Error
-              ? `${error.message}. Using localStorage:pbk:prefs:v1 fallback.`
-              : 'Bridge settings were unavailable. Using localStorage:pbk:prefs:v1 fallback.',
+          title: 'Preference saved on this device',
+          desc: 'We couldn’t sync it to your other devices.',
         });
       }
       return next;
@@ -192,7 +188,6 @@ export function ParadiseLayout() {
     const media = window.matchMedia('(prefers-color-scheme: light)');
     const onChange = () => {
       const nextSystemTheme = getSystemPbkTheme();
-      setSystemTheme(nextSystemTheme);
       if (!bridgePrefsHydratedRef.current && !hasStoredPbkThemePreference()) {
         setPrefs((current) => ({ ...current, theme: nextSystemTheme }));
       }
@@ -389,8 +384,7 @@ export function ParadiseLayout() {
           onStayActive={() =>
             showUiToast({
               tone: 'success',
-              title: 'Session kept active',
-              desc: `Dashboard stays in ${systemTheme} system-aware mode.`,
+              title: 'You’re still signed in',
             })
           }
         />

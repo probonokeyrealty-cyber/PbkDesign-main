@@ -245,14 +245,13 @@ export function ShellTopbar({
       await refresh();
       showUiToast({
         tone: 'success',
-        title: `Autopilot: ${AUTOPILOT_MODES[operatingMode]}`,
+        title: `Autopilot set to ${AUTOPILOT_MODES[operatingMode]}`,
       });
-    } catch (error) {
+    } catch {
       showUiToast({
         tone: 'error',
-        title: 'Autopilot update failed',
-        desc:
-          error instanceof Error ? error.message : 'The bridge did not save the operating mode.',
+        title: 'Couldn’t confirm the Autopilot change',
+        desc: 'Check the current mode before trying again.',
       });
     } finally {
       setPendingMode(null);

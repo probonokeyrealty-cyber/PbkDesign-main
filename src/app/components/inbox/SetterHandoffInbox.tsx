@@ -47,7 +47,9 @@ export function SetterHandoffInbox() {
       .catch(() => {
         if (!controller.signal.aborted) {
           setHandoffs([]);
-          setError('Could not load appointment handoffs.');
+          setError(
+            'We couldn’t load the appointment handoffs. Select Refresh handoffs to try again.'
+          );
         }
       })
       .finally(() => {
@@ -63,7 +65,9 @@ export function SetterHandoffInbox() {
       const { handoff } = await decideSetterHandoff(id, action);
       setHandoffs((records) => records.map((record) => (record.id === id ? handoff : record)));
     } catch {
-      setError('Could not save the handoff. Refresh to check its latest status.');
+      setError(
+        'We couldn’t confirm your update. Refresh handoffs to check the current status before trying again.'
+      );
     } finally {
       setPending('');
     }
@@ -81,7 +85,8 @@ export function SetterHandoffInbox() {
         <div>
           <h2 id="setter-handoff-heading">Ava appointment handoffs</h2>
           <p>
-            Staff rehearsal · review the proposed appointment and confirm who owns the next step.
+            Review Ava’s appointment proposals and see who owns the next step. These are staff
+            rehearsals.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -112,7 +117,9 @@ export function SetterHandoffInbox() {
           </p>
         )}
         {!loading && !error && !handoffs.length && (
-          <p className="m-3 text-sm">No appointment handoffs yet.</p>
+          <p className="m-3 text-sm">
+            No appointment handoffs yet. Proposals from Ava’s setter rehearsal will appear here.
+          </p>
         )}
         {!loading &&
           handoffs.map((handoff) => (
@@ -176,10 +183,13 @@ export function SetterHandoffInbox() {
               <p role="status" className="mb-2 font-semibold">
                 {statusLabels[handoff.status]}
               </p>
-              {handoff.status !== 'accepted' && (
-                <p className="mb-2 text-sm">Ava owns the next step until the closer accepts.</p>
-              )}
-              <p className="mb-3 text-sm">Review and acceptance update this staff record only.</p>
+              <p className="mb-3 text-sm">
+                {handoff.status === 'proposed'
+                  ? 'Check the proposed time, participants, and contact plan. The closer can accept after you mark it reviewed.'
+                  : handoff.status === 'reviewed'
+                    ? 'Ava owns the next step until the closer accepts. Accepting updates the owner on this rehearsal.'
+                    : 'Open the lead to see the updated owner. This rehearsal did not book an appointment.'}
+              </p>
               <div className="flex flex-wrap gap-2">
                 {handoff.status !== 'accepted' && (
                   <button
@@ -190,7 +200,11 @@ export function SetterHandoffInbox() {
                       void update(handoff.id, handoff.status === 'proposed' ? 'review' : 'accept')
                     }
                   >
-                    {handoff.status === 'proposed' ? 'Mark reviewed' : 'Accept as closer'}
+                    {pending === handoff.id
+                      ? 'Saving…'
+                      : handoff.status === 'proposed'
+                        ? 'Mark reviewed'
+                        : 'Accept as closer'}
                   </button>
                 )}
                 <Link

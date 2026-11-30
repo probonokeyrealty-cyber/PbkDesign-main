@@ -11,6 +11,14 @@ const lifetime = createSessionLifetime(() => {
   window.dispatchEvent(new Event('pbk-portal-expired'));
 });
 export type PortalMember = { id: string; email: string; role: 'investor' | 'editor' | 'reviewer' };
+export class PortalRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+  }
+}
 function expireRejectedSession(response: Response) {
   if (response.status !== 401 || !accessToken) return;
   accessToken = '';
@@ -35,10 +43,14 @@ export async function portalRequest(
     signal: AbortSignal.timeout(20000),
   });
   expireRejectedSession(response);
-  const result = await response.json();
   if (!response.ok) {
-    throw new Error(result.error || 'Unable to complete this action.');
+    const problem = await response.json().catch(() => null);
+    throw new PortalRequestError(
+      typeof problem?.error === 'string' ? problem.error : 'Unable to complete this action.',
+      response.status
+    );
   }
+  const result = await response.json();
   if (['authVerify', 'authCallback', 'authPassword', 'verifyRecovery'].includes(command)) {
     accessToken = command === 'authCallback' ? callbackToken! : result.token;
     lifetime.arm(result.expiresIn);

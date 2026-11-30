@@ -6,13 +6,27 @@ import PacketFiles, { type QueuedPacketFile } from './PacketFiles';
 import {
   completeEmailCallback,
   isPasswordRecovery,
+  PORTAL_API,
   portalRequest,
+  PortalRequestError,
   uploadPortalAsset,
   type PortalMember,
 } from './portalApi';
 import './portal.css';
 
 type Draft = { [key: string]: any; checks: Record<string, boolean> };
+type InquiryFailure = {
+  text: string;
+  retryVersion?: number;
+  needsPropertyReview?: boolean;
+};
+type InquiryDraft = {
+  message: string;
+  proposed: string;
+  timing: string;
+  requestKey: string;
+  failure: InquiryFailure | null;
+};
 type Property = {
   [key: string]: any;
   id: string;
@@ -61,18 +75,141 @@ const checkLabels: Record<string, string> = {
   rights: 'Rights confirmed for all investor-visible media',
   privacy: 'Investor copy contains no seller or internal information',
 };
+function investorError(error: Error, mode: string, signedIn: boolean) {
+  if (error.message === 'Passwords do not match.') return error.message;
+  if (/not approved|staff identity/i.test(error.message))
+    return 'This account can’t open the investor portal. Check that you’re using the email from your application.';
+  if (!signedIn && /email or password is incorrect/i.test(error.message))
+    return 'Email or password is incorrect. Try again or use an email sign-in link.';
+  if (!signedIn && /invalid or expired|fresh sign-in link/i.test(error.message))
+    return mode === 'recovery'
+      ? 'That recovery code is invalid or expired. Request a new code and use the newest email.'
+      : 'That code is invalid or expired. Request a new sign-in link and use the newest email.';
+  if (/File not available/i.test(error.message))
+    return 'This file is no longer available. Refresh the property list and open the property details again.';
+  return signedIn
+    ? 'We couldn’t finish that action. Please try again.'
+    : 'We couldn’t complete sign-in. Please try again in a moment.';
+}
+function PacketAssetLink({
+  propertyId,
+  asset,
+  busy,
+  act,
+}: {
+  propertyId: string;
+  asset: { id: string; title: string };
+  busy: boolean;
+  act: (action: () => Promise<void>) => Promise<void>;
+}) {
+  const [link, setLink] = useState<{ url: string; expiresAt: number } | null>(null);
+  const [feedback, setFeedback] = useState<'idle' | 'loading' | 'error' | 'expired'>('idle');
+  const openLink = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    if (!link) return;
+    openLink.current?.focus();
+    const timer = window.setTimeout(
+      () => {
+        setLink(null);
+        setFeedback('expired');
+      },
+      Math.max(0, link.expiresAt - Date.now())
+    );
+    return () => window.clearTimeout(timer);
+  }, [link]);
+
+  return (
+    <div className="portal-file">
+      {link ? (
+        <p role="status">
+          <a
+            ref={openLink}
+            href={link.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(event) => {
+              if (Date.now() < link.expiresAt) return;
+              event.preventDefault();
+              setLink(null);
+              setFeedback('expired');
+            }}
+          >
+            Open {asset.title}
+          </a>
+          <span className="portal-muted"> · New tab</span>
+        </p>
+      ) : (
+        <>
+          {feedback === 'error' && (
+            <p role="alert">We couldn’t prepare this file. Try again in a moment.</p>
+          )}
+          {feedback === 'expired' && (
+            <p role="status">This link expired. Get a new one to open the file.</p>
+          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              void act(async () => {
+                setFeedback('loading');
+                const startedAt = Date.now();
+                try {
+                  const result = await portalRequest('file', { id: propertyId, assetId: asset.id });
+                  const url = new URL(result.url);
+                  if (
+                    url.origin !== new URL(PORTAL_API).origin ||
+                    !url.pathname.startsWith('/storage/v1/object/sign/') ||
+                    !Number.isFinite(result.expiresIn) ||
+                    result.expiresIn <= 0
+                  ) {
+                    throw new Error('Invalid private file link.');
+                  }
+                  setLink({
+                    url: url.href,
+                    expiresAt: startedAt + Math.min(result.expiresIn, 60) * 1000,
+                  });
+                  setFeedback('idle');
+                } catch (problem) {
+                  if (
+                    problem instanceof PortalRequestError &&
+                    [401, 403].includes(problem.status)
+                  ) {
+                    setFeedback('idle');
+                    throw problem;
+                  }
+                  setFeedback('error');
+                }
+              })
+            }
+          >
+            {feedback === 'loading'
+              ? 'Preparing link…'
+              : feedback === 'error'
+                ? `Try again for ${asset.title}`
+                : feedback === 'expired'
+                  ? `Get a new link for ${asset.title}`
+                  : `Get private link for ${asset.title}`}
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
 function Packet({
   p,
   busy,
   packetTab,
   setPacketTab,
   act,
+  headingRef,
 }: {
   p: any;
   busy: boolean;
   packetTab: string;
   setPacketTab: (value: string) => void;
   act: (action: () => Promise<void>) => Promise<void>;
+  headingRef?: React.Ref<HTMLHeadingElement>;
 }) {
   return (
     <section className="portal-panel" aria-label="Property packet">
@@ -86,12 +223,17 @@ function Packet({
               : 'PRIVATE PROPERTY PACKET'}{' '}
             · VERSION {p.version}
           </p>
-          <h2>{p.title}</h2>
+          <h2 ref={headingRef} tabIndex={headingRef ? -1 : undefined}>
+            {p.title}
+          </h2>
           <p>
             {p.address}, {p.city}, {p.state} {p.zip}
           </p>
         </div>
-        <span className="portal-chip">{p.status}</span>
+        <div className="portal-line">
+          <span className="portal-chip">{p.status}</span>
+          {headingRef && <a href="#investor-inquiry">Ask about this property</a>}
+        </div>
       </div>
       <nav role="tablist" aria-label="Property packet tabs">
         {['Overview', 'Property record', 'Photos'].map((tab, index) => (
@@ -170,29 +312,25 @@ function Packet({
         <div className="portal-empty">
           {p.assets?.filter((a: any) => a.kind === 'photo').length
             ? 'Approved photos are available below.'
-            : 'No approved photos yet. No listing photography has been copied.'}
+            : 'No approved photos yet.'}
         </div>
       )}
-      <div className="portal-assets">
-        {p.assets?.map((a: any) => (
-          <button
-            key={a.id}
-            disabled={busy}
-            onClick={() =>
-              act(async () => {
-                const r = await portalRequest('file', { id: p.id, assetId: a.id });
-                window.open(r.url, '_blank', 'noopener,noreferrer');
-              })
-            }
-          >
-            {a.kind === 'photo' ? 'View photo' : 'Download packet'} · {a.title}
-          </button>
-        ))}
-      </div>
-      <p className="portal-muted">
-        Private links expire in 60 seconds. A listing, match or inquiry is not an offer or a
-        contract.
-      </p>
+      {p.assets?.length > 0 && (
+        <>
+          <div className="portal-assets">
+            {p.assets.map((asset: { id: string; title: string }) => (
+              <PacketAssetLink
+                key={JSON.stringify([p.id, p.version, asset.id])}
+                propertyId={p.id}
+                asset={asset}
+                busy={busy}
+                act={act}
+              />
+            ))}
+          </div>
+          <p className="portal-muted">Private file links expire after one minute.</p>
+        </>
+      )}
     </section>
   );
 }
@@ -253,6 +391,9 @@ export function InvestorWorkspace({
     [properties, setProperties] = useState<Property[]>([]),
     [inquiries, setInquiries] = useState<any[]>([]),
     [saved, setSaved] = useState<string[]>([]);
+  const [lastLoadedAt, setLastLoadedAt] = useState<number | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const loadFeedback = useRef<HTMLDivElement>(null);
   const [view, setView] = useState(staffMode ? 'Property log' : 'Inventory'),
     [selected, setSelected] = useState<Property | null>(null),
     [draft, setDraft] = useState<Draft>({ ...blank, checks: { ...blank.checks } }),
@@ -268,8 +409,16 @@ export function InvestorWorkspace({
   const [message, setMessage] = useState(''),
     [proposed, setProposed] = useState(''),
     [timing, setTiming] = useState(''),
-    [requestKey, setRequestKey] = useState(() => crypto.randomUUID()),
+    [requestKey, setRequestKey] = useState<string>(() => crypto.randomUUID()),
     [receipt, setReceipt] = useState<any>(null);
+  const [inquiryFailure, setInquiryFailure] = useState<InquiryFailure | null>(null);
+  const inquiryDrafts = useRef(new Map<string, InquiryDraft>());
+  const inquiryFailureRef = useRef<HTMLDivElement>(null);
+  const packetHeading = useRef<HTMLHeadingElement>(null);
+  const inquiryReceipt = useRef<HTMLHeadingElement>(null);
+  const emptySaved = useRef<HTMLElement>(null);
+  const inquiriesHeading = useRef<HTMLHeadingElement>(null);
+  const [savedFeedback, setSavedFeedback] = useState<{ id: string; text: string } | null>(null);
   const [packetFiles, setPacketFiles] = useState<QueuedPacketFile[]>([]);
   const hasQueuedFiles = packetFiles.length > 0;
   const hasUnsavedChanges = dirty || hasQueuedFiles;
@@ -282,6 +431,12 @@ export function InvestorWorkspace({
   );
   const clearPrivateState = useCallback(() => {
     sessionGeneration.current++;
+    inquiryDrafts.current.clear();
+    setNotice('');
+    setInquiryFailure(null);
+    setSavedFeedback(null);
+    setLastLoadedAt(null);
+    setLoadFailed(false);
     clearPrivateSession(
       {
         member: setMember,
@@ -322,15 +477,36 @@ export function InvestorWorkspace({
     );
   }, [staffMode]);
   const refresh = useCallback(async () => {
-    const [p, i, s] = await Promise.all([
-      portalRequest('list'),
-      portalRequest('inquiries'),
-      portalRequest('saved'),
-    ]);
-    setProperties(p.properties);
-    setInquiries(i.inquiries);
-    setSaved(s.ids);
-  }, []);
+    const generation = sessionGeneration.current;
+    setLoadFailed(false);
+    try {
+      const [p, i, s] = await Promise.all([
+        portalRequest('list'),
+        portalRequest('inquiries'),
+        portalRequest('saved'),
+      ]);
+      if (generation !== sessionGeneration.current) return null;
+      const refreshedProperties: Property[] = p.properties;
+      setProperties(refreshedProperties);
+      setInquiries(i.inquiries);
+      setSaved(s.ids);
+      setLastLoadedAt(Date.now());
+      return refreshedProperties;
+    } catch (problem) {
+      if (generation !== sessionGeneration.current) return null;
+      if (
+        staffMode ||
+        (problem instanceof PortalRequestError && [401, 403].includes(problem.status))
+      ) {
+        throw problem;
+      }
+      setLoadFailed(true);
+      return null;
+    }
+  }, [staffMode]);
+  useEffect(() => {
+    if (loadFailed) loadFeedback.current?.focus();
+  }, [loadFailed]);
   const enterWorkspace = useCallback(async () => {
     const r = await portalRequest('session');
     if (
@@ -360,7 +536,11 @@ export function InvestorWorkspace({
       .catch((e) => {
         if (active) {
           clearPrivateState();
-          setError((e as Error).message);
+          setError(
+            staffMode
+              ? (e as Error).message
+              : 'That sign-in link couldn’t open the portal. Request a new link and use the newest email.'
+          );
         }
       })
       .finally(() => {
@@ -369,7 +549,7 @@ export function InvestorWorkspace({
     return () => {
       active = false;
     };
-  }, [clearPrivateState, enterWorkspace]);
+  }, [clearPrivateState, enterWorkspace, staffMode]);
   useEffect(() => {
     if (!hasUnsavedChanges) return;
     const protect = (event: BeforeUnloadEvent) => {
@@ -407,20 +587,144 @@ export function InvestorWorkspace({
       errorSummary.current?.scrollIntoView({ block: 'center', behavior: 'instant' });
     }
   }, [error]);
-  async function act(action: () => Promise<void>) {
+  useEffect(() => {
+    if (inquiryFailure) inquiryFailureRef.current?.focus();
+  }, [inquiryFailure]);
+  useEffect(() => {
+    if (receipt) inquiryReceipt.current?.focus();
+  }, [receipt]);
+  async function act(action: () => Promise<void>, failureMessage?: string) {
+    const generation = sessionGeneration.current;
     setError('');
     setNotice('');
     setBusy(true);
     try {
       await action();
     } catch (e) {
-      setError((e as Error).message);
-      if (
-        /session expired|Sign in again|not approved|Sign in to continue/i.test((e as Error).message)
-      )
+      if (generation !== sessionGeneration.current) return;
+      const problem = e instanceof Error ? e : new Error('Unable to complete this action.');
+      if (/session expired|Sign in again|not approved|Sign in to continue/i.test(problem.message)) {
         clearPrivateState();
+        setError(staffMode ? problem.message : investorError(problem, loginMode, Boolean(member)));
+      } else {
+        setError(
+          staffMode
+            ? problem.message
+            : failureMessage || investorError(problem, loginMode, Boolean(member))
+        );
+      }
     } finally {
       setBusy(false);
+    }
+  }
+  function clearFilters() {
+    setSearch('');
+    setFilter('All');
+    setAssetFilter('All');
+    setMaxPrice('');
+  }
+  function rememberInquiryDraft() {
+    if (!selected || receipt || !(message || proposed || timing || inquiryFailure)) return;
+    inquiryDrafts.current.set(selected.id, {
+      message,
+      proposed,
+      timing,
+      requestKey,
+      failure: inquiryFailure,
+    });
+  }
+  function openInvestorProperty(property: Property) {
+    if (selected?.id !== property.id) {
+      rememberInquiryDraft();
+      const draft = inquiryDrafts.current.get(property.id);
+      inquiryDrafts.current.delete(property.id);
+      setReceipt(null);
+      setInquiryFailure(draft?.failure ?? null);
+      setRequestKey(draft?.requestKey ?? crypto.randomUUID());
+      setMessage(draft?.message ?? '');
+      setProposed(draft?.proposed ?? '');
+      setTiming(draft?.timing ?? '');
+      setNotice(draft && !draft.failure ? 'Your draft for this property is still here.' : '');
+    }
+    setSelected(property);
+    requestAnimationFrame(() => packetHeading.current?.focus());
+  }
+  function refreshWorkspace() {
+    void act(async () => {
+      const latest = await refresh();
+      if (!latest || staffMode) return;
+      const currentProperty = latest.find((property) => property.id === selected?.id);
+      if (selected && !currentProperty) {
+        setSelected(null);
+        setReceipt(null);
+        setInquiryFailure(null);
+        setNotice('This property is no longer available in the portal.');
+        requestAnimationFrame(() => document.getElementById('investor-workspace-title')?.focus());
+      } else if (selected && currentProperty) {
+        setSelected(currentProperty);
+        if (inquiryFailure?.needsPropertyReview) {
+          setInquiryFailure(null);
+          setPacketTab('Overview');
+          setNotice('Updated property details are open. Your inquiry draft is still here.');
+          requestAnimationFrame(() => packetHeading.current?.focus());
+          return;
+        }
+        setNotice(
+          selected.version === currentProperty.version
+            ? 'Properties, saved items, and inquiries are up to date.'
+            : inquiryFailure?.retryVersion !== undefined
+              ? 'This property’s details changed. You can still retry your original inquiry.'
+              : 'This property’s details changed. Review the updated details before sending an inquiry.'
+        );
+      } else {
+        setNotice('Properties, saved items, and inquiries are up to date.');
+        if (lastLoadedAt === null)
+          requestAnimationFrame(() => document.getElementById('investor-workspace-title')?.focus());
+      }
+    });
+  }
+  async function sendInquiry(property: Property) {
+    const generation = sessionGeneration.current;
+    const version = inquiryFailure?.retryVersion ?? property.version;
+    setInquiryFailure(null);
+    try {
+      const { inquiry } = await portalRequest('inquire', {
+        id: property.id,
+        key: requestKey,
+        version,
+        message,
+        proposedCents: proposed ? Math.round(Number(proposed) * 100) : null,
+        timing,
+      });
+      if (generation !== sessionGeneration.current) return;
+      if (!inquiry?.id) throw new Error('Missing inquiry confirmation.');
+      setReceipt(inquiry);
+      setInquiries((items) => [inquiry, ...items.filter((item) => item.id !== inquiry.id)]);
+    } catch (problem) {
+      if (generation !== sessionGeneration.current) return;
+      if (problem instanceof PortalRequestError && problem.status < 500 && problem.status !== 408) {
+        if (problem.status === 401 || problem.status === 403) throw problem;
+        if (problem.status === 409 && problem.message.startsWith('Property version changed.')) {
+          setInquiryFailure({
+            needsPropertyReview: true,
+            text: 'The property details changed before your inquiry could be sent. Review the latest details before sending. Your draft is still here.',
+          });
+          return;
+        }
+        setInquiryFailure({
+          text:
+            problem.status === 409 || problem.status === 404
+              ? 'This property or inquiry may have changed. Check My inquiries first, then refresh and open the property again to review its latest details.'
+              : problem.status === 429
+                ? 'Please wait a moment before trying again. Your message is still here.'
+                : 'We couldn’t accept this inquiry. Check your message and optional details, then try again.',
+        });
+      } else {
+        setInquiryFailure({
+          retryVersion: version,
+          text: 'We couldn’t confirm whether your inquiry arrived. Try sending the same inquiry again. It won’t create a duplicate.',
+        });
+      }
     }
   }
   function leaveEditor() {
@@ -584,7 +888,7 @@ export function InvestorWorkspace({
                 }
                 setPasswordSetup(false);
                 await enterWorkspace();
-                setNotice('Your password was updated.');
+                setNotice('Password updated. You can use it the next time you sign in.');
               });
             }}
           >
@@ -655,7 +959,7 @@ export function InvestorWorkspace({
           <p>
             {staffMode
               ? 'Use your approved staff email and password. This is separate from your Command Center team session.'
-              : 'Sign in with the email on your approved PBK application.'}
+              : 'Use the email you gave PBK when you applied for investor access.'}
           </p>
           <form
             onSubmit={(e) => {
@@ -676,7 +980,7 @@ export function InvestorWorkspace({
                   await portalRequest('authStart', { email });
                   setCodeSent(true);
                   setNotice(
-                    'If your access is approved, open the sign-in link in your email. It returns you here automatically. You can also paste the unclicked link below.'
+                    'Check your email. If you have access, we’ll send a sign-in link. Open the newest link, or paste it below.'
                   );
                 } else {
                   await portalRequest('authVerify', { email, code });
@@ -727,7 +1031,9 @@ export function InvestorWorkspace({
             )}
             <button className="portal-primary" disabled={busy}>
               {busy
-                ? 'Please wait…'
+                ? loginMode === 'password'
+                  ? 'Signing in…'
+                  : 'Please wait…'
                 : loginMode === 'recovery'
                   ? 'Continue to set password'
                   : loginMode === 'password'
@@ -766,7 +1072,7 @@ export function InvestorWorkspace({
                     setCodeSent(true);
                     setCode('');
                     setNotice(
-                      'If your account is approved and registered, a PBK recovery email will arrive. Enter its recovery code here to choose your password. Use the newest email only.'
+                      'Check your email. If you have an account with access, we’ll send a code. Enter the code from the newest email below.'
                     );
                   });
                 }}
@@ -783,7 +1089,7 @@ export function InvestorWorkspace({
                     await portalRequest('recoverPassword', { email });
                     setCode('');
                     setNotice(
-                      'If your account is approved, a new recovery email is on its way. Earlier codes no longer work.'
+                      'If you have an account with access, we’ll send another code. Use the newest email.'
                     );
                   })
                 }
@@ -797,6 +1103,8 @@ export function InvestorWorkspace({
                 onClick={() => {
                   setCodeSent(false);
                   setCode('');
+                  setError('');
+                  setNotice('');
                 }}
               >
                 Use another email
@@ -813,13 +1121,17 @@ export function InvestorWorkspace({
               {error}
             </p>
           )}
-          {notice && <p role="status">{notice}</p>}
+          {notice && (
+            <p role="status" className="portal-notice">
+              {notice}
+            </p>
+          )}
           {staffMode ? (
             <a href="/">Back to Command Center</a>
           ) : (
             <>
               <a href="https://www.probonokeyrealty.com/investors#investor-application">
-                Not approved yet? Share your Buy Box with PBK →
+                Apply for investor access
               </a>
               <p className="portal-muted">
                 PBK team members sign in through the private Command Center.
@@ -909,11 +1221,13 @@ export function InvestorWorkspace({
         <p className="portal-eyebrow">
           {staffMode ? 'PREPARE · REVIEW · RELEASE' : 'CRITERIA · EVIDENCE · NEXT STEP'}
         </p>
-        <h1>{staffMode ? 'The property log.' : 'Find the details that matter.'}</h1>
+        <h1 id="investor-workspace-title" tabIndex={-1}>
+          {staffMode ? 'The property log.' : 'Explore investment properties'}
+        </h1>
         <p>
           {staffMode
             ? 'One place to prepare a property, release a reviewed packet and see investor inquiries.'
-            : 'Browse reviewed property packets, save what fits and start a conversation. Your decisions stay yours.'}
+            : 'Review property details, save the ones that fit, and ask the PBK team a question.'}
         </p>
       </div>
       <nav
@@ -932,9 +1246,14 @@ export function InvestorWorkspace({
             aria-pressed={view === name}
             onClick={() => {
               if (leaveEditor()) {
+                if (!staffMode) rememberInquiryDraft();
                 setView(name);
                 setSelected(null);
                 setReceipt(null);
+                setInquiryFailure(null);
+                setNotice('');
+                setError('');
+                setSavedFeedback(null);
                 if (name === 'Activity')
                   void act(async () => setHistory((await portalRequest('history')).events));
                 if (name === 'Investor access')
@@ -942,11 +1261,17 @@ export function InvestorWorkspace({
               }
             }}
           >
-            {name}
+            {name === 'Inventory'
+              ? 'Properties'
+              : staffMode && name === 'My inquiries'
+                ? 'Investor inquiries'
+                : name}
           </button>
         ))}
-        <a href="https://www.probonokeyrealty.com/investors#investor-application">Buy Box ↗</a>
-        <button disabled={busy} onClick={() => act(refresh)}>
+        <a href="https://www.probonokeyrealty.com/investors#investor-application">
+          {staffMode ? 'Buy Box' : 'Share your buying criteria'}
+        </a>
+        <button disabled={busy} onClick={refreshWorkspace}>
           Refresh
         </button>
       </nav>
@@ -960,7 +1285,40 @@ export function InvestorWorkspace({
           {notice}
         </p>
       )}
-      {editing && staffMode ? (
+      {!staffMode && loadFailed && (
+        <div ref={loadFeedback} tabIndex={-1} className="portal-error">
+          <div role="alert">
+            <strong>
+              {lastLoadedAt === null
+                ? 'We couldn’t load your properties'
+                : 'We couldn’t check for updates'}
+            </strong>
+            <p>
+              {lastLoadedAt === null ? (
+                'You’re signed in. Try loading the portal again.'
+              ) : (
+                <>
+                  Your last loaded results are still here. Last updated{' '}
+                  <time dateTime={new Date(lastLoadedAt).toISOString()}>
+                    {new Date(lastLoadedAt).toLocaleString()}
+                  </time>
+                  .
+                </>
+              )}
+            </p>
+          </div>
+          <button type="button" disabled={busy} onClick={refreshWorkspace}>
+            {lastLoadedAt === null ? 'Try loading again' : 'Try refreshing again'}
+          </button>
+        </div>
+      )}
+      {!staffMode && lastLoadedAt === null ? (
+        !loadFailed && (
+          <section className="portal-panel">
+            <p role="status">Loading your properties…</p>
+          </section>
+        )
+      ) : editing && staffMode ? (
         <>
           <section className="portal-panel">
             <div className="portal-line">
@@ -1265,25 +1623,91 @@ export function InvestorWorkspace({
         </section>
       ) : view === 'My inquiries' ? (
         <section className="portal-panel">
-          <h2>{staffMode ? 'Investor inquiries' : 'My inquiries'}</h2>
+          <h2 ref={inquiriesHeading} tabIndex={-1}>
+            {staffMode ? 'Investor inquiries' : 'My inquiries'}
+          </h2>
           {inquiries.length ? (
-            inquiries.map((i) => (
-              <article className="portal-inquiry" key={i.id}>
-                <span className="portal-chip">{i.status}</span>
-                <h3>{i.propertyTitle}</h3>
-                <p>{i.message}</p>
-                <p>
-                  {i.proposedCents === null ? 'No proposed price' : usd(i.proposedCents)} ·{' '}
-                  {i.timing || 'Timing not provided'}
-                </p>
-                <small>
-                  Receipt {i.id} · {new Date(i.createdAt).toLocaleString()}
-                  {staffMode ? ` · ${i.investorEmail}` : ''}
-                </small>
-              </article>
-            ))
+            (staffMode
+              ? inquiries
+              : [...inquiries].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+            ).map((i) => {
+              const currentProperty = staffMode
+                ? undefined
+                : properties.find((property) => property.id === i.propertyId);
+              return (
+                <article className="portal-inquiry" key={i.id}>
+                  <span className="portal-chip">
+                    {!staffMode && i.status === 'Received' ? 'Received by PBK' : i.status}
+                  </span>
+                  <h3>{i.propertyTitle}</h3>
+                  <p>{i.message}</p>
+                  {staffMode ? (
+                    <p>
+                      {i.proposedCents === null ? 'No proposed price' : usd(i.proposedCents)} ·{' '}
+                      {i.timing || 'Timing not provided'}
+                    </p>
+                  ) : (
+                    <dl className="portal-facts">
+                      {i.proposedCents != null && (
+                        <div>
+                          <dt>Proposed price</dt>
+                          <dd>{usd(i.proposedCents)}</dd>
+                        </div>
+                      )}
+                      {i.timing && (
+                        <div>
+                          <dt>Preferred timing</dt>
+                          <dd>{i.timing}</dd>
+                        </div>
+                      )}
+                      <div>
+                        <dt>Sent</dt>
+                        <dd>
+                          <time dateTime={i.createdAt}>
+                            {new Date(i.createdAt).toLocaleString()}
+                          </time>
+                        </dd>
+                      </div>
+                    </dl>
+                  )}
+                  <small>
+                    Reference {i.id}
+                    {staffMode
+                      ? ` · ${new Date(i.createdAt).toLocaleString()} · ${i.investorEmail}`
+                      : ''}
+                  </small>
+                  {!staffMode && (
+                    <div className="portal-inquiry-actions">
+                      {currentProperty ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setView('Inventory');
+                            setPacketTab('Overview');
+                            openInvestorProperty(currentProperty);
+                          }}
+                        >
+                          Review current property details
+                        </button>
+                      ) : (
+                        <p className="portal-muted">Current property details are unavailable.</p>
+                      )}
+                    </div>
+                  )}
+                </article>
+              );
+            })
           ) : (
-            <div className="portal-empty">No inquiries yet.</div>
+            <div className="portal-empty">
+              <strong>No inquiries yet</strong>
+              {!staffMode && (
+                <>
+                  <p>When you send a question about a property, you can find it here.</p>
+                  <button onClick={() => setView('Inventory')}>Browse properties</button>
+                </>
+              )}
+            </div>
           )}
         </section>
       ) : (
@@ -1295,7 +1719,7 @@ export function InvestorWorkspace({
                   ? 'Houses and packets'
                   : view === 'Saved properties'
                     ? 'Saved properties'
-                    : 'Reviewed inventory'}
+                    : 'Available to browse'}
               </h2>
               {staffMode && (
                 <button className="portal-primary" disabled={busy} onClick={() => edit(null)}>
@@ -1323,7 +1747,7 @@ export function InvestorWorkspace({
                 </select>
               </label>
               <label>
-                Asset type
+                Property type
                 <select value={assetFilter} onChange={(e) => setAssetFilter(e.target.value)}>
                   {['All', 'Single-family', '2–4 units', '5+ units', 'Land', 'Commercial'].map(
                     (s) => (
@@ -1375,18 +1799,9 @@ export function InvestorWorkspace({
                         className="portal-primary"
                         disabled={busy}
                         onClick={() => {
-                          setReceipt(null);
                           setPacketTab('Overview');
                           if (staffMode) edit(p);
-                          else {
-                            if (selected?.id !== p.id) {
-                              setRequestKey(crypto.randomUUID());
-                              setMessage('');
-                              setProposed('');
-                              setTiming('');
-                            }
-                            setSelected(p);
-                          }
+                          else openInvestorProperty(p);
                         }}
                       >
                         {staffMode ? 'Open draft' : 'View property packet'}
@@ -1395,22 +1810,60 @@ export function InvestorWorkspace({
                         <button
                           disabled={busy}
                           onClick={() =>
-                            act(async () =>
-                              setSaved((await portalRequest('toggleSaved', { id: p.id })).ids)
-                            )
+                            act(async () => {
+                              const { ids } = await portalRequest('toggleSaved', { id: p.id });
+                              const isSaved = ids.includes(p.id);
+                              setSaved(ids);
+                              if (!isSaved && view === 'Saved properties') {
+                                if (list.length === 1)
+                                  requestAnimationFrame(() => emptySaved.current?.focus());
+                                setNotice('Property removed from Saved properties.');
+                              } else {
+                                setSavedFeedback({
+                                  id: p.id,
+                                  text: isSaved
+                                    ? 'Property saved. Find it under Saved properties.'
+                                    : 'Property removed from Saved properties.',
+                                });
+                              }
+                            }, 'We couldn’t confirm the change. Refresh to check whether the property is saved.')
                           }
                         >
-                          {saved.includes(p.id) ? 'Unsave property' : 'Save property'}
+                          {saved.includes(p.id) ? 'Remove from saved' : 'Save property'}
                         </button>
                       )}
+                      <div role="status" className="portal-save-status">
+                        {savedFeedback?.id === p.id ? savedFeedback.text : ''}
+                      </div>
                     </article>
                   );
                 })
               ) : (
                 <div className="portal-empty">
-                  {staffMode
-                    ? 'No houses yet. Add a property to begin a private draft.'
-                    : 'No properties match this view. Availability changes; you can update your Buy Box or check again later.'}
+                  {staffMode ? (
+                    'No properties in this view.'
+                  ) : search || filter !== 'All' || assetFilter !== 'All' || maxPrice ? (
+                    <>
+                      <strong ref={emptySaved} tabIndex={-1}>
+                        No properties match these filters
+                      </strong>
+                      <p>Clear the filters to see more properties.</p>
+                      <button onClick={clearFilters}>Clear filters</button>
+                    </>
+                  ) : view === 'Saved properties' ? (
+                    <>
+                      <strong ref={emptySaved} tabIndex={-1}>
+                        No saved properties yet
+                      </strong>
+                      <p>Save properties you want to come back to.</p>
+                      <button onClick={() => setView('Inventory')}>Browse properties</button>
+                    </>
+                  ) : (
+                    <>
+                      <strong>No properties to browse right now</strong>
+                      <p>Check back for new properties, or share your buying criteria with PBK.</p>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -1423,43 +1876,57 @@ export function InvestorWorkspace({
                 packetTab={packetTab}
                 setPacketTab={setPacketTab}
                 act={act}
+                headingRef={packetHeading}
               />
-              <section className="portal-panel">
-                <h2>Start a conversation</h2>
-                <p>
-                  This inquiry is nonbinding. It does not reserve a property or create a contract.
-                </p>
+              <section className="portal-panel" aria-labelledby="investor-inquiry">
+                <h2 id="investor-inquiry" tabIndex={-1}>
+                  Ask about this property
+                </h2>
+                {!receipt && (
+                  <p>
+                    Ask a question or share your interest. An inquiry doesn’t reserve the property or
+                    create a contract.
+                  </p>
+                )}
                 {receipt ? (
-                  <div role="status">
-                    <h3>Inquiry received</h3>
-                    <p>Reference: {receipt.id}</p>
-                    <p>Your request appears in My inquiries. No appointment has been booked.</p>
-                    <button
-                      onClick={() => {
-                        setReceipt(null);
-                        setMessage('');
-                        setRequestKey(crypto.randomUUID());
-                      }}
-                    >
-                      Start another inquiry
-                    </button>
+                  <div className="portal-notice portal-receipt">
+                    <h3 ref={inquiryReceipt} tabIndex={-1}>
+                      Inquiry received
+                    </h3>
+                    <p><strong>{selected.title}</strong></p>
+                    <p>Your inquiry is saved. An inquiry doesn’t reserve the property or book an appointment.</p>
+                    <small className="portal-muted">Reference {receipt.id}</small>
+                    <div className="portal-line">
+                      <button
+                        className="portal-primary"
+                        onClick={() => {
+                          setView('My inquiries');
+                          setSelected(null);
+                          setReceipt(null);
+                          requestAnimationFrame(() => inquiriesHeading.current?.focus());
+                        }}
+                      >
+                        View my inquiries
+                      </button>
+                      <button
+                        onClick={() => {
+                          setReceipt(null);
+                          setMessage('');
+                          setProposed('');
+                          setTiming('');
+                          setRequestKey(crypto.randomUUID());
+                        }}
+                      >
+                        Start another inquiry
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
-                      void act(async () => {
-                        const r = await portalRequest('inquire', {
-                          id: selected.id,
-                          key: requestKey,
-                          version: selected.version,
-                          message,
-                          proposedCents: proposed ? Math.round(Number(proposed) * 100) : null,
-                          timing,
-                        });
-                        setReceipt(r.inquiry);
-                        await refresh();
-                      });
+                      if (!busy && !inquiryFailure?.needsPropertyReview)
+                        void act(() => sendInquiry(selected));
                     }}
                   >
                     <label>
@@ -1468,6 +1935,7 @@ export function InvestorWorkspace({
                         required
                         minLength={5}
                         maxLength={2000}
+                        readOnly={busy || inquiryFailure?.retryVersion !== undefined}
                         value={message}
                         onChange={(e) => setMessage(e.target.value)}
                       />
@@ -1479,17 +1947,46 @@ export function InvestorWorkspace({
                           type="number"
                           min="0"
                           step="0.01"
+                          readOnly={busy || inquiryFailure?.retryVersion !== undefined}
                           value={proposed}
                           onChange={(e) => setProposed(e.target.value)}
                         />
                       </label>
                       <label>
-                        Timing · optional
-                        <input value={timing} onChange={(e) => setTiming(e.target.value)} />
+                        When you’d like to move forward (optional)
+                        <input
+                          value={timing}
+                          readOnly={busy || inquiryFailure?.retryVersion !== undefined}
+                          onChange={(e) => setTiming(e.target.value)}
+                        />
                       </label>
                     </div>
-                    <button className="portal-primary" disabled={busy}>
-                      {busy ? 'Sending…' : 'Send nonbinding inquiry'}
+                    {inquiryFailure && (
+                      <div
+                        ref={inquiryFailureRef}
+                        tabIndex={-1}
+                        role="alert"
+                        className="portal-error"
+                      >
+                        {inquiryFailure.text}
+                        {inquiryFailure.needsPropertyReview && (
+                          <div className="portal-line mt-3">
+                            <button type="button" disabled={busy} onClick={refreshWorkspace}>
+                              Review updated property
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <button
+                      className="portal-primary"
+                      disabled={busy || inquiryFailure?.needsPropertyReview}
+                    >
+                      {busy
+                        ? 'Sending…'
+                        : inquiryFailure?.retryVersion !== undefined
+                          ? 'Try sending again'
+                          : 'Send inquiry'}
                     </button>
                   </form>
                 )}

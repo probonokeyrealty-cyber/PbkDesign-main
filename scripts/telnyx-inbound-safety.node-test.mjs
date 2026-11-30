@@ -37,6 +37,8 @@ function fixture({ recordingEnabled = false, human = '', underwriting = '', tran
   const preserved = JSON.stringify({ leads: state.leads, drafts: state.drafts });
   const context = vm.createContext({
     state, console: { log() {} }, Date,
+    inboundWebhookRoutesInFlight: new Set(),
+    telnyxMediaSessionsByCallId: new Map(),
     // No host process, provider SDK, filesystem, timers or real network is available in this context.
     process: { env: {} }, fetch: () => { throw Error('Unexpected network access'); },
     PBK_TELNYX_RECORD_INBOUND_CALLS: recordingEnabled,
@@ -86,12 +88,44 @@ function fixture({ recordingEnabled = false, human = '', underwriting = '', tran
     recordAgentHandoffTask: async value => { tasks.push(value); return value; },
   });
   for (const name of ['normalizePhone', 'createCallRecord', 'normalizeTelnyxTransferTarget', 'transferTelnyxCall', 'recordTelnyxCall', 'maybeRecordInboundTelnyxCall',
-    'handleAvaInboundRoute', 'requestHumanHandoffRecord']) {
+    'handleAvaInboundRoute', 'handleAvaInboundWebhookRoute', 'requestHumanHandoffRecord']) {
     vm.runInContext(functionSource(name, ['recordTelnyxCall', 'normalizeTelnyxTransferTarget'].includes(name)), context);
   }
   return { context, dispatches, spoken, streams, notifications, traces, tasks, projections, assistants, state,
     assertPreserved() { assert.equal(JSON.stringify({ leads: state.leads, drafts: state.drafts }), preserved); } };
 }
+
+test('repeated inbound webhooks do not answer or restart a call already being routed', async () => {
+  let releaseAnswer;
+  let startedAnswer;
+  const answerStarted = new Promise(resolve => { startedAnswer = resolve; });
+  const answerPending = new Promise(resolve => { releaseAnswer = resolve; });
+  let answers = 0;
+  const f = fixture({ onAnswer: async () => {
+    answers++;
+    startedAnswer();
+    await answerPending;
+  } });
+  const first = f.context.handleAvaInboundWebhookRoute(inbound);
+  await answerStarted;
+  assert.equal((await f.context.handleAvaInboundWebhookRoute(inbound)).result, 'inbound_route_in_progress');
+  releaseAnswer();
+  assert.equal((await first).result, 'live');
+  assert.equal((await f.context.handleAvaInboundWebhookRoute(inbound)).result, 'inbound_route_already_started');
+  assert.equal(answers, 1);
+  assert.equal(f.streams.length, 1);
+  assert.equal(f.state.inboundCallRoutes.length, 1);
+});
+
+test('a failed inbound startup can retry while an already active stream is protected', async () => {
+  const f = fixture({ streamOk: false });
+  assert.equal((await f.context.handleAvaInboundWebhookRoute(inbound)).result, 'provider_missing');
+  assert.equal((await f.context.handleAvaInboundWebhookRoute(inbound)).result, 'provider_missing');
+  assert.equal(f.streams.length, 2);
+  f.context.telnyxMediaSessionsByCallId.set(sampleCall, {});
+  assert.equal((await f.context.handleAvaInboundWebhookRoute(inbound)).result, 'inbound_route_already_started');
+  assert.equal(f.streams.length, 2);
+});
 
 test('automatic inbound recording defaults off, including unknown flag values', () => {
   const declaration = ast.statements.find(item => ts.isVariableStatement(item)

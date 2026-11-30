@@ -39548,6 +39548,27 @@ async function reconcileInboundLeadProfiles(params = {}) {
   };
 }
 
+const inboundWebhookRoutesInFlight = new Set();
+
+async function handleAvaInboundWebhookRoute(body, options) {
+  const { callControlId } = parseTelnyxCallPayload(body);
+  if (!callControlId) return handleAvaInboundRoute(body, options);
+  if (inboundWebhookRoutesInFlight.has(callControlId)) {
+    return { ok: true, skipped: true, result: 'inbound_route_in_progress' };
+  }
+  if (telnyxMediaSessionsByCallId.has(callControlId) ||
+      state.inboundCallRoutes?.some(route => route.callControlId === callControlId && route.status === 'live')) {
+    return { ok: true, skipped: true, result: 'inbound_route_already_started' };
+  }
+
+  inboundWebhookRoutesInFlight.add(callControlId);
+  try {
+    return await handleAvaInboundRoute(body, options);
+  } finally {
+    inboundWebhookRoutesInFlight.delete(callControlId);
+  }
+}
+
 async function handleAvaInboundRoute(body = {}, options = {}) {
   recordToolUse('routeInboundCall');
   const parsed = parseTelnyxCallPayload(body);
@@ -78486,10 +78507,15 @@ const server = createServer(async (request, response) => {
         });
         return;
       }
-      const result = await handleAvaInboundRoute(body, {
+      const routeInbound = telnyxWebhookPath ? handleAvaInboundWebhookRoute : handleAvaInboundRoute;
+      const result = await routeInbound(body, {
         actor: pathname.includes('webhooks') ? 'Telnyx inbound webhook' : body.actor || 'PBK Command Center',
         forceAfterHours: body.forceAfterHours,
       });
+      if (result.skipped) {
+        json(response, 200, result);
+        return;
+      }
       json(response, result.result === 'provider_missing' ? 202 : 200, {
         ...result,
         state: buildStateSnapshot(),
@@ -85268,7 +85294,11 @@ const server = createServer(async (request, response) => {
         return;
       }
       if (isTelnyxInboundCallWebhook(body)) {
-        const result = await handleAvaInboundRoute(body, { actor: 'Telnyx inbound webhook' });
+        const result = await handleAvaInboundWebhookRoute(body, { actor: 'Telnyx inbound webhook' });
+        if (result.skipped) {
+          json(response, 200, { ok: true, mappedEvent: 'inbound-call-route', result });
+          return;
+        }
         json(response, result.result === 'provider_missing' ? 202 : 200, {
           ok: true,
           mappedEvent: 'inbound-call-route',

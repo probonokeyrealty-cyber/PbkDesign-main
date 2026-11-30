@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { PGlite } from '@electric-sql/pglite';
 import ts from 'typescript';
 import { startIsolatedBridge } from './bridge-smoke-isolation.mjs';
+import { bindAnalyzerScenario } from './agent-context-resolver.mjs';
 import {
   calculateFlipDecision,
   decisionEvidenceVersion,
@@ -158,14 +159,17 @@ test('the production save path can write to a cold profile without changing anot
   );
   assert.equal(statements.length, 5);
   const address = { street: '26 PBK Test Lane', city: 'Orlando', state: 'FL', zip: '32801' };
+  const forgedBinding = { propertyRevision: 'f'.repeat(64), comparableRevision: 'e'.repeat(64) };
+  const submittedDraft = { ...draft, analyzerEvidenceBinding: forgedBinding };
+  const expected = bindAnalyzerScenario(normalize(draft), address);
   const db = new PGlite();
   const state = { leadImports: [] };
   const getRows = async () => (await db.query('SELECT id, phone, raw FROM lead_profiles ORDER BY id')).rows;
   let failWrite = false;
   let writes = 0;
   const context = vm.createContext({
-    state, address, draft, DATABASE_URL: 'embedded-fixture', IS_HOSTED: true,
-    normalizeDecisionScenario, addDecisionScenario, readDecisionScenarios,
+    state, address, draft: submittedDraft, DATABASE_URL: 'embedded-fixture', IS_HOSTED: true,
+    normalizeDecisionScenario, addDecisionScenario, readDecisionScenarios, bindAnalyzerScenario,
     isoNow: () => '2026-11-22T01:00:00.000Z',
     plainRecord: (value) => value ?? {},
     sameAttomAddress: (a, b) => ['street', 'city', 'state', 'zip'].every((key) => a[key] === b[key]),
@@ -202,14 +206,18 @@ test('the production save path can write to a cold profile without changing anot
     const after = await getRows();
     assert.deepEqual(after[1], before[1]);
     assert.equal(after[0].phone, before[0].phone);
+    const stored = after[0].raw.deal.investorDecisionScenarios[0];
+    assert.match(stored.analyzerEvidenceBinding.propertyRevision, /^[a-f0-9]{64}$/);
+    assert.notDeepEqual(stored.analyzerEvidenceBinding, forgedBinding);
+    assert.equal(stored.analyzerEvidenceBinding.comparableRevision, null);
     assert.deepEqual(after[0].raw, {
-      ...before[0].raw, deal: { ...before[0].raw.deal, investorDecisionScenarios: [normalize(draft)] },
+      ...before[0].raw, deal: { ...before[0].raw.deal, investorDecisionScenarios: [expected] },
     });
     const reopen = () => vm.runInContext('loadLeadForFullView("exact")', context);
-    assert.deepEqual(Array.from((await reopen()).lead.deal.investorDecisionScenarios), [normalize(draft)]);
+    assert.deepEqual(Array.from((await reopen()).lead.deal.investorDecisionScenarios), [expected]);
     state.leadImports = [{ id: 'exact', deal: { mao: 173000 }, property: { address: address.street } }];
     const restored = (await reopen()).lead;
-    assert.deepEqual(Array.from(restored.deal.investorDecisionScenarios), [normalize(draft)]);
+    assert.deepEqual(Array.from(restored.deal.investorDecisionScenarios), [expected]);
     assert.equal(restored.deal.mao, 173000, 'only the scenario field comes from the durable profile');
     assert.equal(restored.property.address, address.street);
     await db.exec("ALTER TABLE lead_profiles ADD COLUMN dnc boolean; UPDATE lead_profiles SET dnc = true WHERE id = 'exact';");

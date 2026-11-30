@@ -32,6 +32,9 @@ try {
       handoffWrites = [],
       external = [],
       errors = [];
+    const submittedIds = [];
+    let loseSubmissionReceipt = true;
+    let loseReviewReceipt = true;
     try {
       await ensureSetterHandoffSchema({ query: (sql) => db.exec(sql) });
       await context.routeWebSocket('**/*', (socket) => socket.close());
@@ -69,6 +72,17 @@ try {
               actor: body.action === 'accept' ? 'Synthetic Closer' : 'Synthetic Staff',
             },
           });
+          if (method === 'POST') {
+            submittedIds.push(body.id);
+            if (loseSubmissionReceipt && result.status < 300) {
+              loseSubmissionReceipt = false;
+              return route.fulfill({ status: 503, json: { ok: false } });
+            }
+          }
+          if (method === 'PATCH' && body.action === 'review' && loseReviewReceipt && result.status < 300) {
+            loseReviewReceipt = false;
+            return route.fulfill({ status: 503, json: { ok: false } });
+          }
           return route.fulfill({ status: result.status, json: result.body });
         }
         if (req.method() !== 'GET') {
@@ -155,7 +169,12 @@ try {
       await setter.getByText('Seller recap', { exact: true }).click();
       await expect(setter.getByText('Within 120 days', { exact: true })).toBeVisible();
       await setter.getByRole('button', { name: 'Send proposal to Inbox' }).click();
-      await setter.getByRole('link', { name: 'Open handoff in Inbox' }).click();
+      await expect(setter.getByRole('alert')).toContainText('couldn’t confirm the proposal was saved');
+      await expect(setter.getByRole('button', { name: 'Edit appointment plan' })).toHaveCount(0);
+      await setter.getByRole('button', { name: 'Try saving again' }).click();
+      const openHandoff = setter.getByRole('link', { name: 'Open handoff in Inbox' });
+      await expect(openHandoff).toBeFocused();
+      await openHandoff.press('Enter');
       const handoffs = page.getByRole('region', { name: 'Ava appointment handoffs' });
       await expect(handoffs).toBeFocused();
       await expect(handoffs.getByText('Feb 10, 2030, 3:30 PM · Pacific time')).toBeVisible();
@@ -172,6 +191,10 @@ try {
       await expect(handoffs.getByText('Still to confirm', { exact: true })).toBeVisible();
       await expect(handoffs.getByText(/Revision qa-authority-v1/)).toBeVisible();
       await handoffs.getByRole('button', { name: 'Mark reviewed' }).click();
+      await expect(handoffs.getByRole('alert')).toContainText('couldn’t confirm your update');
+      await expect(handoffs.getByRole('button', { name: 'Mark reviewed' })).toHaveCount(0);
+      await expect(handoffs.getByRole('button', { name: 'Accept as closer' })).toHaveCount(0);
+      await handoffs.getByRole('button', { name: 'Check current status' }).click();
       await expect(
         handoffs.getByText('Ready for closer acceptance', { exact: true })
       ).toBeVisible();
@@ -180,7 +203,10 @@ try {
         handoffs.getByText('Ready for closer acceptance', { exact: true })
       ).toBeVisible();
       await expect(handoffProgress.locator('[aria-current=step]')).toContainText('Closer acceptance');
-      await handoffs.getByRole('button', { name: 'Accept as closer' }).click();
+      const accept = handoffs.getByRole('button', { name: 'Accept as closer' });
+      await accept.focus();
+      await accept.press('Enter');
+      await expect(handoffs.getByRole('link', { name: 'Open lead' })).toBeFocused();
       await expect(handoffs.getByText('Closer owns the next step', { exact: true })).toBeVisible();
       await expect(handoffs.getByText('Synthetic Closer', { exact: true })).toBeVisible();
       await expect(handoffProgress.locator('[data-complete]')).toHaveCount(3);
@@ -197,7 +223,9 @@ try {
       await expect(book).toHaveCount(0);
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 90_000 });
       await expect(setter.getByRole('button', { name: 'Start setter rehearsal' })).toBeVisible();
-      assert.deepEqual(handoffWrites, ['submit', 'review', 'accept']);
+      assert.deepEqual(handoffWrites, ['submit', 'submit', 'review', 'accept']);
+      assert.equal(submittedIds.length, 2);
+      assert.equal(submittedIds[0], submittedIds[1], 'Retry must reuse the saved proposal ID');
       assert.deepEqual(writes, [], 'The rehearsal must make only internal handoff writes');
       assert.deepEqual(errors, []);
       assert.ok(

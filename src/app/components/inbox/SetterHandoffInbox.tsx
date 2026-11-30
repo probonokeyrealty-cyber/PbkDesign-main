@@ -25,6 +25,7 @@ export function SetterHandoffInbox() {
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
+  const [unconfirmed, setUnconfirmed] = useState<ReadonlySet<string>>(() => new Set());
 
   useEffect(() => {
     if (hash !== '#inbox-setter-handoffs') return;
@@ -44,7 +45,14 @@ export function SetterHandoffInbox() {
       : listSetterHandoffs(undefined, controller.signal).then(({ handoffs }) => handoffs);
     void load
       .then((records) => {
-        if (!controller.signal.aborted) setHandoffs(records);
+        if (controller.signal.aborted) return;
+        setHandoffs(records);
+        setUnconfirmed((current) => {
+          if (!current.size) return current;
+          const next = new Set(current);
+          records.forEach(({ id }) => next.delete(id));
+          return next;
+        });
       })
       .catch(() => {
         if (!controller.signal.aborted) {
@@ -60,16 +68,23 @@ export function SetterHandoffInbox() {
     return () => controller.abort();
   }, [selected, refresh]);
 
-  async function update(id: string, action: 'review' | 'accept') {
+  async function update(id: string, action: 'review' | 'accept', button: HTMLButtonElement) {
+    const card = button.closest('article');
+    const hadFocus = document.activeElement === button;
     setError('');
     setPending(id);
     try {
       const { handoff } = await decideSetterHandoff(id, action);
       setHandoffs((records) => records.map((record) => (record.id === id ? handoff : record)));
+      if (hadFocus) {
+        requestAnimationFrame(() => {
+          if (!card?.isConnected) return;
+          if (document.activeElement !== button && document.activeElement !== document.body) return;
+          card.querySelector<HTMLElement>('[data-handoff-next-action]')?.focus();
+        });
+      }
     } catch {
-      setError(
-        'We couldn’t confirm your update. Refresh handoffs to check the current status before trying again.'
-      );
+      setUnconfirmed((current) => new Set(current).add(id));
     } finally {
       setPending('');
     }
@@ -193,14 +208,33 @@ export function SetterHandoffInbox() {
                   </div>
                 )}
               </dl>
+              {unconfirmed.has(handoff.id) && (
+                <p role="alert" className="mb-3 text-sm">
+                  We couldn’t confirm your update. Check the current status before making another change.
+                </p>
+              )}
               <div className="flex flex-wrap gap-2">
-                {handoff.status !== 'accepted' && (
+                {unconfirmed.has(handoff.id) ? (
                   <button
                     type="button"
                     className="pbk-btn pbk-btn-primary"
                     disabled={Boolean(pending)}
-                    onClick={() =>
-                      void update(handoff.id, handoff.status === 'proposed' ? 'review' : 'accept')
+                    onClick={() => setRefresh((prior) => prior + 1)}
+                  >
+                    Check current status
+                  </button>
+                ) : handoff.status !== 'accepted' && (
+                  <button
+                    type="button"
+                    className="pbk-btn pbk-btn-primary"
+                    disabled={Boolean(pending)}
+                    data-handoff-next-action
+                    onClick={(event) =>
+                      void update(
+                        handoff.id,
+                        handoff.status === 'proposed' ? 'review' : 'accept',
+                        event.currentTarget
+                      )
                     }
                   >
                     {pending === handoff.id
@@ -212,6 +246,7 @@ export function SetterHandoffInbox() {
                 )}
                 <Link
                   to={`/leads/${encodeURIComponent(handoff.leadId)}`}
+                  data-handoff-next-action={handoff.status === 'accepted' || undefined}
                   className="pbk-btn pbk-btn-ghost"
                 >
                   Open lead

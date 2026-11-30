@@ -70,10 +70,15 @@ function SetterRehearsal({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const heading = useRef<HTMLHeadingElement>(null);
+  const savedLink = useRef<HTMLAnchorElement>(null);
 
   useEffect(() => {
     heading.current?.focus();
   }, [stage]);
+
+  useEffect(() => {
+    if (proposal) savedLink.current?.focus();
+  }, [proposal]);
 
   const scheduled = outcome === 'book' || outcome === 'callback';
   const currentStep = rehearsalStages.findIndex((step) => step === stage);
@@ -420,7 +425,11 @@ function SetterRehearsal({
                 </button>
               )}
               {proposal ? (
-                <Link className="pbk-btn pbk-btn-primary" to={setterHandoffInbox(proposal.id)}>
+                <Link
+                  ref={savedLink}
+                  className="pbk-btn pbk-btn-primary"
+                  to={setterHandoffInbox(proposal.id)}
+                >
                   Open handoff in Inbox
                 </Link>
               ) : (
@@ -430,7 +439,11 @@ function SetterRehearsal({
                   disabled={submitting}
                   onClick={() => void sendToInbox()}
                 >
-                  {submitting ? 'Saving to Inbox…' : 'Send proposal to Inbox'}
+                  {submitting
+                    ? 'Saving to Inbox…'
+                    : submitError
+                      ? 'Try saving again'
+                      : 'Send proposal to Inbox'}
                 </button>
               )}
             </div>

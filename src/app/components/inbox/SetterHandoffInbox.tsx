@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import {
   decideSetterHandoff,
@@ -30,6 +30,9 @@ export function SetterHandoffInbox() {
   const { hash } = useLocation();
   const section = useRef<HTMLElement>(null);
   const filterBar = useRef<HTMLDivElement>(null);
+  const pendingFocus = useRef<{ button: HTMLButtonElement; card: HTMLElement | null } | null>(
+    null
+  );
   const [filter, setFilter] = useState<HandoffFilter>('all');
   const [handoffs, setHandoffs] = useState<SetterHandoff[]>([]);
   const [refresh, setRefresh] = useState(0);
@@ -79,6 +82,20 @@ export function SetterHandoffInbox() {
     return () => controller.abort();
   }, [selected, refresh]);
 
+  useLayoutEffect(() => {
+    const source = pendingFocus.current;
+    pendingFocus.current = null;
+    if (!source) return;
+
+    const active = document.activeElement;
+    if (active && active !== source.button && active !== document.body && active !== document.documentElement) return;
+
+    const next = source.card?.isConnected
+      ? source.card.querySelector<HTMLElement>('[data-handoff-next-action]')
+      : filterBar.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    next?.focus();
+  }, [handoffs]);
+
   async function update(id: string, action: 'review' | 'accept', button: HTMLButtonElement) {
     const card = button.closest('article');
     const hadFocus = document.activeElement === button;
@@ -86,16 +103,8 @@ export function SetterHandoffInbox() {
     setPending(id);
     try {
       const { handoff } = await decideSetterHandoff(id, action);
+      if (hadFocus) pendingFocus.current = { button, card };
       setHandoffs((records) => records.map((record) => (record.id === id ? handoff : record)));
-      if (hadFocus) {
-        requestAnimationFrame(() => {
-          if (document.activeElement !== button && document.activeElement !== document.body) return;
-          const nextAction = card?.isConnected
-            ? card.querySelector<HTMLElement>('[data-handoff-next-action]')
-            : filterBar.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
-          nextAction?.focus();
-        });
-      }
     } catch {
       setUnconfirmed((current) => new Set(current).add(id));
     } finally {

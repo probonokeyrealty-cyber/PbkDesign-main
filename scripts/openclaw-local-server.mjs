@@ -135,7 +135,7 @@ import { isDeepSpecConfigured, readDeepSpecConfig, requestSpeculativeChatComplet
 import { buildInvokeRateLimitIdentity, createInvokeRateLimiter } from './invoke-rate-limit.mjs';
 import { ClosingStateMachine, Phase } from './ava-state-machine.mjs';
 import { calibrateAvaConfidence } from './ava-confidence.mjs';
-import { guardAvaResponse } from './ava-response-guard.mjs';
+import { guardAvaResponse, isAvaStopContactRequest, resolveAvaOptOutSave } from './ava-response-guard.mjs';
 import { orchestrateAvaTurn } from './ava-turn-orchestrator.mjs';
 import { NegotiationPolicy } from './negotiation-policy.mjs';
 import { QuestionPolicy } from './question-policy.mjs';
@@ -72005,6 +72005,8 @@ function guardTelnyxLiveSpokenReply(reply = {}, { session = {}, contextCall = nu
     answer: ownerSafe,
     transcript,
     query: transcript,
+    shouldStopContact: reply.replyMode === 'stop_contact',
+    optOutSaved: reply.optOutSaved === true,
     phase: activeTurnContract?.phase || session.goalInference?.phase || '',
     authorityKnown: hasAvaLiveAuthorityEvidence(session, contextCall, reply),
     evidence: {
@@ -72669,17 +72671,38 @@ async function buildTelnyxLiveAvaReplyInsight({ session = {}, transcript = '', c
   }
 }
 
-async function buildTelnyxLiveAvaReply({ session = {}, transcript = '', contextCall = null, onPriceObjectionDecision } = {}) {
+function beginTelnyxLiveOptOutSave(session, contextCall) {
+  if (session.liveOptOutSave) return session.liveOptOutSave;
+  const phone = normalizePhone(session.phone || contextCall?.phone || '');
+  session.liveOptOutSave = resolveAvaOptOutSave(/^\+[1-9]\d{7,14}$/.test(phone) ? async () => {
+    const result = await handleEvent('dnc-add', {
+      phone,
+      source: 'call-opt-out',
+      reason: 'Caller requested no further contact during a live call.',
+    });
+    return result?.ok === true && normalizePhone(result.entry?.phone || '') === phone;
+  } : null);
+  return session.liveOptOutSave;
+}
+
+async function buildTelnyxLiveAvaReply({ session = {}, transcript = '', contextCall = null, persistLiveOptOut = false, onPriceObjectionDecision } = {}) {
+  if (isAvaStopContactRequest(transcript) || (persistLiveOptOut && session.liveOptOutSave)) {
+    const optOutSaved = persistLiveOptOut && await beginTelnyxLiveOptOutSave(session, contextCall);
+    return {
+      text: guardAvaResponse({ shouldStopContact: true, optOutSaved }).answer,
+      replyMode: 'stop_contact',
+      optOutSaved,
+    };
+  }
   const intent = classifyAvaLiveObjectionV2(transcript).intent;
-  if (intent === 'stop_contact' || isAvaFocusedCoachingIntent(intent)) {
+  if (isAvaFocusedCoachingIntent(intent)) {
     const turnContract = buildAvaLiveTurnContract({ session, transcript, contextCall });
-    const stopContact = intent === 'stop_contact';
-    if (!stopContact) applyAvaLiveTurnContractToSession(session, turnContract, { recordQuestion: true });
+    applyAvaLiveTurnContractToSession(session, turnContract, { recordQuestion: true });
     return {
       text: renderAvaLiveContractReply(turnContract),
-      replyMode: stopContact ? 'fast_local_stop_contact' : 'fast_local_turn_contract',
+      replyMode: 'fast_local_turn_contract',
       turnContract,
-      strategist: { ok: true, skipped: true, result: stopContact ? 'stop_contact_boundary' : 'focused_coaching' },
+      strategist: { ok: true, skipped: true, result: 'focused_coaching' },
     };
   }
   const repairReply = buildTelnyxLiveConversationalRepairReply({
@@ -73733,6 +73756,9 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
       .trim()
       .toLowerCase();
     if (!transcriptForReply || transcriptForReply === session.lastAvaReplyTranscript) return;
+    if (isAvaStopContactRequest(transcriptForReply)) {
+      beginTelnyxLiveOptOutSave(session, getCallById(session.callId));
+    }
     const inputIntent = classifyAvaLiveSellerIntent(item.transcript || transcriptForReply, session);
     applyAvaLiveTurnFacts(session, item.transcript || transcriptForReply);
     recordAvaLiveTurnDecision(session, {
@@ -73917,6 +73943,7 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
         session,
         transcript: item.transcript,
         contextCall,
+        persistLiveOptOut: true,
         onPriceObjectionDecision(decision) {
           const leadId = session.leadId || contextCall?.leadId;
           if (!session.callId || decision.leadId !== leadId) return;

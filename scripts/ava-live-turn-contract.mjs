@@ -1,4 +1,5 @@
 import { detectAvaEmotionalPhase } from './ava-emotional-script-library.mjs';
+import { isAvaStopContactRequest } from './ava-response-guard.mjs';
 
 export const AVA_LIVE_TURN_CONTRACT_REVISION = '2026-06-13-a-plus-turn-contract-v2';
 
@@ -263,7 +264,7 @@ export function classifyAvaLiveObjectionV2(transcript = '', context = {}) {
   let intent = 'unknown';
 
   if (!text) intent = 'empty';
-  else if (/\b(stop (?:calling|contacting)|do not (?:call|contact)|don['’]t (?:call|contact)|remove me|unsubscribe|take me off|no further contact)\b/.test(text)) {
+  else if (isAvaStopContactRequest(text)) {
     intent = 'stop_contact';
     objection = 'stop_contact';
   } else if (/^(?:yes|yeah|yep|sure|ok|okay|correct|right)\b[.! ]*$/.test(text)) {

@@ -6,7 +6,7 @@ A scenario saved before this pilot may lack a verified property binding. Confirm
 
 ## Staging setup
 
-1. Apply `supabase/migrations/20261129230100_pbk_agent_context_snapshots.sql` using the existing migration process against the isolated PBK staging Postgres.
+1. Apply `supabase/migrations/20261129230100_pbk_agent_context_snapshots.sql` and `supabase/migrations/20261129230200_pbk_coach_memory_text_ids.sql` using the existing migration process against the isolated PBK staging Postgres. The second migration lets a database created from the legacy brain schema accept the bridge’s text coaching IDs during startup. It preserves existing IDs and skips the conversion if the column is already text.
 2. Set `PBK_AVA_ANALYZER_REVIEW_ENABLED=1` on the staging bridge. The pilot defaults to off.
 3. Sign in with a PBK team session. Open a fictional lead with reviewed comps and save a scenario. Run the prompt and match the cited amounts and revisions to the saved evidence. Confirm the single manifest row for the response’s snapshot ID. The manifest contains references and a context digest.
 4. Update a reviewed comp price and rerun the prompt. The corrected sale should get a different version and the old scenario should report a review gap. A second unit and second workspace should never supply evidence for the open lead. Check unavailable storage separately from an empty lead.

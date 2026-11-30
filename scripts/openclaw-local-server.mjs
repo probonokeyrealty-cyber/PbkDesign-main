@@ -124,6 +124,7 @@ import { SYNTHETIC_EDGE_CASE_SOURCE, buildSyntheticEdgeCaseObjections } from './
 import { getObservabilityStatus as getPbkObservabilityStatus, incrementObservabilityCounter, initializeObservability, recordEventBusBacklogMetric, recordGuardrailViolationMetric, recordLatencyMetric, withObservabilitySpan } from './observability.mjs';
 import { recordAvaResponseLatencyStatus } from './ava-latency-status.mjs';
 import { readPhoneTtsAudio, summarizePhoneTurnTiming } from './ava-phone-latency.mjs';
+import { synthesizeFishPhoneAudio } from './ava-fish-phone-tts.mjs';
 import { createAvaStaffVoiceTurnBuffer, planStaffAvaPriceTurn, renderStaffAvaPriceRecall } from './ava-staff-voice-turn.mjs';
 import { appendAssistantMessage, buildAssistantPrompt, createAssistantSessionId, detectAssistantIntent, findAssistantLeadMatch, findAssistantStreetLeads, normalizeAssistantSession, planAssistantIntent, readAvaSavedLeadReviewId, sanitizeAssistantTurn, summarizeAvaSavedLeadReview, summarizeAvaTodayWorkQueue } from './ava-assistant-chat.mjs';
 import { runAvaMissionController } from './ava-mission-controller.mjs';
@@ -732,6 +733,9 @@ const TEAM_APPROVAL_LIMIT = Math.max(1, Number(process.env.PBK_TEAM_APPROVAL_LIM
 const OPERATOR_PHONE = normalizePhone(process.env.PBK_OPERATOR_PHONE || HUMAN_AGENT_PHONE || '');
 const AVA_STAFF_VOICE_QA_PHONE = normalizePhone(process.env.PBK_AVA_STAFF_VOICE_QA_PHONE || '');
 const AVA_STAFF_VOICE_QA_MODELS = new Set(['gemini', 'gemma']);
+const FISH_STAFF_PHONE_TTS_ENABLED = /^(1|true|yes)$/i.test(String(process.env.PBK_FISH_STAFF_PHONE_TTS_ENABLED || '').trim());
+const FISH_PHONE_TTS_API_KEY = String(process.env.PBK_FISH_AUDIO_API_KEY || '').trim();
+const FISH_PHONE_TTS_VOICE_ID = String(process.env.PBK_FISH_AUDIO_VOICE_ID || '').trim();
 const avaStaffVoiceQaPermits = new Map();
 
 function getAvaStaffVoiceQaPermit(commandId, phone) {
@@ -65327,6 +65331,14 @@ async function sendElevenLabsTtsToTelnyxMediaStream(session = {}, text = '', opt
 async function sendAvaPhoneReplyAudio(session = {}, text = '', options = {}) {
   if (session.outboundVoicemailDetected) return { ok: false, skipped: true, result: 'voicemail_detected' };
   const safeText = sanitizeAvaSpokenOutput(text, 'I hear you. Let me slow this down so I can help the right way. What matters most right now: speed, certainty, or price?');
+  if (session.staffVoiceQa?.ttsProvider === 'fish') {
+    const fishResult = await sendFishTtsToTelnyxMediaStream(session, safeText, options);
+    if (fishResult.ok || fishResult.skipped) return fishResult;
+    const stale = isTelnyxTtsReplyStale(session, options);
+    if (stale.stale || session.outboundVoicemailDetected) {
+      return { ok: false, skipped: true, result: stale.result || 'voicemail_detected' };
+    }
+  }
   let mediaResult = null;
   try {
     mediaResult = await sendElevenLabsTtsToTelnyxMediaStream(session, safeText, options);
@@ -65366,6 +65378,44 @@ async function sendAvaPhoneReplyAudio(session = {}, text = '', options = {}) {
     fallbackFrom: 'elevenlabs_telnyx_media',
     elevenLabsMedia: mediaResult,
   };
+}
+
+async function sendFishTtsToTelnyxMediaStream(session, text, options) {
+  const socket = session.telnyxMediaSocket;
+  if (!FISH_STAFF_PHONE_TTS_ENABLED || !FISH_PHONE_TTS_API_KEY || !FISH_PHONE_TTS_VOICE_ID ||
+      session.staffVoiceQa.phone !== AVA_STAFF_VOICE_QA_PHONE ||
+      TELNYX_BIDIRECTIONAL_MEDIA_MODE !== 'mp3' || !text ||
+      socket?.readyState !== WebSocket.OPEN || !session.streamId) {
+    return { ok: false, result: 'fish_media_unavailable' };
+  }
+  const cooldownRemaining = TELNYX_ELEVENLABS_MEDIA_REPLY_MIN_MS - (Date.now() - Number(session.lastMediaReplyAt || 0));
+  if (cooldownRemaining > 0) await sleep(cooldownRemaining);
+  const requestedAt = Date.now();
+  let firstAudioAt;
+  let audio;
+  try {
+    audio = await synthesizeFishPhoneAudio({
+      text: text.slice(0, 900),
+      apiKey: FISH_PHONE_TTS_API_KEY,
+      voiceId: FISH_PHONE_TTS_VOICE_ID,
+      onFirstAudio: () => { firstAudioAt = Date.now(); },
+    });
+  } catch {
+    recordCallTrace('fish_phone_tts_fallback', { ...session, status: 'provider_error', result: 'fish_tts_failed_before_playback' });
+    return { ok: false, result: 'fish_tts_failed_before_playback' };
+  }
+  const stale = isTelnyxTtsReplyStale(session, options);
+  if (stale.stale || session.outboundVoicemailDetected || socket.readyState !== WebSocket.OPEN) {
+    return { ok: false, skipped: true, result: stale.result || 'fish_media_closed_before_playback' };
+  }
+  const audioReadyAt = Date.now();
+  socket.send(JSON.stringify({ event: 'media', stream_id: session.streamId, media: { payload: audio.toString('base64') } }));
+  session.lastMediaReplyAt = Date.now();
+  if (options.phoneTurnTiming) Object.assign(options.phoneTurnTiming, {
+    ttsRequestedAt: requestedAt, ttsFirstAudioByteAt: firstAudioAt,
+    ttsAudioReadyAt: audioReadyAt, mediaEnqueuedAt: session.lastMediaReplyAt,
+  });
+  return { ok: true, result: 'fish_telnyx_media', provider: 'Fish Audio', bytes: audio.length, modelId: 's2.1-pro' };
 }
 
 async function speakAvaPhoneReplyByCallId(callControlId = '', text = '') {
@@ -82665,8 +82715,15 @@ const server = createServer(async (request, response) => {
       if (Object.hasOwn(body, 'staffVoiceQaModel')) {
         const phone = normalizePhone(body.phone || '');
         const model = body.staffVoiceQaModel;
+        const ttsProvider = body.staffVoiceQaTtsProvider ?? 'elevenlabs';
         if (!AVA_STAFF_VOICE_QA_MODELS.has(model) || !phone || phone !== AVA_STAFF_VOICE_QA_PHONE || !phone.endsWith('1765')) {
           json(response, 400, { ok: false, result: 'staff_voice_qa_destination_or_model_denied' });
+          return;
+        }
+        if (ttsProvider !== 'elevenlabs' && (ttsProvider !== 'fish' ||
+            phone !== AVA_STAFF_VOICE_QA_PHONE || !FISH_STAFF_PHONE_TTS_ENABLED ||
+            !FISH_PHONE_TTS_API_KEY || !FISH_PHONE_TTS_VOICE_ID || TELNYX_BIDIRECTIONAL_MEDIA_MODE !== 'mp3')) {
+          json(response, 400, { ok: false, result: 'staff_voice_qa_tts_provider_unavailable' });
           return;
         }
         const now = Date.now();
@@ -82674,12 +82731,12 @@ const server = createServer(async (request, response) => {
           if (permit.expiresAt <= now) avaStaffVoiceQaPermits.delete(key);
         }
         const commandId = randomUUID();
-        avaStaffVoiceQaPermits.set(commandId, { phone, model, expiresAt: now + 15 * 60_000, callId: '' });
+        avaStaffVoiceQaPermits.set(commandId, { phone, model, ttsProvider, expiresAt: now + 15 * 60_000, callId: '' });
         callParams = {
           phone, commandId, staffVoiceQaRequired: true, forceApproval: true, streamSentiment: true,
           streamCodec: 'PCMA', streamTrack: 'inbound_track', streamEstablishBeforeCallOriginate: true,
           leadName: 'PBK staff voice QA', address: 'Internal voice rehearsal', timeLimitSecs: 180,
-          reason: `Staff-only Ava voice rehearsal (${model})`,
+          reason: `Staff-only Ava voice rehearsal (${model}${ttsProvider === 'fish' ? '; Fish TTS' : ''})`,
         };
       }
       const routeTool = await executeRouteToolHandler('pbk_call_operator', callParams, 'operator-call-route');

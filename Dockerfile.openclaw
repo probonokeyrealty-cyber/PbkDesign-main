@@ -201,6 +201,7 @@ COPY scripts/production-gap-labels.mjs ./scripts/production-gap-labels.mjs
 COPY scripts/primary-path-reliability.mjs ./scripts/primary-path-reliability.mjs
 COPY scripts/ava-latency-status.mjs ./scripts/ava-latency-status.mjs
 COPY scripts/ava-phone-latency.mjs ./scripts/ava-phone-latency.mjs
+COPY scripts/ava-fish-phone-tts.mjs ./scripts/ava-fish-phone-tts.mjs
 COPY scripts/ava-staff-voice-turn.mjs ./scripts/ava-staff-voice-turn.mjs
 COPY scripts/coworker-heartbeat.mjs ./scripts/coworker-heartbeat.mjs
 COPY scripts/slack-mention-router.mjs ./scripts/slack-mention-router.mjs

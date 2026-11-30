@@ -443,6 +443,7 @@ test.each(['mp3', 'clipped', 'stale', 'failed', 'controlled'])('actual phone clo
     PBK_TELNYX_BRIDGE_AVA_REPLY_ENABLED: true, PBK_TELNYX_BRIDGE_AVA_REPLY_FORCE: false,
     TELNYX_BRIDGE_AVA_REPLY_MIN_MS: 0, STRATEGIST_PROVIDER: 'fixture', DEEPSEEK_LIVE_MODEL: 'fixture',
     isCurrentTelnyxMediaSession: () => true, expandAvaLiveOptionLetterAnswer: () => '',
+    isAvaStopContactRequest,
     classifyAvaLiveSellerIntent: () => ({}), buildAvaLiveTurnStateSnapshot: () => ({}),
     getCallById: () => ({}), hasPendingAvaSellerTurnFingerprint: () => ({}), getActiveTelnyxAvaTurnLock: () => null,
     isCallerRequestingFloor: () => false, extractLikelyCallerNameOnlyUtterance: () => '',

@@ -1,14 +1,21 @@
 import assert from 'node:assert/strict';
-import { chromium, devices, expect, webkit } from '@playwright/test';
-import { createServer } from 'vite';
+import { chromium, devices, expect as baseExpect, webkit } from '@playwright/test';
+import { createServer, preview } from 'vite';
 
+const expect = baseExpect.configure({ timeout: 20_000 });
 const hosted = process.env.PBK_INBOX_HOSTED_PROOF === '1';
-const server = hosted ? null : await createServer({ server: { host: '127.0.0.1', port: 0 } });
-await server?.listen();
+const builtPreview = process.env.PBK_BROWSER_PREVIEW === '1';
+const server = hosted ? null : builtPreview
+  ? await preview({ preview: { host: '127.0.0.1', port: 0, proxy: {} } })
+  : await createServer({ server: { host: '127.0.0.1', port: 0 } });
+if (!builtPreview) await server?.listen();
 const origin = hosted
   ? 'https://pbk-openclaw-bridge.onrender.com'
   : `http://127.0.0.1:${server.httpServer.address().port}`;
-const lead = { id: 'qa-lead', name: 'Inbox QA Seller', phone: '+12025550142' };
+const lead = {
+  id: 'qa-lead', name: 'Inbox QA Seller', phone: '+12025550142',
+  bant: { nextStep: 'Confirm the seller’s preferred closing date' },
+};
 const thread = {
   id: 'qa-thread', leadId: lead.id, title: lead.name, unreadCount: 0,
   channels: ['sms'], phone: lead.phone, lastMessageAt: '2026-11-09T12:00:00Z',
@@ -41,6 +48,12 @@ async function verify(engine, viewport, device = {}) {
         return setItem.call(this, key, value);
       };
     });
+    if (builtPreview) {
+      await context.addInitScript((expectedOrigin) => {
+        if (location.origin === expectedOrigin) localStorage.setItem('pbk:local:openclaw-config',
+          JSON.stringify({ endpoint: expectedOrigin, apiKey: 'fixture-only' }));
+      }, origin);
+    }
     if (hosted) {
       await context.addInitScript((expectedOrigin) => {
         if (location.origin !== expectedOrigin) return;
@@ -56,6 +69,7 @@ async function verify(engine, viewport, device = {}) {
     let resolved = false;
     let mismatchedThread = false;
     let wrongThreadReads = 0;
+    const threadQueries = [];
     const wrongThread = { ...thread, id: 'qa-wrong-thread', leadId: 'qa-other-lead' };
     await context.route('**/*', (route) => {
       const req = route.request();
@@ -69,7 +83,12 @@ async function verify(engine, viewport, device = {}) {
         return route.fulfill({ json: { ok: true, messages: [incomingMessage] } });
       }
       if (path === '/api/conversations') {
-        const items = mismatchedThread && url.searchParams.has('leadId') ? [wrongThread] : [thread];
+        threadQueries.push(url.searchParams);
+        const items = mismatchedThread && url.searchParams.has('leadId')
+          ? [wrongThread]
+          : url.searchParams.get('activity') === 'approvals'
+            ? []
+            : [thread];
         return route.fulfill({ json: { ok: true, items } });
       }
       if (path.startsWith('/api/conversations/qa-wrong-thread')) {
@@ -80,6 +99,12 @@ async function verify(engine, viewport, device = {}) {
         return route.fulfill({ json: { ok: true, thread, recipientSummary: { phone: lead.phone } } });
       }
       if (path.endsWith('/timeline')) return route.fulfill({ json: { ok: true, items: [] } });
+      if (path === '/api/phone-numbers') {
+        return route.fulfill({ json: { ok: true, lines: [{
+          id: 'qa-line', provider: 'telnyx', phoneNumber: sender.address,
+          sms: { sendingAllowed: true },
+        }] } });
+      }
       if (path === '/api/communication-identities') {
         return route.fulfill({ json: { ok: true, items: [sender] } });
       }
@@ -228,9 +253,18 @@ async function verify(engine, viewport, device = {}) {
     await page.getByRole('button', { name: 'Open conversations' }).click();
     await expect(page.getByRole('heading', { name: 'Conversations', exact: true })).toBeVisible();
     await expect(page.getByRole('link', { name: 'Review approvals' })).toBeVisible();
-    await page.getByRole('button', { name: new RegExp(lead.name) }).first().click();
     const composer = page.getByRole('region', { name: 'Message composer' });
+    await expect(composer).toHaveCount(0);
+    const rail = page.getByRole('complementary', { name: 'Seller conversations' });
+    await rail.getByRole('group', { name: 'Channel filters' }).getByRole('button', { name: 'SMS', exact: true }).click();
+    await rail.getByRole('group', { name: 'Queue filters' }).getByRole('button', { name: 'Approvals', exact: true }).click();
+    await expect(rail.getByText('No matching conversations')).toBeVisible();
+    assert(threadQueries.some((query) => query.get('channel') === 'sms' && query.get('activity') === 'approvals'));
+    await rail.getByRole('button', { name: 'Clear filters' }).click();
+    await rail.getByRole('button', { name: new RegExp(lead.name) }).first().click();
     await expect(composer).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Conversation timeline' })
+      .getByText(lead.bant.nextStep, { exact: false })).toBeVisible();
     await composer.locator('textarea').fill('Fixture conversation draft');
     const sendConversation = composer.getByRole('button', { name: 'Send message', exact: true });
     await expect(sendConversation).toBeEnabled();
@@ -282,5 +316,9 @@ try {
   await verify(webkit, { width: 390, height: 844 }, devices['iPhone 13']);
   await verify(webkit, { width: 320, height: 740 }, devices['iPhone 13']);
 } finally {
-  await server?.close();
+  if (builtPreview && server) {
+    await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve()));
+  } else {
+    await server?.close();
+  }
 }

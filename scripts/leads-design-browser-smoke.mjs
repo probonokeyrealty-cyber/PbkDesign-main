@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { chromium, devices, expect as baseExpect, webkit } from '@playwright/test';
-import { createServer } from 'vite';
+import { createServer, preview } from 'vite';
 
 process.env.PBK_DEV_BRIDGE_URL = 'http://127.0.0.1:1';
-const server = await createServer({ server: { host: '127.0.0.1', port: 0, watch: null } });
-await server.listen();
+const builtPreview = process.env.PBK_BROWSER_PREVIEW === '1';
+const server = builtPreview
+  ? await preview({ preview: { host: '127.0.0.1', port: 0, proxy: {} } })
+  : await createServer({ server: { host: '127.0.0.1', port: 0, watch: null } });
+if (!builtPreview) await server.listen();
 const expect = baseExpect.configure({ timeout: 20_000 });
 const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
 const property = {
@@ -59,6 +62,12 @@ async function verify(browserType, viewport, device = {}) {
     const unexpectedWrites = [];
     const previews = [];
     const enrichments = [];
+    if (builtPreview) {
+      await page.addInitScript((expectedOrigin) => {
+        if (location.origin === expectedOrigin) localStorage.setItem('pbk:local:openclaw-config',
+          JSON.stringify({ endpoint: expectedOrigin, apiKey: 'fixture-only' }));
+      }, origin);
+    }
     await page.addInitScript(({ key, value }) => {
       if (!sessionStorage.getItem(key)) sessionStorage.setItem(key, JSON.stringify(value));
     }, { key: `${analyzerKey}:session`, value: {
@@ -149,6 +158,10 @@ async function verify(browserType, viewport, device = {}) {
     await expect(northRow.locator('[data-stage-source="ghl"]')).toContainText('Setter');
     await expect(northRow.locator('time[title="GoHighLevel stage change"]')).toHaveAttribute('datetime', savedAt);
     await expect(northRow.getByText('Consent on file', { exact: true })).toBeVisible();
+    await expect(northRow.getByRole('link', { name: 'Open conversation for Fixture North' }))
+      .toHaveAttribute('href', '/inbox/conversations?lead=fixture-north');
+    await expect(southRow.getByRole('link', { name: 'Open conversation for Fixture South' }))
+      .toHaveAttribute('href', '/inbox/conversations?lead=fixture-south');
     await expect(northRow.getByText('Confirm the closing date', { exact: true })).toBeVisible();
     await expect(southRow.getByText('Contact blocked', { exact: true })).toBeVisible();
     await expect(southRow.locator('[data-stage-source="ghl"]')).toHaveCount(0);
@@ -366,5 +379,9 @@ try {
   await verify(chromium, { width: 390, height: 844 }, devices['Pixel 7']);
   await verify(webkit, { width: 390, height: 844 }, devices['iPhone 13']);
 } finally {
-  await server.close();
+  if (builtPreview) {
+    await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve()));
+  } else {
+    await server.close();
+  }
 }

@@ -17,27 +17,23 @@ import { PbkDataSource } from '../../../components/pbk/index';
 import type { ConversationThread } from '../../utils/runtimeBridge';
 import { getConversationPreview } from '../../routes/conversationRuntimeLogic.js';
 
-export type ConversationFilter =
-  | 'all'
-  | 'unread'
-  | 'pinned'
-  | 'live'
-  | 'approvals'
-  | 'sms'
-  | 'email'
-  | 'call';
+export type ConversationFilter = 'all' | 'unread' | 'pinned' | 'live' | 'approvals';
+export type ConversationChannel = '' | 'sms' | 'email' | 'call';
 
 type ConversationThreadRailProps = {
   threads: ConversationThread[];
   selectedThreadId: string;
   search: string;
   activeFilter: ConversationFilter;
+  activeChannel: ConversationChannel;
   loading: boolean;
   loadingMore: boolean;
   error: string;
   hasMore: boolean;
   onSearchChange: (value: string) => void;
   onFilterChange: (filter: ConversationFilter) => void;
+  onChannelChange: (channel: ConversationChannel) => void;
+  onClearFilters: () => void;
   onSelect: (thread: ConversationThread) => void;
   onLoadMore: () => void;
   onRetry: () => void;
@@ -55,6 +51,10 @@ const filters: Array<{
   { key: 'pinned', label: 'Pinned', Icon: Pin },
   { key: 'live', label: 'Live', Icon: Phone },
   { key: 'approvals', label: 'Approvals', Icon: FileCheck2 },
+];
+
+const channels: Array<{ key: ConversationChannel; label: string; Icon: typeof MessageSquare }> = [
+  { key: '', label: 'All channels', Icon: MessageSquare },
   { key: 'sms', label: 'SMS', Icon: MessageSquare },
   { key: 'email', label: 'Email', Icon: Mail },
   { key: 'call', label: 'Calls', Icon: Phone },
@@ -104,24 +104,27 @@ export function ConversationThreadRail({
   selectedThreadId,
   search,
   activeFilter,
+  activeChannel,
   loading,
   loadingMore,
   error,
   hasMore,
   onSearchChange,
   onFilterChange,
+  onChannelChange,
+  onClearFilters,
   onSelect,
   onLoadMore,
   onRetry,
   onMatchUnknown,
   onNewConversation,
 }: ConversationThreadRailProps) {
+  const filtered = Boolean(search.trim() || activeFilter !== 'all' || activeChannel);
   return (
     <aside className="pbk-conversation-thread-rail" aria-label="Seller conversations">
       <div className="pbk-conversation-thread-tools">
         <div className="pbk-conversation-thread-heading">
           <div>
-            <div className="pbk-eyebrow">Seller communications</div>
             <h1>Conversations</h1>
           </div>
           <button
@@ -133,10 +136,6 @@ export function ConversationThreadRail({
             New message
           </button>
         </div>
-        <Link className="pbk-conversation-review-link" to="/inbox#inbox-approvals">
-          <FileCheck2 size={15} aria-hidden="true" />
-          Review approvals
-        </Link>
         <label className="pbk-conversation-search">
           <Search size={15} aria-hidden="true" />
           <span className="sr-only">Search conversations</span>
@@ -149,7 +148,7 @@ export function ConversationThreadRail({
             placeholder="Name, address, phone..."
           />
         </label>
-        <div className="pbk-conversation-filters" aria-label="Conversation filters">
+        <div className="pbk-conversation-filters" role="group" aria-label="Queue filters">
           {filters.map(({ key, label, Icon }) => (
             <button
               key={key}
@@ -163,9 +162,23 @@ export function ConversationThreadRail({
             </button>
           ))}
         </div>
+        <div className="pbk-conversation-filters" role="group" aria-label="Channel filters">
+          {channels.map(({ key, label, Icon }) => (
+            <button
+              key={key}
+              type="button"
+              className={activeChannel === key ? 'active' : ''}
+              aria-pressed={activeChannel === key}
+              onClick={() => onChannelChange(key)}
+            >
+              <Icon size={13} aria-hidden="true" />
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      <div className="pbk-conversation-thread-list">
+      <div className="pbk-conversation-thread-list" aria-busy={loading}>
         {loading &&
           Array.from({ length: 5 }, (_, index) => (
             <div key={index} className="pbk-conversation-thread-skeleton" aria-hidden="true">
@@ -222,12 +235,12 @@ export function ConversationThreadRail({
                       {Number(thread.unreadCount || 0) > 0 && (
                         <span className="unread">{thread.unreadCount} NEW</span>
                       )}
-                      <span className="sla">
-                        <Clock3 size={11} aria-hidden="true" />
-                        {thread.lastInboundAt
-                          ? `Inbound ${relativeTime(thread.lastInboundAt)}`
-                          : 'No SLA'}
-                      </span>
+                      {thread.lastInboundAt && (
+                        <span className="sla">
+                          <Clock3 size={11} aria-hidden="true" />
+                          Last inbound {relativeTime(thread.lastInboundAt)}
+                        </span>
+                      )}
                     </span>
                   </span>
                 </button>
@@ -249,12 +262,12 @@ export function ConversationThreadRail({
         {!loading && !error && !threads.length && (
           <div className="pbk-conversation-inline-state">
             <MessageSquare size={18} />
-            <strong>No matching conversations</strong>
-            <span>Start from an existing lead or wait for new provider activity.</span>
-            <button type="button" onClick={onNewConversation}>
-              <Plus size={14} aria-hidden="true" />
-              New message
-            </button>
+            <strong>{filtered ? 'No matching conversations' : 'No conversations yet'}</strong>
+            {filtered ? (
+              <button type="button" onClick={onClearFilters}>Clear filters</button>
+            ) : (
+              <span>Start from a saved lead or wait for incoming activity.</span>
+            )}
           </div>
         )}
 
@@ -270,11 +283,16 @@ export function ConversationThreadRail({
           </button>
         )}
       </div>
-      <PbkDataSource
-        endpoint="GET /api/conversations"
-        status="ships"
-        note="cursor-paged seller threads"
-      />
+      <footer className="pbk-conversation-rail-footer">
+        <Link className="pbk-conversation-review-link" to="/inbox#inbox-approvals">
+          <FileCheck2 size={15} aria-hidden="true" />
+          Review approvals
+        </Link>
+        <details>
+          <summary>Source</summary>
+          <PbkDataSource endpoint="GET /api/conversations" status="ships" note="Seller threads" />
+        </details>
+      </footer>
     </aside>
   );
 }

@@ -107,10 +107,8 @@ assert(
     /@media \(max-width: 760px\)[\s\S]*?\.pbk-composer-body textarea\s*\{[\s\S]*?height:\s*44px/.test(
       css
     ) &&
-    /@media \(max-width: 760px\)[\s\S]*?\.pbk-conversation-timeline-head \.pbk-eyebrow\s*\{[\s\S]*?display:\s*none/.test(
-      css
-    ) &&
-    /@media \(max-width: 760px\)[\s\S]*?\.pbk-conversation-timeline-head h2\s*\{[\s\S]*?white-space:\s*nowrap/.test(
+    !timeline.includes('Unified seller timeline') &&
+    /@media \(max-width: 760px\)[\s\S]*?\.pbk-conversation-timeline-head h2\s*\{[^}]*?padding-right:/.test(
       css
     ),
   'Unified inbox mobile composer must keep tools and send controls in a compact reachable dock.'

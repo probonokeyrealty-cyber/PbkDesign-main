@@ -120,7 +120,7 @@ export function UiToastHost() {
 
   return (
     <>
-      <div className="sr-only" role="status" aria-atomic="true">
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
         {status && <span key={status.id}>{status.title} {status.desc}</span>}
       </div>
       <div className="sr-only" aria-live="assertive" aria-atomic="true">

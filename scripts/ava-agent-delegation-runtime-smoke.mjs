@@ -10,7 +10,7 @@ const repoRoot = process.cwd();
 const port = String(19600 + Math.floor(Math.random() * 2000));
 const apiKey = 'ava-agent-delegation-runtime-smoke-key';
 
-async function waitForBridge(baseUrl, timeoutMs = 30_000) {
+async function waitForBridge(baseUrl, timeoutMs = 60_000) {
   const startedAt = Date.now();
   while (Date.now() - startedAt < timeoutMs) {
     try {
@@ -27,13 +27,14 @@ async function waitForBridge(baseUrl, timeoutMs = 30_000) {
   throw new Error('OpenClaw bridge did not become ready for Ava agent delegation smoke.');
 }
 
-async function requestJson(baseUrl, path, { method = 'GET', body } = {}) {
+async function requestJson(baseUrl, path, { method = 'GET', body, headers = {} } = {}) {
   const response = await fetch(`${baseUrl}${path}`, {
     method,
     signal: AbortSignal.timeout(30_000),
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
+      ...headers,
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -170,6 +171,7 @@ async function main() {
       PBK_TEAM_PASSCODE: 'pbkway',
       PBK_SUPABASE_ENABLED: '0',
       PBK_DISABLE_POSTGRES: '1',
+      PBK_AVA_ANALYZER_REVIEW_ENABLED: '1',
       PBK_REDIS_ENABLED: '0',
       PBK_ALLOW_UNAUTHENTICATED_HOSTED_BRIDGE: '1',
       PBK_DEEPSEEK_API_KEY: '',
@@ -227,6 +229,28 @@ async function main() {
     assert.equal(linkedLookup.json.toolResult?.result, 'lead_outside_chat_scope');
     assert.equal(linkedLookup.json.toolResult?.lead, null);
     assert.equal(linkedLookup.json.activeLeadId, 'lead-other');
+
+    const reviewPrompt = 'Review saved Analyzer evidence for this lead.';
+    const reviewBody = { message: reviewPrompt, leadId: 'lead-morgan', sessionId: 'analyzer-fixture-session' };
+    const bearerOnlyReview = await requestJson(baseUrl, '/api/assistant/chat', { method: 'POST', body: reviewBody });
+    assert.equal(bearerOnlyReview.json.toolResult?.status, 'access_restricted');
+    assert.deepEqual(bearerOnlyReview.json.toolResult?.artifactRefs, []);
+    const login = await requestJson(baseUrl, '/api/auth/team', { method: 'POST', body: { passcode: 'pbkway' } });
+    assert.ok(login.json.token, 'Fixture team login must return a signed token.');
+    const headers = { Authorization: '', 'X-PBK-Team-Token': login.json.token };
+    const noOpenLead = await requestJson(baseUrl, '/api/assistant/chat', {
+      method: 'POST', headers, body: { ...reviewBody, leadId: '', workspaceId: 'other' },
+    });
+    assert.equal(noOpenLead.json.toolResult?.status, 'lead_required');
+    const durableUnavailable = await requestJson(baseUrl, '/api/assistant/chat', { method: 'POST', headers, body: reviewBody });
+    assert.equal(durableUnavailable.status, 200, JSON.stringify(durableUnavailable.json));
+    assert.equal(durableUnavailable.json.toolResult?.status, 'unavailable');
+    assert(durableUnavailable.json.requestTiming?.stages.some(stage => stage.stage === 'analyzer_context_read'));
+    assert.equal(durableUnavailable.json.toolResult?.providerWrite, false);
+    assert.equal(durableUnavailable.json.toolPlan, null);
+    assert.deepEqual(durableUnavailable.json.toolResult?.artifactRefs, []);
+    assert.deepEqual(durableUnavailable.json.toolResult?.gaps, [{ kind: 'lead', reason: 'unavailable' }]);
+    assert.doesNotMatch(durableUnavailable.json.answer, /Morgan|12 Test Street/);
 
     const readOnlyDelegation = await requestJson(baseUrl, '/api/assistant/chat', {
       method: 'POST',

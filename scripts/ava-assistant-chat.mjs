@@ -693,6 +693,9 @@ export function detectAssistantIntent(message = '') {
     return { intent: 'today_work_queue', message: text, classifierSource: 'regex', readOnly: true };
   }
   const leadReviewQuestion = queueQuestion.replace(/^(?:(?:hey )?ava,? )?(?:please )?/, '');
+  if (/^(?:review|explain) (?:the )?saved analyzer evidence for (?:this|the current|the open) lead$/.test(leadReviewQuestion)) {
+    return { intent: 'saved_analyzer_review', message: text, classifierSource: 'regex', readOnly: true };
+  }
   const contextualLeadRequest = /^(?:(?:can|could|would) you )?(?:please )?(?:find|show|get|look ?up|check|review) (?:(?:the )?lead (?:this|that)|(?:this|that)(?: lead)?|the (?:current|open) lead) (?:using|with|in) (?:the )?(?:current )?pbk context$/.test(leadReviewQuestion);
   if (contextualLeadRequest || /^(?:review (?:this|the current) lead|what should i do next (?:for|with) this lead|(?:what evidence is missing|where are the evidence gaps) for this lead)$/.test(leadReviewQuestion)) {
     return { intent: 'saved_lead_review', message: text, classifierSource: 'regex', readOnly: true };
@@ -1072,7 +1075,7 @@ export function planAssistantIntent(detected = {}, options = {}) {
     };
   }
 
-  if (publicMode && ['approvals', 'lead_lookup', 'summary', 'today_work_queue', 'saved_lead_review'].includes(intent)) {
+  if (publicMode && ['approvals', 'lead_lookup', 'summary', 'today_work_queue', 'saved_lead_review', 'saved_analyzer_review'].includes(intent)) {
     return {
       action: 'blocked_public_private_data',
       answer:

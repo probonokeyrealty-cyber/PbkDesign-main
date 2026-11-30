@@ -119,6 +119,7 @@ import { recordAvaResponseLatencyStatus } from './ava-latency-status.mjs';
 import { readPhoneTtsAudio, summarizePhoneTurnTiming } from './ava-phone-latency.mjs';
 import { appendAssistantMessage, buildAssistantPrompt, createAssistantSessionId, detectAssistantIntent, findAssistantLeadMatch, findAssistantStreetLeads, normalizeAssistantSession, planAssistantIntent, readAvaSavedLeadReviewId, sanitizeAssistantTurn, summarizeAvaSavedLeadReview, summarizeAvaTodayWorkQueue } from './ava-assistant-chat.mjs';
 import { runAvaMissionController } from './ava-mission-controller.mjs';
+import { bindAnalyzerScenario, createAnalyzerContextStore, resolveAgentContext, summarizeAnalyzerContext } from './agent-context-resolver.mjs';
 import { buildLeadCommitEnvelope } from './lead-field-provenance.mjs';
 import { loadBatchReviewRoster } from './batch-review-roster.mjs';
 import { loadAppliedBatchLeads, runBatchApply } from './batch-apply.mjs';
@@ -62017,7 +62018,7 @@ async function loadLeadForFullView(leadId, { reviewOnly = false } = {}) {
 }
 
 async function saveInvestorDecisionScenario(leadId, address, input) {
-  const scenario = normalizeDecisionScenario(input, isoNow());
+  const scenario = normalizeDecisionScenario({ ...input, analyzerEvidenceBinding: undefined }, isoNow());
   if (!scenario || !address) return { status: 400, error: 'Enter a scenario name and valid inputs.' };
   const prior = investorScenarioSaves.get(leadId) || Promise.resolve();
   const save = prior.catch(() => {}).then(async () => {
@@ -62048,7 +62049,12 @@ async function saveInvestorDecisionScenario(leadId, address, input) {
       if (!addressMatches(parcelLeadFromProfileRow(row))) return changed;
     }
     const current = readDecisionScenarios((row ? row.raw?.deal : existing.deal)?.investorDecisionScenarios);
-    const next = addDecisionScenario(current, scenario);
+    const subject = existing.property || {};
+    const boundScenario = bindAnalyzerScenario(scenario, {
+      street: subject.address || existing.address, city: subject.city || existing.city,
+      state: subject.state || existing.state, zip: subject.zip || subject.zipCode || existing.zip || existing.zipCode,
+    }, existing.analyzer?.recordedSales);
+    const next = addDecisionScenario(current, boundScenario);
     if (!next) return { status: 409, error: 'This lead has reached its saved scenario limit.' };
     const result = { status: 200, scenario: next.find((item) => item.id === scenario.id) };
     if (row && next !== current) {
@@ -67035,6 +67041,64 @@ function enforceAvaControlEnvelope(missionController = {}, assistantPlan = {}) {
   };
 }
 
+async function handleSavedAnalyzerReview(request, body, requestTiming, timingTurn) {
+  const leadId = readAvaSavedLeadReviewId(body.leadId || body.lead_id);
+  const session = getTeamAuthMeta(request, body);
+  const canRead = session.ok && session.source === 'session-token' && getTeamPermissions(session).canViewLeads === true;
+  const enabled = process.env.PBK_AVA_ANALYZER_REVIEW_ENABLED === '1';
+  const store = createAnalyzerContextStore(queryPgRows);
+  let context = null;
+  let snapshot = null;
+  let failedSnapshot = false;
+
+  if (canRead && enabled && leadId) {
+    context = await requestTiming.measure('analyzer_context_read', () => resolveAgentContext({
+      staffScope: { workspaceId: 'pbk', canViewLeads: true },
+      leadId, surface: 'analyzer', asOf: isoNow(),
+    }, store));
+    if (context.status !== 'unavailable') {
+      request.avaStream?.signal.throwIfAborted();
+      try {
+        snapshot = await requestTiming.measure('analyzer_context_snapshot', () => store.recordSnapshot(context));
+      } catch {
+        failedSnapshot = true;
+      }
+    }
+  }
+  const status = !canRead ? 'access_restricted' : !enabled ? 'disabled' : !leadId ? 'lead_required'
+    : failedSnapshot ? 'snapshot_unavailable' : context.status;
+  const messages = {
+    access_restricted: 'Sign in to the PBK staff workspace to review saved Analyzer evidence.',
+    disabled: 'Saved Analyzer review is not enabled for this workspace.',
+    lead_required: 'Open a saved lead in Ava Chat, then ask me to review its saved Analyzer evidence.',
+    snapshot_unavailable: 'I could not record the saved evidence references. Try the review again shortly.',
+  };
+  const summary = messages[status] ? { answer: messages[status], artifactRefs: [] } : summarizeAnalyzerContext(context);
+  if (request.avaStream) await request.avaStream.onAnswer(summary.answer);
+  requestTiming.markFirstToken();
+  markAgentTimingFirstContent(timingTurn, summary.answer);
+  return {
+    statusCode: 200,
+    body: {
+      ok: true,
+      mode: 'command-center-assistant',
+      sessionId: getPublicAvaAssistantSessionId(request, body),
+      answer: summary.answer,
+      suggestions: [],
+      usedIntent: 'saved_analyzer_review',
+      assistantAction: 'tool_plan',
+      activeLeadId: snapshot ? leadId : '',
+      toolPlan: null,
+      toolResult: {
+        ok: Boolean(snapshot), result: 'ava_analyzer_review', status, writeMode: 'read_only',
+        providerWrite: false, snapshot, artifactRefs: summary.artifactRefs,
+        gaps: failedSnapshot ? [] : context?.gaps || [],
+      },
+      requestTiming: requestTiming.snapshot(),
+    },
+  };
+}
+
 async function handleInternalAvaAssistantChatRequest(request) {
   return withRuntimeEvidenceContext('operator_chat', async () => {
   const assistantOpsStartedAt = Date.now();
@@ -67056,6 +67120,10 @@ async function handleInternalAvaAssistantChatRequest(request) {
     };
   }
 
+  const assistantIntent = detectAssistantIntent(text);
+  if (assistantIntent.intent === 'saved_analyzer_review') {
+    return handleSavedAnalyzerReview(request, body, requestTiming, timingTurn);
+  }
   const sessionId = getPublicAvaAssistantSessionId(request, body);
   const priorAssistantSession = await requestTiming.measure('session_read', () => readPublicAvaAssistantSession(sessionId));
   const requestedHistory = dropCurrentAssistantUserTurn(
@@ -67063,7 +67131,6 @@ async function handleInternalAvaAssistantChatRequest(request) {
     text
   );
   const completedHistorySnapshot = body.historyMode === 'completed-only' && Array.isArray(body.messages);
-  const assistantIntent = detectAssistantIntent(text);
   const savedLeadReview = assistantIntent.intent === 'saved_lead_review';
   const selectedLeadId = readAvaSavedLeadReviewId(body.leadId || body.lead_id);
   // The review reads its own canonical evidence. Keep generic roster matches and prior

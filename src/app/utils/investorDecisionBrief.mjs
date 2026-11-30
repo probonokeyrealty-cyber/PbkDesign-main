@@ -148,7 +148,15 @@ export function normalizeDecisionScenario(value, savedAt = value?.savedAt) {
   const comps = value.comps.map(normalizeComp);
   const checks = value.checks.map(normalizeCheck);
   if (comps.includes(null) || checks.includes(null)) return null;
+  const binding = value.analyzerEvidenceBinding;
+  const digest = /^[a-f0-9]{64}$/;
+  const analyzerEvidenceBinding = record(binding) && typeof binding.propertyRevision === 'string' &&
+    digest.test(binding.propertyRevision) && (binding.comparableRevision === null ||
+      (typeof binding.comparableRevision === 'string' && digest.test(binding.comparableRevision)))
+    ? { propertyRevision: binding.propertyRevision, comparableRevision: binding.comparableRevision }
+    : null;
   return {
+    ...(analyzerEvidenceBinding ? { analyzerEvidenceBinding } : {}),
     id: value.id,
     name,
     savedAt,

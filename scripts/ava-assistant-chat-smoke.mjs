@@ -198,6 +198,12 @@ assert.equal(
 );
 assert.equal(readOnlyAuditIntent.readOnly, true, 'Read-only Ava audit prompts should retain a read-only marker.');
 
+const analyzerReviewIntent = detectAssistantIntent('Review saved Analyzer evidence for this lead.');
+assert.equal(analyzerReviewIntent.intent, 'saved_analyzer_review');
+const publicAnalyzerReview = planAssistantIntent(analyzerReviewIntent, { publicMode: true, selectedLeadId: 'fixture-lead' });
+assert.equal(publicAnalyzerReview.action, 'blocked_public_private_data');
+assert.equal(publicAnalyzerReview.toolPlan, null);
+
 const emailIntent = detectAssistantIntent('Send an email to seller@example.com saying we can review the offer tonight.');
 assert.equal(emailIntent.intent, 'seller_message', 'Assistant should detect seller email requests.');
 assert.equal(emailIntent.channel, 'email', 'Email requests should route to email.');

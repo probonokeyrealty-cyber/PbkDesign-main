@@ -260,8 +260,9 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Campaign launch and worker dispatch use the exact approval channel. See the reviewed validation receipt.
   // Setter rehearsals require a verified staff session and write only to the shared handoff table.
   // The setter handoff tests cover privacy, replay, and review before closer acceptance.
+  // The staff Analyzer review reads one exact Postgres lead and records a private evidence manifest.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    'eeb4ce2d5e11a2b3e8cae6bdcddbc1904633d96022dd5c73e8161fded4d29464');
+    '3de4a717656ccadb76d09b369856d00e6b093a0d400581eddf22df72212ddb51');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

@@ -100,6 +100,22 @@ function sourceBetween(startMarker, endMarker, afterMarker = '') {
   return source.slice(start, end);
 }
 
+const qaUsageWriteSource = sourceBetween('      const usageWrite = recordTokenUsage(', '      if (!answer) {',
+  'async function runGeminiGenerateContent(');
+let releaseQaUsage;
+let qaUsageStarted = false;
+const qaUsageContext = vm.createContext({
+  params: { deferUsageWrite: true }, model: 'staff-test', usage: {}, payload: {},
+  recordTokenUsage() {
+    qaUsageStarted = true;
+    return new Promise(resolve => { releaseQaUsage = resolve; });
+  },
+});
+const qaReplyReturned = vm.runInContext(`(async () => { ${qaUsageWriteSource}\n return true; })()`, qaUsageContext);
+assert.equal(qaUsageStarted, true, 'Staff usage accounting must still be attempted');
+assert.equal(await qaReplyReturned, true, 'Staff reply must be ready while accounting is still pending');
+releaseQaUsage();
+
 const optOutSaves = [];
 let finishDncWrite;
 const optOutRuntime = vm.createContext({

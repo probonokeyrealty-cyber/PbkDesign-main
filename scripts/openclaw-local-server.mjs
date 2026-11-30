@@ -31253,7 +31253,7 @@ async function runGeminiGenerateContent(messages = [], params = {}) {
         .join('\n')
         .trim();
       const usage = payload?.usageMetadata || {};
-      await recordTokenUsage(
+      const usageWrite = recordTokenUsage(
         'gemini',
         model,
         {
@@ -31269,6 +31269,11 @@ async function runGeminiGenerateContent(messages = [], params = {}) {
           responseId: payload?.responseId || payload?.id || '',
         }
       );
+      if (params.deferUsageWrite === true) {
+        void usageWrite.catch(() => console.warn('[Ava staff voice QA] Gemini usage record could not be saved'));
+      } else {
+        await usageWrite;
+      }
       if (!answer) {
         return {
           ok: false,
@@ -72730,7 +72735,7 @@ async function buildAvaStaffVoiceQaReply(session, transcript) {
     if (mode === 'gemini') {
       const result = await runGeminiGenerateContent(messages, {
         model: GEMINI_LIVE_MODEL, responseFormat: 'text', maxTokens: 128, retryAttempts: 0,
-        attemptTimeoutMs: 2500,
+        attemptTimeoutMs: 2500, deferUsageWrite: true, source: 'staff-voice-qa', callId: session.callId,
       });
       if (result.ok) text = result.answer;
     } else if (mode === 'gemma') {
@@ -75181,9 +75186,11 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
     if (finalized || deepgramOpenStarted) return;
     deepgramOpenStarted = true;
     try {
-      const codecOptions = buildTelnyxDeepgramLiveOptions(
-        session.telnyxMediaCodec || DEEPGRAM_STREAM_CODEC
-      );
+      const mediaCodec = session.telnyxMediaCodec || DEEPGRAM_STREAM_CODEC;
+      if (session.staffVoiceQa && ['PCMA', 'PCMU'].includes(mediaCodec)) session.deepgramFallbackActive = true;
+      const codecOptions = session.deepgramFallbackActive
+        ? { encoding: 'linear16', sampleRate: 8000 }
+        : buildTelnyxDeepgramLiveOptions(mediaCodec);
       const telnyxLiveModel = getTelnyxDeepgramLiveModel();
       session.deepgramModel = telnyxLiveModel;
       session.deepgramEncoding = codecOptions.encoding;

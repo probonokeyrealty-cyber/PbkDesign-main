@@ -7,7 +7,7 @@ const FALSE_URGENCY_PATTERN =
 const LEGAL_TAX_RISK_PATTERN =
   /\b(?:you do not need (?:an? )?(?:lawyer|attorney|cpa)|don't need (?:an? )?(?:lawyer|attorney|cpa)|ignore (?:your )?(?:lawyer|attorney|cpa)|(?:give|provide|offer)\s+(?:legal|tax)\s+advice|tax advice|legal advice)\b/gi;
 const MONEY_PATTERN = /\$?\b(\d{2,3}(?:,\d{3})+|\d{5,7})(?:\.\d{1,2})?\b/g;
-const STOP_CONTACT_PATTERN = /\b(?:stop\s+(?:calling|contacting|texting|messaging)|(?:do not|don't|never)\s+(?:call|contact|text|message|reach out)|remove me|unsubscribe|take me off|leave me alone|no further contact|no more (?:calls|texts|messages|contact))\b/i;
+const STOP_CONTACT_PATTERN = /(?:^|[.!?;,]\s*)(?:(?:please|(?:can|could|would|will) you|I (?:need|want) you to)\s+)?(?:stop\s+(?:calling|contacting|texting|messaging|reaching out)|(?:do not|don't|never)\s+(?:ever\s+)?(?:call|contact|text|message|reach out)|I (?:do not|don't) want you to (?:call|contact|text|message|reach out)|remove (?:me|my number)|unsubscribe|take (?:me|my number) off|leave me alone|no further contact|no more (?:calls|texts|messages|contact))\b/i;
 const OPT_OUT_SAVED_CLAIM = /\b(?:(?:removed|unsubscribed|blocked|opted)\s+you\b|(?:saved|processed|recorded|logged|honored)\s+(?:your\s+)?(?:opt[- ]?out|(?:stop[- ]contact|do[- ]not[- ]contact)\s+request|request\s+to\s+(?:stop|be removed))|(?:you're|you are|you've been|you have been)\s+(?:off\s+(?:our|the)\s+list|removed|unsubscribed|opted out|on\s+(?:our|the)\s+do[- ]not[- ]contact\s+list))\b/i;
 
 export function isAvaStopContactRequest(transcript = '') {

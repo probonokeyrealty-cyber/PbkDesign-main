@@ -263,8 +263,10 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Direct Autopilot SMS requires verified consent; reviewable consent still requires approval.
   // Ava and Inbox resolve pinned evidence for the exact saved lead. The Inbox write stores only the rehearsal snapshot.
   // The staff Analyzer review reads one exact Postgres lead and records a private evidence manifest.
+  // Ava's price objection receipt records the exact skill decision and speech outcome.
+  // The existing lead review reads the scoped receipt without starting provider actions.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '7d396bba8b1d0ebdd05900d51f7e2e1df98967b7f6ef268792ed8e50d30b033f');
+    'cb53b31e914908f13a571018faf6b8413808bb2bb0b8d0db79da46b497ba7256');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

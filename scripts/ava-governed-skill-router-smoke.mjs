@@ -65,6 +65,7 @@ const priceEvidenceSkill = {
 };
 const evidence = {
   leadId: 'fixture-lead',
+  analyzerRunId: 'fixture-analyzer-run',
   recordedAt: '2026-11-25T17:00:00.000Z',
   targetOffer: 125000,
   repairEstimate: 18000,
@@ -72,6 +73,7 @@ const evidence = {
 const address = '123 Fixture Avenue, Denver, CO 80202';
 const savedLead = { leadId: evidence.leadId, property: { address } };
 const savedRun = {
+  id: evidence.analyzerRunId,
   leadId: evidence.leadId,
   address,
   status: 'complete',
@@ -116,11 +118,35 @@ for (const { name, sellerLine, matched, expected, result } of priceEvidenceResul
   assert.equal(matched, expected, name);
   if (expected) {
     assert.deepEqual(result.savedAnalyzer, evidence);
+    assert.deepEqual(result.priceObjectionDecision, {
+      leadId: evidence.leadId,
+      analyzerRunId: evidence.analyzerRunId,
+      analyzerRecordedAt: evidence.recordedAt,
+      skillVersionId: priceEvidenceSkill.versionId,
+      rolloutDecision: 'included',
+      guardrailResult: 'passed',
+      decision: 'selected',
+    });
     assert.equal(isGovernedSkillToolAllowed(result, 'analyze_deal'), false);
     const reply = buildAvaLiveGovernedSkillReply(buildGovernedSkillNextMove(result), { transcript: sellerLine });
     assert.equal(reply, `${priceEvidenceSkill.triggerPolicy.response} ${priceEvidenceSkill.triggerPolicy.nextQuestion}`, name);
   }
 }
+const priceDecision = (savedAnalyzer, skill = priceEvidenceSkill) => selectGovernedAvaSkill({
+  skills: [skill],
+  leadId: evidence.leadId,
+  sellerLine: 'I need a higher price. Can you revise your offer today?',
+  savedAnalyzer,
+}).priceObjectionDecision;
+assert.equal(priceDecision(stale).guardrailResult, 'blocked');
+const mismatchedDecision = priceDecision({ ...fresh, leadId: 'different-lead' });
+assert.equal(mismatchedDecision.guardrailResult, 'blocked');
+assert.equal(mismatchedDecision.analyzerRunId, '');
+const outsideCanary = priceDecision(fresh, { ...priceEvidenceSkill, status: 'canary', rolloutPercent: 0 });
+assert.equal(outsideCanary.rolloutDecision, 'excluded');
+assert.equal(outsideCanary.guardrailResult, 'not_evaluated');
+assert.equal(outsideCanary.analyzerRunId, '');
+
 console.log(JSON.stringify(priceEvidenceResults.map(({ name, matched, expected }) => ({ name, matched, expected }))));
 
 const trust = selectGovernedAvaSkill({

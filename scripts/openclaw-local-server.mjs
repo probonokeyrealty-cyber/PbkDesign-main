@@ -62255,6 +62255,40 @@ function findAvaLeadTriage(lead) {
   return state.agentTasks.find((task) => task.id === leadTriageTaskId(leadId));
 }
 
+async function loadAvaPriceObjectionReceipts(leadId) {
+  const result = await queryPgRows(
+    `SELECT id, call_id, result, details, created_at
+       FROM public.pbk_call_traces
+      WHERE tenant_id = 'pbk' AND lead_id = $1
+        AND event IN ('ava_price_objection_decision', 'ava_price_objection_speech_result')
+      ORDER BY created_at DESC, event DESC, id DESC LIMIT 20`,
+    [leadId]
+  );
+  if (!result.ok) return { status: 'unavailable', receipts: [] };
+  const receipts = new Map();
+  for (const row of result.rows) {
+    const decision = row.details?.priceObjectionDecision;
+    const turnVersion = row.details?.replyTurnVersion;
+    if (decision?.leadId !== leadId || !decision.skillVersionId || !row.call_id || !Number.isInteger(turnVersion)) continue;
+    const key = row.details.decisionTraceId || row.id;
+    if (receipts.has(key)) continue;
+    receipts.set(key, {
+      id: key,
+      createdAt: row.created_at,
+      analyzerRunId: decision.analyzerRunId,
+      analyzerRecordedAt: decision.analyzerRecordedAt,
+      skillVersionId: decision.skillVersionId,
+      rolloutDecision: decision.rolloutDecision,
+      guardrailResult: decision.guardrailResult,
+      decision: decision.decision,
+      speechBlocked: row.details.speechBlocked === true,
+      action: row.result === 'audio_sent' ? row.details.selectedReplyUsed === true ? 'skill_reply_sent' : 'other_reply_sent'
+        : row.result === 'audio_unconfirmed' ? 'audio_unconfirmed' : 'awaiting_speech_proof',
+    });
+  }
+  return { status: 'available', receipts: [...receipts.values()].slice(0, 6) };
+}
+
 async function loadAvaConsultationEvidence(leadId) {
   const triageId = leadTriageTaskId(leadId);
   const specialistIds = [`${triageId}-rex`, `${triageId}-hermes`];
@@ -72134,7 +72168,7 @@ function applyAvaPathDecisionToSession(session = {}, pathDecision = {}) {
   }
 }
 
-function buildFastTelnyxLiveAvaReplyText({ session = {}, transcript = '', contextCall = null } = {}) {
+function buildFastTelnyxLiveAvaReplyText({ session = {}, transcript = '', contextCall = null, onPriceObjectionDecision } = {}) {
   delete session.lastFastLocalReplyMode;
   const currentRaw = String(transcript || '')
     .replace(/\s+/g, ' ')
@@ -72244,6 +72278,8 @@ function buildFastTelnyxLiveAvaReplyText({ session = {}, transcript = '', contex
     session.activeGovernedSkillId = scripts.governedSkillSelection.selectedSkill.id;
     session.governedSkillSelection = scripts.governedSkillSelection;
   }
+  const priceObjectionDecision = scripts.governedSkillSelection?.priceObjectionDecision;
+  if (priceObjectionDecision) onPriceObjectionDecision?.(priceObjectionDecision);
   const governedNextMove = buildGovernedSkillNextMove(scripts.governedSkillSelection);
   const governedSkillReply = shouldPreferAvaLiveGovernedSkillReply(governedNextMove)
     ? buildAvaLiveGovernedSkillReply(governedNextMove, {
@@ -72699,7 +72735,7 @@ async function buildTelnyxLiveAvaReplyInsight({ session = {}, transcript = '', c
   }
 }
 
-async function buildTelnyxLiveAvaReply({ session = {}, transcript = '', contextCall = null } = {}) {
+async function buildTelnyxLiveAvaReply({ session = {}, transcript = '', contextCall = null, onPriceObjectionDecision } = {}) {
   const intent = classifyAvaLiveObjectionV2(transcript).intent;
   if (intent === 'stop_contact' || isAvaFocusedCoachingIntent(intent)) {
     const turnContract = buildAvaLiveTurnContract({ session, transcript, contextCall });
@@ -72738,7 +72774,7 @@ async function buildTelnyxLiveAvaReply({ session = {}, transcript = '', contextC
       },
     };
   }
-  const fallback = buildFastTelnyxLiveAvaReplyText({ session, transcript, contextCall });
+  const fallback = buildFastTelnyxLiveAvaReplyText({ session, transcript, contextCall, onPriceObjectionDecision });
   const normalizedFallback = normalizeAvaVoiceReplyText(fallback, fallback);
   const mode = getTelnyxLiveReplyStrategistMode();
   const strategistTimeoutMs = getTelnyxLiveReplyStrategistTimeoutMs();
@@ -73940,11 +73976,25 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
       replyBuildStartedAt: Date.now(),
     };
     let reply;
+    let priceObjectionDecision;
+    let decisionTraceId;
     try {
       reply = await buildTelnyxLiveAvaReply({
         session,
         transcript: item.transcript,
         contextCall,
+        onPriceObjectionDecision(decision) {
+          const leadId = session.leadId || contextCall?.leadId;
+          if (!session.callId || decision.leadId !== leadId) return;
+          priceObjectionDecision = decision;
+          decisionTraceId = recordCallTrace('ava_price_objection_decision', {
+            callId: session.callId,
+            leadId,
+            replyTurnVersion,
+            priceObjectionDecision: decision,
+            result: decision.decision,
+          }).id;
+        },
       });
       phoneTurnTiming.replyBuildCompletedAt = Date.now();
     } catch (error) {
@@ -74228,6 +74278,23 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
       },
       stage: 'maybeSpeakTelnyxAvaReply.tts',
     });
+    if (priceObjectionDecision) {
+      const selectedReplyUsed = priceObjectionDecision.decision === 'selected' &&
+        reply.replyMode === 'fast_local_governed_skill' &&
+        guardedReply.guard?.result === 'passed' &&
+        spoken === sanitizeAvaSpokenOutput(reply.text);
+      recordCallTrace('ava_price_objection_speech_result', {
+        callId: session.callId,
+        leadId: priceObjectionDecision.leadId,
+        replyTurnVersion,
+        priceObjectionDecision,
+        decisionTraceId,
+        selectedReplyUsed,
+        speechBlocked: guardedReply.guard?.blocked === true,
+        replyMode: reply.replyMode || 'live',
+        result: speakResult.ok ? 'audio_sent' : 'audio_unconfirmed',
+      });
+    }
     session.lastAvaReplyMode = reply.replyMode || 'live';
     if (speakResult.ok) {
       session.lastAvaReplySpoken = spoken;
@@ -83717,7 +83784,11 @@ const server = createServer(async (request, response) => {
           json(response, 200, { ok: true, taskReview: await readHighLevelLeadTasks(leadId) });
           return;
         }
-        const { consultationDecisions, consultationRecords, recordsAvailable } = await loadAvaConsultationEvidence(leadId);
+        const [consultationEvidence, priceObjectionHistory] = await Promise.all([
+          loadAvaConsultationEvidence(leadId),
+          consultationId === null ? loadAvaPriceObjectionReceipts(leadId) : null,
+        ]);
+        const { consultationDecisions, consultationRecords, recordsAvailable } = consultationEvidence;
         if (consultationId !== null) {
           if (!recordsAvailable) {
             json(response, 503, { ok: false, error: 'Saved consultation is temporarily unavailable.' });
@@ -83735,6 +83806,7 @@ const server = createServer(async (request, response) => {
           ...buildAvaLeadReview(exactLead, leadId, contactRestricted, reviewEvidence),
           consultationDecisions,
           consultationRecords,
+          priceObjectionHistory,
         } });
         return;
       }

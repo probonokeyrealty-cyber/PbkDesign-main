@@ -122,13 +122,11 @@ export function useRuntimeSnapshot(
   const [error, setError] = useState<string>('');
   const failuresRef = useRef(0);
   const timerRef = useRef<number | null>(null);
-  const inFlightRef = useRef(false);
+  const inFlightRef = useRef<Promise<RuntimeSnapshot> | null>(null);
   const diagnosticsInFlightRef = useRef(false);
   const hasHydratedRef = useRef(false);
-  const latestSnapshotRef = useRef<RuntimeSnapshot | null>(null);
 
   const applySnapshot = useCallback((nextSnapshot: RuntimeSnapshot) => {
-    latestSnapshotRef.current = nextSnapshot;
     setSnapshot(nextSnapshot);
     failuresRef.current = 0;
     hasHydratedRef.current = true;
@@ -136,37 +134,39 @@ export function useRuntimeSnapshot(
     setLoading(false);
   }, []);
 
-  const refresh = useCallback(async () => {
-    if (inFlightRef.current) return latestSnapshotRef.current;
-    inFlightRef.current = true;
-    try {
-      const snapshotRequest = fetchRuntimeState();
-      if (includeDiagnostics && !diagnosticsInFlightRef.current) {
-        diagnosticsInFlightRef.current = true;
-        void Promise.allSettled([
-          fetchRuntimeQuotas().then(setQuotas, () => setQuotas(null)),
-          fetchRuntimeToolingStatus().then(setTooling, () => setTooling(null)),
-        ]).then(() => {
-          diagnosticsInFlightRef.current = false;
-        });
-      }
-      const nextSnapshot = await snapshotRequest;
-      applySnapshot(nextSnapshot);
-      return nextSnapshot;
-    } catch (nextError) {
-      failuresRef.current += 1;
-      const message =
-        nextError instanceof Error ? nextError.message : 'Could not load PBK runtime.';
-      if (reportFirstFailure || !hasHydratedRef.current || failuresRef.current >= 4) {
-        setError(message);
-      } else {
-        setError('');
-      }
-      throw nextError;
-    } finally {
-      inFlightRef.current = false;
-      setLoading(false);
+  const refresh = useCallback(() => {
+    if (inFlightRef.current) return inFlightRef.current;
+    const request = fetchRuntimeState()
+      .then((nextSnapshot) => {
+        applySnapshot(nextSnapshot);
+        return nextSnapshot;
+      })
+      .catch((nextError: unknown) => {
+        failuresRef.current += 1;
+        const message =
+          nextError instanceof Error ? nextError.message : 'Could not load PBK runtime.';
+        if (reportFirstFailure || !hasHydratedRef.current || failuresRef.current >= 4) {
+          setError(message);
+        } else {
+          setError('');
+        }
+        throw nextError;
+      })
+      .finally(() => {
+        inFlightRef.current = null;
+        setLoading(false);
+      });
+    inFlightRef.current = request;
+    if (includeDiagnostics && !diagnosticsInFlightRef.current) {
+      diagnosticsInFlightRef.current = true;
+      void Promise.allSettled([
+        fetchRuntimeQuotas().then(setQuotas, () => setQuotas(null)),
+        fetchRuntimeToolingStatus().then(setTooling, () => setTooling(null)),
+      ]).then(() => {
+        diagnosticsInFlightRef.current = false;
+      });
     }
+    return request;
   }, [applySnapshot, includeDiagnostics, reportFirstFailure]);
 
   useEffect(() => subscribeRuntimeSnapshotStream(applySnapshot), [applySnapshot]);
@@ -219,8 +219,8 @@ export function useRuntimeSnapshot(
       if (cancelled) return;
       if (timerRef.current) window.clearTimeout(timerRef.current);
       failuresRef.current = 0;
-      if (hydrating) refreshRequested = true;
-      else void hydrate();
+      if (hydrating || inFlightRef.current) refreshRequested = true;
+      if (!hydrating) void hydrate();
     };
     const reconnectWhenVisible = () => {
       if (!document.hidden) reconnectNow();

@@ -28,6 +28,8 @@ test('112693 retained rows over 102 MB bootstrap across bounded operations witho
       fixture.beginOperation();
       const result = await coverage.appendRuntimeCoverageCheckpoint(options);
       const observed = fixture.endOperation();
+      assert(fixture.stats.peakMetadataBatchRows <= 128,
+        `metadata batch loaded ${fixture.stats.peakMetadataBatchRows} IDs; expected at most128`);
       assert(observed.rows <= 10000, `loaded ${observed.rows} rows in one operation`);
       assert(observed.bytes <= 16777216, `loaded ${observed.bytes} bytes in one operation`);
       if (result.verified) { first = result.report; break; }
@@ -36,6 +38,7 @@ test('112693 retained rows over 102 MB bootstrap across bounded operations witho
       fixture.advance();
     }
     assert(first, 'complete baseline must close within a finite number of bounded operations');
+    assert(fixture.stats.metadataQueries > 0, 'actual proof metadata queries must be exercised');
     assert.equal(first.intervalStart, first.cutoff, 'bootstrap is not earlier monitoring coverage');
     assert.equal(first.source.inventory.receiptCount, 112693);
     assert.equal(first.instrumentation, 'runtime-paged-census-v2');
@@ -44,6 +47,8 @@ test('112693 retained rows over 102 MB bootstrap across bounded operations witho
       fixture.advance(); fixture.beginOperation();
       const result = await coverage.appendRuntimeCoverageCheckpoint({ ...options, previous });
       fixture.endOperation();
+      assert(fixture.stats.peakMetadataBatchRows <= 128,
+        `updated-root metadata batch loaded ${fixture.stats.peakMetadataBatchRows} IDs; expected at most128`);
       assert.equal(result.verified, true, JSON.stringify(result));
       assert.equal(result.report.previous, previous.signature);
       previous = result.report;
@@ -83,6 +88,8 @@ test('112693 retained rows over 102 MB bootstrap across bounded operations witho
     assert.equal((await db.query('SELECT count(*)::int AS n FROM activity_log')).rows[0].n, 112693);
     assert.deepEqual(await protectedCensusFingerprints((...args) => db.query(...args)), before);
     assert(fixture.stats.operations > 1);
+    assert(fixture.stats.peakMetadataBatchRows <= 128,
+      `historical-root metadata batch loaded ${fixture.stats.peakMetadataBatchRows} IDs; expected at most128`);
     assert(fixture.stats.peakRows <= 10000);
     assert(fixture.stats.peakBytes <= 16777216);
     if (fixture.stats.peakQueryMs > 2000) throw new Error(`Query fence exceeded: ${JSON.stringify(fixture.stats)}`);

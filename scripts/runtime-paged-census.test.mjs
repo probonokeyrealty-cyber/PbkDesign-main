@@ -503,7 +503,7 @@ test('bounded BFS verifies every unique metadata row physically once without agg
   api('preparePagedCensusObservation');
   await db.query(`INSERT INTO activity_log(id,workspace_id,source,status,category,text,metadata,created_at,updated_at)
     SELECT 'bfs-'||n,'pbk','runtime-event:fixture','success','EVENT','','{}',$1,$1
-    FROM generate_series(1,1000) n`, [new Date(NOW).toISOString()]);
+    FROM generate_series(1,8192) n`, [new Date(NOW).toISOString()]);
   const observed = await snapshot((await closeBaseline()).admission);
   const expected = new Set((await db.query(`WITH RECURSIVE fixture_graph(id) AS (
     SELECT $1::text UNION SELECT e->>0 FROM fixture_graph g JOIN pbk_runtime_census_proofs p ON p.id=g.id
@@ -529,7 +529,9 @@ test('bounded BFS verifies every unique metadata row physically once without agg
   try {
     await db.exec('BEGIN ISOLATION LEVEL REPEATABLE READ');
     assert.equal((await api('readPagedCensusInventory')(input({ inventory: observed.inventory, independent: false }))).verified, true);
-    assert.ok(batches.length > 1); assert.ok(batches.every(b => b.ids.length <= 512 && b.ms < 2000));
+    console.info(JSON.stringify({ fixture: 'metadata-batch-cardinality', sizes: batches.map(b => b.ids.length) }));
+    assert.ok(batches.length > 1); assert.ok(batches.every(b => b.ids.length <= 128 && b.ms < 2000));
+    assert.ok(batches.some(b => b.ids.length === 128), 'the metadata cap must be exercised');
     const ids = batches.flatMap(b => b.ids);
     assert.equal(ids.length, new Set(ids).size); assert.deepEqual(new Set(ids), expected);
     const count = batches.length;
@@ -539,9 +541,35 @@ test('bounded BFS verifies every unique metadata row physically once without agg
     await api('readPagedCensusInventory')(input({ inventory: observed.inventory, independent: true }));
     assert.deepEqual(new Set(batches.slice(count).flatMap(b => b.ids)), expected);
     assert.ok(!calls.some(call => call.text?.includes('WITH RECURSIVE walk')));
-    console.info(JSON.stringify({ fixture: 'owned-bfs-metadata', inventoryRows: 1000,
+    fence = newFence();
+    let interfere = true, seenFullPage = false, partialQueries = 0, rejectedPages = 0;
+    client.query = async config => {
+      const result = await query(config);
+      if (config.text.includes('AS census_metadata')) {
+        partialQueries++;
+        if (interfere && seenFullPage) {
+          rejectedPages++;
+          return { ...result, rows: result.rows.slice(1) };
+        }
+        if (config.values[0].length === 128) seenFullPage = true;
+      }
+      return result;
+    };
+    await db.exec('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    const retry = () => api('readPagedCensusInventory')(input({ inventory: observed.inventory, independent: false }));
+    await assert.rejects(retry, /missing metadata dependency/);
+    const afterPartial = partialQueries;
+    seenFullPage = false;
+    await assert.rejects(retry, /missing metadata dependency/);
+    assert(partialQueries > afterPartial, 'a rejected later page must not publish a reusable graph');
+    assert.equal(rejectedPages, 2);
+    interfere = false;
+    assert.equal((await retry()).verified, true);
+    await db.exec('COMMIT');
+    console.info(JSON.stringify({ fixture: 'owned-bfs-metadata', inventoryRows: 8192,
       metadataNodesPerRead: expected.size, metadataQueries: batches.length,
-      peakMetadataQueryMs: Math.max(...batches.map(b => b.ms)), physicalRows: rows, physicalBytes: bytes }));
+      peakMetadataQueryMs: Math.max(...batches.map(b => b.ms)), physicalRows: rows, physicalBytes: bytes,
+      rejectedLaterPages: rejectedPages }));
   } finally { client.query = query; await db.exec('ROLLBACK'); }
 });
 

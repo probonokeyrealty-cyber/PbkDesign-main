@@ -41,7 +41,7 @@ export async function createBoundedCensusFixture({ count = 0, textBytes = 1024 }
   const db = new PGlite();
   let wall = Date.parse('2026-11-17T12:00:00.000Z'), mono = 100, queries = [], operationStarted = 0;
   const stats = { peakRows: 0, peakBytes: 0, peakQueryMs: 0, peakOperationMs: 0,
-    slowestQuery: null, operations: 0 };
+    slowestQuery: null, operations: 0, metadataQueries: 0, peakMetadataBatchRows: 0 };
   try {
     await db.exec(CENSUS_SOURCE_SCHEMA_SQL);
     if (count) await db.query(`INSERT INTO activity_log(id,text,created_at,updated_at)
@@ -53,11 +53,16 @@ export async function createBoundedCensusFixture({ count = 0, textBytes = 1024 }
     const started = performance.now();
     const text = typeof config === 'string' ? config : config.text;
     values = typeof config === 'string' ? values : config.values;
+    const metadataBatchRows = text.includes(' AS census_metadata') && Array.isArray(values?.[0]) ? values[0].length : 0;
+    if (metadataBatchRows) {
+      stats.metadataQueries++;
+      stats.peakMetadataBatchRows = Math.max(stats.peakMetadataBatchRows, metadataBatchRows);
+    }
     const result = text.includes('clock_timestamp() AS coverage_now')
       ? { rows: [{ coverage_now: new Date(wall) }] } : await db.query(text, values);
     const elapsedMs = performance.now() - started;
     if (elapsedMs > 2000) console.info(JSON.stringify({ fixtureSlowQueryMs: elapsedMs,
-      statement: text.slice(0, 160) }));
+      statement: text.slice(0, 160), metadataBatchRows }));
     const sourcePage = text.includes('pbk_census_page(') || text.includes('pbk_census_journal_page(');
     const projectedBytes = sourcePage ? result.rows.reduce((sum, row) => sum + Number(row.projection_bytes || 0), 0) : 0;
     const dependencyRows = text.includes('WITH RECURSIVE walk')

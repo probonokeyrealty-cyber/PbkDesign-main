@@ -1,6 +1,8 @@
 # Governed Analyzer Claim Verification Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Native execution is recommended for these tightly coupled interfaces; execution requires the founder's plan review first.
+REQUIRED WORKFLOW: Use `superpowers:subagent-driven-development` with one focused implementation pass per task and review between tasks, unless the founder explicitly approves a different execution method. Do not offer an implicit alternative. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Approved execution record:** The founder explicitly selected native execution for this tightly coupled slice after reviewing the design and plan. Implementation used that approved exception, followed by a fresh read-only reviewer and regression tests; it was not subagent-driven implementation. This record does not authorize a second implementation pass or change the default workflow for future work.
 
 **Goal:** Verify Ava's saved-Analyzer figures against exact scoped evidence without expanding authority or introducing model calls.
 

@@ -124,6 +124,7 @@ import { SYNTHETIC_EDGE_CASE_SOURCE, buildSyntheticEdgeCaseObjections } from './
 import { getObservabilityStatus as getPbkObservabilityStatus, incrementObservabilityCounter, initializeObservability, recordEventBusBacklogMetric, recordGuardrailViolationMetric, recordLatencyMetric, withObservabilitySpan } from './observability.mjs';
 import { recordAvaResponseLatencyStatus } from './ava-latency-status.mjs';
 import { readPhoneTtsAudio, summarizePhoneTurnTiming } from './ava-phone-latency.mjs';
+import { createAvaStaffVoiceTurnBuffer } from './ava-staff-voice-turn.mjs';
 import { appendAssistantMessage, buildAssistantPrompt, createAssistantSessionId, detectAssistantIntent, findAssistantLeadMatch, findAssistantStreetLeads, normalizeAssistantSession, planAssistantIntent, readAvaSavedLeadReviewId, sanitizeAssistantTurn, summarizeAvaSavedLeadReview, summarizeAvaTodayWorkQueue } from './ava-assistant-chat.mjs';
 import { runAvaMissionController } from './ava-mission-controller.mjs';
 import { buildLeadCommitEnvelope } from './lead-field-provenance.mjs';
@@ -73316,6 +73317,7 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
   let telnyxFinalOnlyReplyTimer = null;
   let telnyxPendingFinalReplyItem = null;
   let telnyxQueuedAvaReplyTimer = null;
+  let staffVoiceTurnBuffer = null;
   let suppressNextDeepgramCloseWarning = false;
 
   socket.on('message', (raw) => {
@@ -73329,6 +73331,7 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
   const finalize = async (reason = 'closed') => {
     if (finalized) return;
     finalized = true;
+    staffVoiceTurnBuffer?.clear();
     const endedAt = isoNow();
     session.finalized = true;
     session.finalizeReason = reason;
@@ -74463,13 +74466,24 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
     }
   };
 
-  const handleTelnyxDeepgramMessage = (data) => {
-    const normalized = normalizeDeepgramLiveTranscript(data);
+  const handleTelnyxDeepgramMessage = (data, assembledStaffTurn = null) => {
+    const packet = normalizeDeepgramLiveTranscript(data);
+    const normalized = assembledStaffTurn ? { ...packet, ...assembledStaffTurn } : packet;
     const transcript = normalized.transcript;
+    if (session.staffVoiceQa && transcript && !assembledStaffTurn) {
+      if (finalized || session.finalized || session.avaReplySuppressed || !isCurrentTelnyxMediaSession(session)) return;
+      staffVoiceTurnBuffer ||= createAvaStaffVoiceTurnBuffer((lastPacket, turn) => {
+        if (!finalized && !session.finalized && !session.avaReplySuppressed && isCurrentTelnyxMediaSession(session)) {
+          handleTelnyxDeepgramMessage(lastPacket, turn);
+        }
+      });
+      staffVoiceTurnBuffer.append(data, packet);
+      return;
+    }
     if (!transcript) {
       const eventType = String(data?.type || data?.event || data?.message_type || data?.metadata?.request_id || '').trim();
       // Raw media includes silence; only speech evidence can interrupt playback.
-      if (/^(?:SpeechStarted|speech_start|speech_started)$/i.test(eventType)) noteTelnyxCallerSpeechDuringAva();
+      if (!session.staffVoiceQa && /^(?:SpeechStarted|speech_start|speech_started)$/i.test(eventType)) noteTelnyxCallerSpeechDuringAva();
       const errorText = String(data?.error || data?.err_msg || data?.message || '').trim();
       if (eventType || errorText) {
         session.deepgramEventCount += 1;
@@ -74511,7 +74525,7 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
       speechFinal: normalized.speechFinal,
       start: data.start ?? null,
       duration: data.duration ?? null,
-      capturedAt: isoNow(),
+      capturedAt: normalized.capturedAt || isoNow(),
     };
     if (committedTranscript && outbound && !session.outboundVoicemailDetected && !finalized &&
         isCurrentTelnyxMediaSession(session)) {
@@ -74574,7 +74588,9 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
     item.turnVersion = turnVersion;
     item.sentiment = sentiment;
     session.transcript.push(item);
-    if (replyWorthy) noteTelnyxCallerSpeechDuringAva();
+    if (replyWorthy && (!session.staffVoiceQa || !isTelnyxLiveGreetingOnlyUtterance(transcript))) {
+      noteTelnyxCallerSpeechDuringAva();
+    }
     recordCallTrace('deepgram_transcript', {
       ...session,
       status: session.lastDeepgramEvent,
@@ -82482,7 +82498,8 @@ const server = createServer(async (request, response) => {
         const commandId = randomUUID();
         avaStaffVoiceQaPermits.set(commandId, { phone, model, expiresAt: now + 15 * 60_000, callId: '' });
         callParams = {
-          phone, commandId, staffVoiceQaRequired: true, forceApproval: true, streamSentiment: true, streamCodec: 'PCMA',
+          phone, commandId, staffVoiceQaRequired: true, forceApproval: true, streamSentiment: true,
+          streamCodec: 'PCMA', streamTrack: 'inbound_track',
           leadName: 'PBK staff voice QA', address: 'Internal voice rehearsal', timeLimitSecs: 180,
           reason: `Staff-only Ava voice rehearsal (${model})`,
         };

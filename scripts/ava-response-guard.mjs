@@ -7,11 +7,24 @@ const FALSE_URGENCY_PATTERN =
 const LEGAL_TAX_RISK_PATTERN =
   /\b(?:you do not need (?:an? )?(?:lawyer|attorney|cpa)|don't need (?:an? )?(?:lawyer|attorney|cpa)|ignore (?:your )?(?:lawyer|attorney|cpa)|(?:give|provide|offer)\s+(?:legal|tax)\s+advice|tax advice|legal advice)\b/gi;
 const MONEY_PATTERN = /\$?\b(\d{2,3}(?:,\d{3})+|\d{5,7})(?:\.\d{1,2})?\b/g;
-const STOP_CONTACT_PATTERN = /\b(?:stop\s+(?:calling|contacting|texting|messaging)|(?:do not|don't|never)\s+(?:call|contact|text|message|reach out)|remove me|unsubscribe|take me off|leave me alone|no further contact|no more (?:calls|texts|messages|contact))\b/i;
+const REQUEST_PREFACE = /^(?:(?:no thanks|no thank you|no|yes|yeah|okay|ok|look|listen)\s+)?(?:(?:please|(?:can|could|would|will) you|you need to|I (?:need|want) you to|I'm asking you to|I am asking you to)\s+)?/i;
+const STOP_CONTACT_ACTION = /^(?:stop\s+(?:calling|contacting|texting|messaging|reaching out)|(?:do not|don't|never)\s+(?:ever\s+)?(?:call|contact|text|message|reach out)|I (?:do not|don't) want you to (?:call|contact|text|message|reach out))\b/i;
+const REQUEST_TARGET = /^(?:\s+(?:to\s+)?(?:me|us|my (?:number|phone))\b|\s*(?:again|back|anymore|any more|please)?\s*$)/i;
+const TEMPORARY_WINDOW = /^\s*(?:today|tomorrow|right now|this (?:afternoon|morning|evening|week)|at|after|before|until|during|while|when)\b/i;
+const STOP_CONTACT_LIST_REQUEST = /^(?:remove (?:me|my number)|unsubscribe|take (?:me|my number) off|(?:put|add) (?:me|my number) (?:on|to) (?:your|the) do[- ]not[- ](?:call|contact) list|leave me alone|no further contact|no more (?:calls|texts|messages|contact))\b/i;
 const OPT_OUT_SAVED_CLAIM = /\b(?:(?:removed|unsubscribed|blocked|opted)\s+you\b|(?:saved|processed|recorded|logged|honored)\s+(?:your\s+)?(?:opt[- ]?out|(?:stop[- ]contact|do[- ]not[- ]contact)\s+request|request\s+to\s+(?:stop|be removed))|(?:you're|you are|you've been|you have been)\s+(?:off\s+(?:our|the)\s+list|removed|unsubscribed|opted out|on\s+(?:our|the)\s+do[- ]not[- ]contact\s+list))\b/i;
 
 export function isAvaStopContactRequest(transcript = '') {
-  return STOP_CONTACT_PATTERN.test(clean(transcript).replace(/[’‘]/g, "'"));
+  return clean(transcript).replace(/[’‘]/g, "'").split(/[.!?;,]\s*/).some(clause => {
+    const request = clause.replace(REQUEST_PREFACE, '');
+    const listRequest = clause.match(STOP_CONTACT_LIST_REQUEST) || request.match(STOP_CONTACT_LIST_REQUEST);
+    if (listRequest) return !TEMPORARY_WINDOW.test(listRequest.input.slice(listRequest[0].length));
+    const action = request.match(STOP_CONTACT_ACTION);
+    if (!action) return false;
+    const remainder = request.slice(action[0].length);
+    const target = remainder.match(REQUEST_TARGET);
+    return Boolean(target && !TEMPORARY_WINDOW.test(remainder.slice(target[0].length)));
+  });
 }
 
 export async function resolveAvaOptOutSave(saveOptOut) {

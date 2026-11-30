@@ -268,8 +268,10 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Staff confirmation adds only to the exact lead's evidence history.
   // Scenario evidence binds to the durable profile after a concurrent insert.
   // Staff chat retains only the saved review's exact revision UUIDs in its citations.
+  // Committed call opt-outs save independently of speech. Staff voice rehearsals
+  // require an approved dispatch and keep their receipts outside seller records and learning.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    'ba935697ddcdbcb78ba72ece46e342097812b1636898826a8a26acf24a80f7a6');
+    'fed6a38a1becff750a2aeef5571a7c8148c67d2d821acbfedaf131254ef4cd56');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

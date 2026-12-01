@@ -1,6 +1,6 @@
 # Saved-Dataset Cache Batching Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task after review. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED WORKFLOW: Use superpowers:subagent-driven-development to implement this plan task-by-task after review. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Reduce the saved 90210 refresh's canonical-state write amplification while retaining cache/lead/draft safeguards and durable completion proof.
 

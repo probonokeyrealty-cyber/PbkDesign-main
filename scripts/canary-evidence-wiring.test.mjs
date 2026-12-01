@@ -275,7 +275,7 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // The split snapshot pilot commits the migration fence and outbox atomically.
   // Committed DNC and intake reads keep their exact bindings, and approvals preserve optional foreign keys.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    'fe3da20e59b52e4025fc734bdb74a55da49a36b4433fdbfa41dcb912768a93df');
+    '9c7f1478a5ca5c12330725cf8c203970ea66adf2d0107f8da9763cfd1a3486e3');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

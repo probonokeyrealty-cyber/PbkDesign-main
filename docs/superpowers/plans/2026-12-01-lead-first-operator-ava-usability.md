@@ -1,6 +1,6 @@
 # Lead-First Operator And Ava Usability Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED WORKFLOW: Use `superpowers:subagent-driven-development` with one focused implementation pass per task and review between tasks, unless the founder explicitly approves a different execution method. For this slice the founder approved native execution, as recorded below; this header does not retroactively claim subagent implementation. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make assignment, stored next steps and stage provenance easy to scan in the current Leads roster and preview without changing operational authority or saved data.
 

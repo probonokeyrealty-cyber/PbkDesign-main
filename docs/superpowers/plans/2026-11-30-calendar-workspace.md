@@ -1,6 +1,6 @@
 # PBK Calendar Implementation Plan
 
-> **For agentic workers:** Use superpowers:executing-plans to implement this plan task by task.
+> **REQUIRED WORKFLOW:** Use superpowers:subagent-driven-development for implementation, independent review, and verification.
 
 **Goal:** Add the private, read-only Calendar to the existing staff shell.
 **Architecture:** Project saved PBK records through a range-bounded, authenticated bridge read. Let one route own navigation, audience, Smart List and display state.

@@ -17,15 +17,18 @@ const confirmed = {
   owner: 'PBK closer', href: '/leads/fixture', busy: true
 };
 const items = [
-  { ...confirmed, id: 'walkthrough', audiences: ['homeowners', 'ava'], conflicts: ['agent'] },
-  { ...confirmed, id: 'agent', title: 'Agent review', audiences: ['realtors'], conflicts: ['walkthrough'] },
+  { ...confirmed, id: 'walkthrough', source: 'google', sourceIds: ['google', 'calendly'], audiences: ['homeowners', 'ava'], conflicts: ['agent'] },
+  { ...confirmed, id: 'agent', source: 'outlook', title: 'Agent review', audiences: ['realtors', 'ava'], conflicts: ['walkthrough'] },
   { ...confirmed, id: 'review', title: 'Confirm buyer time', status: 'needs-review', start: null, end: null, audiences: ['investors'], conflicts: [] },
   { ...confirmed, id: 'partner', title: 'JV deal review', start: '2026-12-03T20:30:00.000Z', end: '2026-12-03T21:00:00.000Z', audiences: ['jv-partners'], conflicts: [] },
   { ...confirmed, id: 'practice', title: 'Simulated appointment', status: 'practice', kind: 'practice', source: 'ava', audiences: ['ava'], conflicts: [] },
 ];
 const output = process.argv.find((arg) => arg.startsWith('--screenshots='))?.slice('--screenshots='.length);
 const sources = [{ id: 'pbk', label: 'PBK workspace', status: 'available' }, { id: 'ava', label: 'Ava handoffs', status: 'available' },
-  { id: 'google', label: 'Google Calendar', status: 'disconnected' }];
+  { id: 'google', label: 'Google Calendar', status: 'available' },
+  { id: 'calendly', label: 'Calendly', status: 'available' },
+  { id: 'outlook', label: 'Outlook Calendar', status: 'available' },
+  { id: 'gmail', label: 'Gmail scheduling email', status: 'available' }];
 try {
   for (const width of [1440, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 850 }, hasTouch: width === 390 });
@@ -71,6 +74,7 @@ try {
       await event.tap();
     }
     await expect(page.getByRole('dialog')).toContainText('PBK closer');
+    await expect(page.getByRole('dialog')).toContainText('Google Calendar, Calendly');
     await expect(page.getByRole('link', { name: 'Open lead' })).toHaveAttribute('href', '/leads/fixture');
     await expect(page.getByRole('dialog').getByRole('heading', { name: 'Property walkthrough', exact: true })).toBeFocused();
     await page.keyboard.press('Escape');
@@ -105,6 +109,9 @@ try {
     await expect(page.getByRole('button', { name: /JV deal review/ })).toHaveCount(1);
     await chooseAudience('ava', 'Ava');
     await expect(event).toHaveCount(1);
+    await chooseList('conflicts', /^Conflicts/);
+    await expect(event).toHaveCount(1);
+    await expect(page.getByRole('button', { name: /Agent review/ })).toHaveCount(1);
     await chooseList('practice', /^Practice/);
     await expect(page.getByRole('button', { name: /Simulated appointment/ })).toHaveCount(1);
     await expect(event).toHaveCount(0);

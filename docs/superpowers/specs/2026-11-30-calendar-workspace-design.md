@@ -92,6 +92,19 @@ Add `/calendar` to the existing React `ParadiseLayout`, router and sidebar. Reus
 3. Add the email review queue once mailbox scope is authorized. Classify messages as suggestions with linked evidence. If Ava later summarizes an item, show the underlying record and keep the calendar rules deterministic.
 4. Verify the private staging page with synthetic fixtures before a staff release. Check that neither production access controls nor the existing approval flow need to change.
 
+## Read-only feed settings
+
+Set each JSON value as a secret on the PBK bridge. Use a calendar approved for the staff workspace and set the same verified `ownerId` for sources that describe the same availability. Set `owner` to the staff-facing label and `audience` to `ava` only when the owner mapping represents Ava's schedule.
+
+| Bridge setting | Required fields and credential |
+| --- | --- |
+| `PBK_CALENDAR_GOOGLE_READ_CONFIG` | `calendarId`, IANA `zone`, `clientId`, `clientSecret`, `refreshToken` granted `calendar.events.readonly`. |
+| `PBK_CALENDAR_CALENDLY_READ_CONFIG` | Exact PBK host `user` API URI and a scoped `token` granted `scheduled_events:read`. Set `mirrorGoogleCalendarId` only when that host syncs to the specified Google calendar. |
+| `PBK_CALENDAR_OUTLOOK_READ_CONFIG` | Exact staff calendar `calendarId`, Microsoft identity `tenant`, `clientId`, `clientSecret`, `refreshToken` granted `Calendars.ReadBasic`. |
+| `PBK_CALENDAR_GMAIL_READ_CONFIG` | Approved business `mailbox`, a curated scheduling `labelId`, `clientId`, `clientSecret`, `refreshToken` granted `gmail.metadata`. |
+
+The email feed shows dated-window review suggestions based on received-message metadata. It does not infer appointment times. Calendar providers expose only busy blocks and generic event labels for the shared staff workspace.
+
 ## Acceptance checks
 
 - At desktop and 390 CSS px, switch between time views, select dates and Smart Lists, open a detail with the keyboard, dismiss it, and verify focus returns. The page must not scroll horizontally at 390 px.

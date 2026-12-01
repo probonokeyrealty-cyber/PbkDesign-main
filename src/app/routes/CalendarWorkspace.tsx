@@ -46,6 +46,7 @@ type CalendarItem = {
   kind: 'appointment' | 'follow-up' | 'milestone' | 'practice';
   status: string;
   source: string;
+  sourceIds?: string[];
   start: string | null;
   end: string | null;
   startDate?: string;
@@ -221,7 +222,8 @@ export default function CalendarWorkspace() {
   const sources = active?.sources || [];
   const opened = items.find((item) => item.id === openedId);
   const visible = items.filter((item) =>
-    !hiddenSources.includes(item.source) && (audience === 'all' || item.audiences.includes(audience)));
+    (item.sourceIds || [item.source]).some((id) => !hiddenSources.includes(id)) &&
+    (audience === 'all' || item.audiences.includes(audience)));
   const results = visible.filter((item) => inList(item, list, today));
   const undated = results.filter((item) => !item.start && !item.startDate);
   const overdue = results.filter((item) => item.kind === 'follow-up' && !!item.start &&
@@ -329,7 +331,7 @@ export default function CalendarWorkspace() {
           <details className="pbk-calendar-sources">
             <summary>Sources</summary>
             {sources.map((source) => <div key={source.id}>
-              {['pbk', 'ava'].includes(source.id) && source.status !== 'unavailable' ?
+              {['available', 'limited'].includes(source.status) ?
                 <label><input type="checkbox" checked={!hiddenSources.includes(source.id)}
                   onChange={(event) => setHiddenSources((current) => event.target.checked
                     ? current.filter((entry) => entry !== source.id) : [...current, source.id])} />{source.label}</label>
@@ -451,7 +453,9 @@ export default function CalendarWorkspace() {
             <dt>Owner</dt><dd>{opened.owner || 'Owner to confirm'}</dd>
             {opened.start && <><dt>Date</dt><dd>{format(localDate(eventDate(opened.start)), 'EEEE, MMMM d, yyyy')}</dd></>}
             {opened.audiences.length > 0 && <><dt>Audience</dt><dd>{opened.audiences.map((entry) => audienceLabels[entry]).join(', ')}</dd></>}
-            <dt>Source</dt><dd>{sources.find((source) => source.id === opened.source)?.label || 'PBK workspace'}</dd>
+            <dt>Source</dt><dd>{(opened.sourceIds || [opened.source])
+              .map((id) => sources.find((source) => source.id === id)?.label)
+              .filter(Boolean).join(', ') || 'PBK workspace'}</dd>
           </dl>
           {opened.kind === 'practice' && <p>Practice only. {opened.handoffStatus === 'accepted' ? 'Closer acceptance complete.' : 'Review the saved handoff in Inbox.'}</p>}
           {collisionItems.length > 0 && <section>

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { dispatchTelnyxWithBatchPhoneGuard, ensureBatchPhoneSchema } from './batch-phone-dispatch.mjs';
@@ -9,6 +9,7 @@ import {
   backfillSplitSnapshot,
   confirmSplitLeadIntake,
   loadSplitSnapshot,
+  readSplitFleetSourceEvidence,
   readSplitPhoneDnc,
   saveSplitSnapshot,
 } from './postgres-split-snapshot.mjs';
@@ -39,6 +40,65 @@ async function fixture(t) {
     saveSplitSnapshot(pool, JSON.stringify(snapshot), { expectedRevision, revision });
   return { db, pool, save, setFault: (next) => { fault = next; } };
 }
+
+test('Fleet reads exact committed evidence without fetching snapshot chunks', async (t) => {
+  const { db, pool, save, setFault } = await fixture(t);
+  const at = '2026-11-30T12:00:00.000Z';
+  const later = '2026-11-30T13:00:00.000Z';
+  const asOf = '2026-11-30T12:30:00.000Z';
+  const requested = { id: 'call-a', leadId: 'lead-a', updatedAt: at, transcript: 'fictional private content' };
+  const snapshot = { calls: [requested, { ...requested, workspaceId: 'other', updatedAt: later },
+    { ...requested, leadId: 'lead-b', updatedAt: later }, { ...requested, diagnostic: true, updatedAt: later },
+    { ...requested, leadId: false, lead_id: 'lead-a', updatedAt: later },
+    { ...requested, updatedAt: '2026-11-30T14:00:00.000Z' }],
+  leadImports: [{ lead_id: 'lead-a', updated_at: at }], leads: [{ id: 'lead-a', updatedAt: later }] };
+  const first = await save(snapshot);
+  let queries = 0;
+  const readOnly = { query(sql, params) {
+    queries++;
+    assert.doesNotMatch(sql, /bridge_snapshot_chunks|manifest|jsonb_array_elements/i);
+    return pool.query(sql, params);
+  } };
+  const read = (leadId, callId, now = asOf) => readSplitFleetSourceEvidence(readOnly, { leadId, callId, asOf: now });
+  assert.deepEqual(await read('lead-a', 'call-a'), { kind: 'runtime_call_record', recordId: 'call-a', at });
+  assert.equal(queries, 1);
+  assert.deepEqual(await read('lead-a', null, later), { kind: 'runtime_lead_record', recordId: 'lead-a', at: later });
+  assert.equal(await read('wrong-lead', 'call-a'), null);
+  assert.equal(await read('lead-a', 'missing'), null);
+  assert.deepEqual(await read('lead-a', 'call-a', later), { kind: 'runtime_call_record', recordId: 'call-a', at });
+
+  await db.query('UPDATE bridge_snapshot_head SET fleet_revision = NULL');
+  assert.equal(await read('lead-a', 'call-a'), null);
+  await db.exec('CREATE TABLE bridge_state (id text PRIMARY KEY, data jsonb NOT NULL)');
+  await backfillSplitSnapshot(pool);
+  assert.equal((await loadSplitSnapshot(pool)).revision, first.revision);
+  assert.deepEqual(await read('lead-a', 'call-a'), { kind: 'runtime_call_record', recordId: 'call-a', at });
+
+  setFault(sql => assert.doesNotMatch(sql, /INSERT INTO bridge_snapshot_fleet_evidence/));
+  const unrelated = await save({ ...snapshot, status: 'new' }, first.revision);
+  assert.deepEqual(await read('lead-a', 'call-a'), { kind: 'runtime_call_record', recordId: 'call-a', at });
+  setFault(sql => {
+    if (sql.startsWith('UPDATE bridge_snapshot_head SET revision')) throw Error('fixture rollback');
+  });
+  await assert.rejects(save({ ...snapshot, calls: [] }, unrelated.revision), /fixture rollback/);
+  assert.deepEqual(await read('lead-a', 'call-a'), { kind: 'runtime_call_record', recordId: 'call-a', at });
+  setFault(() => {});
+  await save({ ...snapshot, calls: [] }, unrelated.revision);
+  assert.equal(await read('lead-a', 'call-a'), null);
+});
+
+test('Fleet evidence accepts long or legacy record keys without blocking snapshot writes', async (t) => {
+  const { pool, save } = await fixture(t);
+  const leadId = 'legacy-' + randomBytes(3000).toString('hex') + '\u0000\ud800';
+  const at = '0000-01-01T00:00:00.000Z';
+  const asOf = '2026-11-30T12:00:00.000Z';
+  await save({ leadImports: [{ leadId, updatedAt: at },
+    { leadId: 'invalid-evidence', updatedAt: asOf, source: { toString: 'not callable' } }] });
+  assert.deepEqual(await readSplitFleetSourceEvidence(pool, { leadId, asOf }), {
+    kind: 'runtime_lead_record', recordId: leadId, at,
+  });
+  assert.equal(await readSplitFleetSourceEvidence(pool, { leadId: 'invalid-evidence', asOf }), null);
+});
 
 function fictionalSnapshot() {
   const activity = Array.from({ length: 8500 }, (_, index) => ({

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isNonOperationalAgentEvidence } from './agent-fleet-measurement.mjs';
 import { rexLeadImportEventInsert } from './rex-lead-import-events.mjs';
 
 const MIN_CHUNK_BYTES = 8 * 1024;
@@ -7,6 +8,8 @@ const MAX_MANIFEST_BYTES = 128 * 1024;
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 const isRevision = (value) => typeof value === 'string' && UUID.test(value);
+const FLEET_FIELDS = ['calls', 'leadImports', 'leads'];
+const nonemptyId = (value) => value === '' ? null : value;
 
 // Initialized only by the opt-in staging bridge.
 export const SPLIT_SNAPSHOT_SCHEMA = `
@@ -20,13 +23,23 @@ export const SPLIT_SNAPSHOT_SCHEMA = `
     digest text PRIMARY KEY CHECK (digest ~ '^[a-f0-9]{64}$'),
     payload bytea NOT NULL CHECK (octet_length(payload) BETWEEN 1 AND ${MAX_CHUNK_BYTES})
   );
+  ALTER TABLE bridge_snapshot_head ADD COLUMN IF NOT EXISTS fleet_revision uuid;
+  CREATE TABLE IF NOT EXISTS bridge_snapshot_fleet_evidence (
+    lead_key text NOT NULL,
+    call_key text NOT NULL,
+    updated_at_ms bigint NOT NULL CHECK (updated_at_ms BETWEEN -8640000000000000 AND 8640000000000000),
+    PRIMARY KEY (lead_key, call_key, updated_at_ms)
+  );
   ALTER TABLE bridge_snapshot_head ENABLE ROW LEVEL SECURITY;
   ALTER TABLE bridge_snapshot_chunks ENABLE ROW LEVEL SECURITY;
-  REVOKE ALL ON bridge_snapshot_head, bridge_snapshot_chunks FROM PUBLIC;
+  ALTER TABLE bridge_snapshot_fleet_evidence ENABLE ROW LEVEL SECURITY;
+  REVOKE ALL ON bridge_snapshot_head, bridge_snapshot_chunks, bridge_snapshot_fleet_evidence FROM PUBLIC;
   INSERT INTO bridge_snapshot_head (id, manifest) VALUES ('singleton', '[]') ON CONFLICT (id) DO NOTHING;
 `;
 
 const digestOf = (bytes) => createHash('sha256').update(bytes).digest('hex');
+// Hash the JSON string so keys are bounded and preserve even escaped legacy IDs.
+const fleetKey = (id) => digestOf(JSON.stringify(id));
 const fault = (code, message) => Object.assign(new Error(message), { code });
 const corrupt = () => fault('PBK_SPLIT_SNAPSHOT_CORRUPT', 'Split snapshot manifest or chunk failed integrity checks.');
 const conflict = () => fault('PBK_SPLIT_SNAPSHOT_CONFLICT', 'Split snapshot revision changed or was reused.');
@@ -76,7 +89,61 @@ function buildManifest(serialized) {
   if (manifestBytes > MAX_MANIFEST_BYTES) {
     throw fault('PBK_SPLIT_SNAPSHOT_MANIFEST_TOO_LARGE', 'Split snapshot exceeds the rehearsal manifest budget.');
   }
-  return { manifest, manifestBytes, chunks };
+  return { manifest, manifestBytes, chunks, snapshot, fields };
+}
+
+async function syncFleetEvidence(client, snapshot) {
+  const records = [];
+  for (const field of FLEET_FIELDS) {
+    if (!Array.isArray(snapshot[field])) continue;
+    const isCall = field === 'calls';
+    for (const item of snapshot[field]) {
+      if (!item || (item.workspaceId ?? item.workspace_id ?? item.tenantId ?? item.tenant_id ?? 'pbk') !== 'pbk') continue;
+      const leadId = nonemptyId(item.leadId) ?? nonemptyId(item.lead_id) ?? (!isCall ? item.id : '');
+      const callId = isCall ? nonemptyId(item.id) ?? nonemptyId(item.callId) ?? item.call_id : '';
+      const updatedAt = item.updatedAt || item.updated_at;
+      const time = typeof updatedAt === 'string' ? Date.parse(updatedAt) : NaN;
+      if (typeof leadId !== 'string' || !leadId || typeof callId !== 'string' ||
+          (isCall && !callId) || !Number.isFinite(time)) continue;
+      try {
+        if (isNonOperationalAgentEvidence(item)) continue;
+      } catch {
+        // Legacy malformed diagnostic metadata cannot establish freshness.
+        continue;
+      }
+      records.push({ lead_key: fleetKey(leadId), call_key: fleetKey(callId), updated_at_ms: time });
+    }
+  }
+  // Keep unchanged keys in place. No transcripts or lead notes are duplicated.
+  await client.query(`
+    WITH wanted AS MATERIALIZED (
+      SELECT DISTINCT lead_key, call_key, updated_at_ms
+      FROM jsonb_to_recordset($1::jsonb) AS evidence(lead_key text, call_key text, updated_at_ms bigint)
+    ), removed AS (
+      DELETE FROM bridge_snapshot_fleet_evidence AS current
+      WHERE NOT EXISTS (
+        SELECT 1 FROM wanted WHERE (wanted.lead_key, wanted.call_key, wanted.updated_at_ms)
+          = (current.lead_key, current.call_key, current.updated_at_ms)
+      )
+    )
+    INSERT INTO bridge_snapshot_fleet_evidence (lead_key, call_key, updated_at_ms)
+    SELECT lead_key, call_key, updated_at_ms FROM wanted ON CONFLICT DO NOTHING
+  `, [JSON.stringify(records)]);
+}
+
+export async function readSplitFleetSourceEvidence(queryable, { leadId, callId, asOf }) {
+  const cutoff = Date.parse(asOf);
+  if (typeof leadId !== 'string' || !leadId || (callId && typeof callId !== 'string') || !Number.isFinite(cutoff)) return null;
+  const { rows: [match] } = await queryable.query(`
+    SELECT evidence.updated_at_ms
+    FROM bridge_snapshot_fleet_evidence AS evidence
+    WHERE EXISTS (
+      SELECT 1 FROM bridge_snapshot_head WHERE id = 'singleton' AND revision = fleet_revision
+    ) AND evidence.lead_key = $1 AND evidence.call_key = $2 AND evidence.updated_at_ms <= $3::bigint
+    ORDER BY evidence.updated_at_ms DESC LIMIT 1
+  `, [fleetKey(leadId), fleetKey(callId || ''), cutoff]);
+  return match ? { kind: callId ? 'runtime_call_record' : 'runtime_lead_record', recordId: callId || leadId,
+    at: new Date(Number(match.updated_at_ms)).toISOString() } : null;
 }
 
 function parseManifest(manifest) {
@@ -169,10 +236,10 @@ export async function saveSplitSnapshot(pool, serialized, { expectedRevision, re
 }
 
 async function saveRevision(client, serialized, { expectedRevision, revision, rexLeadImports = [] }) {
-  const { manifest, manifestBytes, chunks } = buildManifest(serialized);
+  const { manifest, manifestBytes, chunks, snapshot, fields } = buildManifest(serialized);
   const snapshotBytes = Buffer.byteLength(serialized);
   const { rows: [head] } = await client.query(
-    "SELECT revision, parent_revision, manifest FROM bridge_snapshot_head WHERE id = 'singleton' FOR UPDATE"
+    "SELECT revision, parent_revision, manifest, fleet_revision FROM bridge_snapshot_head WHERE id = 'singleton' FOR UPDATE"
   );
   if (!head) throw corrupt();
   if (head.revision === revision) {
@@ -180,7 +247,8 @@ async function saveRevision(client, serialized, { expectedRevision, revision, re
     return { revision, snapshotBytes, manifestBytes, chunksWritten: 0, chunkBytesWritten: 0, recovered: true };
   }
   if (head.revision !== expectedRevision) throw conflict();
-  const priorDigests = new Set(parseManifest(head.manifest).flatMap(([, hashes]) => hashes));
+  const prior = parseManifest(head.manifest);
+  const priorDigests = new Set(prior.flatMap(([, hashes]) => hashes));
   let chunksWritten = 0;
   let chunkBytesWritten = 0;
   for (const [digest, payload] of chunks) {
@@ -189,8 +257,12 @@ async function saveRevision(client, serialized, { expectedRevision, revision, re
     chunksWritten++;
     chunkBytesWritten += payload.length;
   }
+  const fleetManifest = (entries) => JSON.stringify(entries.filter(([field]) => FLEET_FIELDS.includes(field)));
+  if (head.revision !== head.fleet_revision || fleetManifest(prior) !== fleetManifest(fields)) {
+    await syncFleetEvidence(client, snapshot);
+  }
   await client.query(
-    "UPDATE bridge_snapshot_head SET revision = $1, parent_revision = $2, manifest = $3 WHERE id = 'singleton'",
+    "UPDATE bridge_snapshot_head SET revision = $1, parent_revision = $2, manifest = $3, fleet_revision = $1 WHERE id = 'singleton'",
     [revision, expectedRevision, manifest]
   );
   if (rexLeadImports.length) {
@@ -208,8 +280,15 @@ export async function backfillSplitSnapshot(pool) {
   return inTransaction(pool, 'BEGIN', async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext('pbk.bridge.split.backfill'))");
     await client.query(SPLIT_SNAPSHOT_SCHEMA);
-    const { rows: [head] } = await client.query("SELECT revision FROM bridge_snapshot_head WHERE id = 'singleton'");
-    if (head.revision !== null) return null;
+    const { rows: [head] } = await client.query("SELECT revision, fleet_revision FROM bridge_snapshot_head WHERE id = 'singleton' FOR UPDATE");
+    if (head.revision !== null) {
+      if (head.revision !== head.fleet_revision) {
+        const { data } = await loadSplitSnapshot(client, { fields: FLEET_FIELDS });
+        await syncFleetEvidence(client, data);
+        await client.query("UPDATE bridge_snapshot_head SET fleet_revision = revision WHERE id = 'singleton'");
+      }
+      return null;
+    }
     // The table lock waits for pending legacy writes before taking the source
     // snapshot. The trigger fencing further writes commits with the backfill.
     await client.query(`

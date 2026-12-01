@@ -45,7 +45,7 @@ import { createAgentTimingTurn, markAgentTimingFirstContent, bindAgentTimingToPa
 import { withRuntimeEvidenceContext, getRuntimeEvidenceContext } from './runtime-evidence-context.mjs';
 import { createBackgroundPersistence, createCoalescedPersistence } from './background-persistence.mjs';
 import { isRetryablePostgresSnapshotError, writePostgresStateSnapshot } from './postgres-state-snapshot.mjs';
-import { backfillSplitSnapshot, confirmSplitLeadIntake, loadSplitSnapshot, readSplitPhoneDnc, saveSplitSnapshot } from './postgres-split-snapshot.mjs';
+import { backfillSplitSnapshot, confirmSplitLeadIntake, loadSplitSnapshot, readSplitFleetSourceEvidence, readSplitPhoneDnc, saveSplitSnapshot } from './postgres-split-snapshot.mjs';
 import { buildRexLeadImportEvent, drainRexLeadImportEvent, ensureRexLeadImportEventSchema, getRexLeadImportHour } from './rex-lead-import-events.mjs';
 import { createProviderActionBinding, hashProviderActionContext, validateProviderActionAuthorization, validateNegotiationApproval } from './provider-action-authorization.mjs';
 import { authorizeQualificationRequest, executeReleaseQualification, isDirectQualificationFounder, readReleaseQualification } from './release-qualification.mjs';
@@ -46082,48 +46082,45 @@ async function refreshFleetSourceContext() {
   if (!leadId || context?.diagnostic || source?.kind !== kind || source.recordId !== recordId
     || !Number.isFinite(Date.parse(source.at)) || !getPgPool()) return context;
 
-  const cacheKey = JSON.stringify([leadId, callId, source.at]);
-  const observation = await getCachedReadResponse('fleet-source-observation', 20_000, async () => {
+  const useSplit = USE_SPLIT_SNAPSHOT && !controlledExecution.getStore();
+  const readObservation = async () => {
     const startedAt = Date.now();
-    const fields = callId ? ['calls'] : ['leadImports', 'leads'];
-    const params = [fields, leadId, callId || null];
-    let sourceTable = 'public.bridge_state';
-    if (USE_SPLIT_SNAPSHOT && !controlledExecution.getStore()) {
+    let found;
+    if (useSplit) {
       try {
-        const committed = await loadSplitSnapshot(getPgPool(), { fields });
-        if (!committed) return null;
-        params.push(postgresJsonStringify(committed.data));
-        sourceTable = "(SELECT 'singleton' AS id, $4::jsonb AS data)";
+        found = await readSplitFleetSourceEvidence(getPgPool(), { leadId, callId, asOf: new Date(startedAt).toISOString() });
+        markPostgresHealth(true);
       } catch (error) {
         markPostgresHealth(false, error?.message || error);
         return null;
       }
+    } else {
+      const result = await queryPgRows(`
+        SELECT item.record
+          FROM public.bridge_state AS snapshot
+          CROSS JOIN LATERAL unnest($1::text[]) AS collection(name)
+          CROSS JOIN LATERAL jsonb_array_elements(
+            CASE WHEN jsonb_typeof(snapshot.data->collection.name) = 'array'
+              THEN snapshot.data->collection.name ELSE '[]'::jsonb END
+          ) AS item(record)
+         WHERE snapshot.id = 'singleton'
+           AND COALESCE(item.record->>'workspaceId', item.record->>'workspace_id',
+                        item.record->>'tenantId', item.record->>'tenant_id', 'pbk') = 'pbk'
+           AND COALESCE(NULLIF(item.record->>'leadId', ''), NULLIF(item.record->>'lead_id', ''),
+                        CASE WHEN $3::text IS NULL THEN item.record->>'id' END) = $2
+           AND ($3::text IS NULL OR COALESCE(NULLIF(item.record->>'id', ''),
+                        NULLIF(item.record->>'callId', ''), item.record->>'call_id') = $3)
+      `, [callId ? ['calls'] : ['leadImports', 'leads'], leadId, callId || null]);
+      if (!result.ok) return null;
+      const records = result.rows.map(row => row.record);
+      found = findRuntimeContextSourceEvidence({ leadId, callId, calls: records, leads: records, now: startedAt });
     }
-    // Use the active store's committed data and return only exact, PBK-owned records.
-    const result = await queryPgRows(`
-      SELECT item.record
-        FROM ${sourceTable} AS snapshot
-        CROSS JOIN LATERAL unnest($1::text[]) AS collection(name)
-        CROSS JOIN LATERAL jsonb_array_elements(
-          CASE WHEN jsonb_typeof(snapshot.data->collection.name) = 'array'
-            THEN snapshot.data->collection.name ELSE '[]'::jsonb END
-        ) AS item(record)
-       WHERE snapshot.id = 'singleton'
-         AND COALESCE(item.record->>'workspaceId', item.record->>'workspace_id',
-                      item.record->>'tenantId', item.record->>'tenant_id', 'pbk') = 'pbk'
-         AND COALESCE(NULLIF(item.record->>'leadId', ''), NULLIF(item.record->>'lead_id', ''),
-                      CASE WHEN $3::text IS NULL THEN item.record->>'id' END) = $2
-         AND ($3::text IS NULL OR COALESCE(NULLIF(item.record->>'id', ''),
-                      NULLIF(item.record->>'callId', ''), item.record->>'call_id') = $3)
-    `, params);
-    if (!result.ok) return null;
-    const records = result.rows.map(row => row.record);
-    const found = findRuntimeContextSourceEvidence({
-      leadId, callId, calls: records, leads: records, now: startedAt,
-    });
     if (!found || found.recordId !== recordId || found.at !== source.at) return null;
     return { at: new Date(startedAt).toISOString(), recordUpdatedAt: found.at };
-  }, cacheKey);
+  };
+  // The indexed read is small and checks the committed revision on every observation.
+  const observation = useSplit ? await readObservation()
+    : await getCachedReadResponse('fleet-source-observation', 20_000, readObservation, JSON.stringify([leadId, callId, source.at]));
 
   // A newer turn may replace the context while the Postgres read is in flight.
   if (state.status?.pbkIntelligenceContext !== context) return state.status?.pbkIntelligenceContext;

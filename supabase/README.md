@@ -31,6 +31,24 @@ Apply migrations:
 - Applied files and SHA-256 checksums are tracked in `public.pbk_schema_migrations`.
 - The runner uses an advisory lock and bounded lock/statement timeouts.
 
+Advisory tool registry:
+
+- `20261201150000_pbk_advisory_tool_registry.sql` creates the private
+  `pbk_governance` schema for the registry and verified forwarding aliases.
+  The migration and separate seed are not part of bridge startup.
+- `seeds/pbk_advisory_tool_registry.sql` is an insert-only inventory snapshot.
+  Existing reviews are not overwritten on reruns. Updates to reviewed rows
+  require an explicit later change, not a seed replay.
+- `advertised` records the bridge's published list; `implemented` records a
+  same-name bridge handler or MCP registration. Neither is a permission check.
+  Proposed tiers are independent of any bridge-declared risk and approval
+  fields. A null tier needs review. MCP schema entries reference Zod source
+  and fingerprint the declaration; they are not compiled JSON Schema.
+- Run `node --test scripts/tool-registry-seed.node-test.mjs` for local-only
+  validation. To regenerate after source changes, run
+  `node scripts/tool-registry-seed.mjs --write` and review the SQL diff.
+  Neither command connects to a database service or modifies approvals.
+
 Recording retention rollout:
 
 - Before releasing the updated bridge, apply `20261120016000_pbk_recording_retention_approvals.sql` to the canonical Render Postgres with the migration runner. The Render bridge verifies the schema and runtime-role access before opening its listener; it does not apply migrations on startup.

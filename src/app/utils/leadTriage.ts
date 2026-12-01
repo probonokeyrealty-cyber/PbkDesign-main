@@ -110,7 +110,9 @@ export function resolveLeadWorkflowDisplay(value: unknown): LeadWorkflowDisplay 
     .filter(key => Object.hasOwn(pipeline, key)).map(key => pipeline[key]) : [];
   const stageValues = ghlLabels.filter(item => item !== undefined && item !== null && item !== '');
   const fromGhl = stageValues.length > 0;
-  const values = fromGhl ? stageValues : [assignment?.stage, lead.stage, lead.status]
+  const pbkStages = [assignment?.stage, lead.stage]
+    .filter(item => item !== undefined && item !== null && item !== '');
+  const values = fromGhl ? stageValues : pbkStages.length ? pbkStages : [lead.status]
     .filter(item => item !== undefined && item !== null && item !== '');
   if (values.length && values.every(item => typeof item === 'string' && Boolean(item.trim()))) {
     const labels = (values as string[]).map(item => item.trim());

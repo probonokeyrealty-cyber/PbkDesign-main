@@ -62,7 +62,7 @@ test('next stage never replaces stored next step', () => {
 test('stage provenance and time remain separate', () => {
   assert.deepEqual(resolve(lead({ stage: 'Saved', status: 'Saved' })).currentStage,
     { state: 'recorded', text: 'Saved', source: 'pbk', occurredAt: null });
-  for (const extra of [{ stage: 'One', status: 'Two' }, { stage: 'Saved', ghlPipeline: { stageLabel: 'One', currentStageLabel: 'Two' } }]) {
+  for (const extra of [{ assignment: { stage: 'One' }, stage: 'Two' }, { stage: 'Saved', ghlPipeline: { stageLabel: 'One', currentStageLabel: 'Two' } }]) {
     assert.equal(resolve(lead(extra)).currentStage.state, 'unavailable');
   }
   for (const value of ['2026-02-28T10:30:00Z', '2026-02-28T10:30:00-08:00', '2099-01-01T00:00:00Z']) {
@@ -73,6 +73,17 @@ test('stage provenance and time remain separate', () => {
     assert.equal(result.currentStage.source, 'ghl');
     assert.equal(result.currentStage.occurredAt, null);
   }
+});
+
+test('PBK stage remains distinct from reply status', () => {
+  const reply = { id: 'reply-1', leadId: 'reply-1', stage: 'contacted', status: 'replied' };
+  assert.deepEqual(resolve(reply).currentStage,
+    { state: 'recorded', text: 'contacted', source: 'pbk', occurredAt: null });
+  assert.equal(resolve(lead({ assignment: { stage: 'negotiating' }, status: 'replied' })).currentStage.text, 'negotiating');
+  assert.equal(resolve(lead({ stage: '', status: 'new' })).currentStage.text, 'new');
+  assert.equal(resolve(lead({ status: 'new' })).currentStage.text, 'new');
+  assert.equal(resolve(lead({ stage: 1, status: 'new' })).currentStage.state, 'unavailable');
+  assert.equal(resolve(lead({ stage: 'contacted', assignment: { stage: 'new' }, status: 'replied' })).currentStage.state, 'unavailable');
 });
 
 test('literal data and deeply frozen inputs remain unchanged', () => {

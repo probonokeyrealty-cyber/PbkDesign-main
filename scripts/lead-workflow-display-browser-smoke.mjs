@@ -17,7 +17,7 @@ const scratch = mkdtempSync(join(tmpdir(), 'pbk-workflow-'));
 const wording = '  Keep my wording.\nCall only after I confirm.  ';
 const records = [
   { id: 'sample-1', seller: { name: 'Sample Ava' }, assignedAgent: 'Ava', bant: { nextStep: wording }, ghlPipeline: { stageLabel: 'Setter', occurredAt: '2026-11-20T12:00:00Z', nextStageId: 'review', stages: [{ id: 'review', label: 'Acquisitions' }] } },
-  { id: 'sample-10', seller: { name: 'Sample Manual' }, assignedAgent: 'Sample Setter', stage: 'Contacted', bant: { nextStep: 'Manual only.' }, dnc: true },
+  { id: 'sample-10', seller: { name: 'Sample Manual' }, assignedAgent: 'Sample Setter', stage: 'Contacted', status: 'replied', bant: { nextStep: 'Manual only.' }, dnc: true },
   { id: 'sample-empty', seller: { name: 'Sample Empty' }, assignedAgent: '', bant: { nextStep: '' } },
   { id: 'sample-conflict', seller: { name: 'Sample Conflict' }, assignedAgent: 'Ava', assignment: { assignedAgent: 'Setter' } },
   { id: 'sample-partial', seller: { name: 'Sample Partial' } },
@@ -99,6 +99,7 @@ try {
       await expect(group('sample-partial')).toContainText('Assignment unavailable');
       await expect(group('sample-partial')).toContainText('Next step unavailable');
       await expect(group('sample-10')).toContainText('Contact blocked');
+      await expect(group('sample-10').locator('[data-stage-source="pbk"]')).toHaveText('PBKContacted');
       await expect(group('sample/a?#%').locator('time')).toHaveCount(0);
       assert.equal(await group('sample/a?#%').locator('b').count(), 0, 'HTML-looking next-step text stays literal');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${type.name()} ${width}: no overflow`);

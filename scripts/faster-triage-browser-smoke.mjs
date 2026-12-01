@@ -173,7 +173,18 @@ async function verify(type, width) {
     mkdirSync('output/faster-triage', { recursive: true });
     await page.screenshot({ path: `output/faster-triage/today-${type.name()}-${width}.png` });
     const sections = page.getByRole('navigation', { name: 'Today sections', exact: true });
-    await sections.getByRole('link', { name: 'Review (1)', exact: true }).click();
+    const approvalShortcut = sections.getByRole('link', { name: 'Approvals, 1 pending', exact: true });
+    const inboxShortcut = sections.getByRole('link', { name: 'Open inbox', exact: true });
+    const queueShortcut = sections.getByRole('link', { name: 'Work queue', exact: true });
+    await expect(approvalShortcut).toContainText('Needs review');
+    await expect(inboxShortcut).toContainText('Read and reply');
+    await expect(inboxShortcut).toHaveAttribute('href', '/inbox');
+    await expect(queueShortcut).toContainText('Ranked work');
+    for (const shortcut of [approvalShortcut, inboxShortcut, queueShortcut]) {
+      assert.ok(await shortcut.evaluate(link => link.getBoundingClientRect().height >= 44));
+    }
+    await approvalShortcut.focus();
+    await approvalShortcut.press('Enter');
     await expect(page.getByRole('heading', { name: 'Review', exact: true })).toBeFocused();
     await sections.getByRole('link', { name: 'Work queue', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Work queue', exact: true })).toBeFocused();

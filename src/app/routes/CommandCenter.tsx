@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Inbox as InboxIcon,
+  ListChecks,
   Loader2,
   MapPin,
   Phone,
@@ -21,6 +22,7 @@ import { readTodaySectionTarget } from '../utils/avaBrowserCommand.mjs';
 import { readLeadQueueReturn } from '../utils/leadQueueReturn';
 import { resolveTriageLead } from '../utils/leadTriage';
 import '../../styles/faster-triage.css';
+import '../../styles/today-desk-lanes.css';
 import { CallFloorPanel } from '../components/CallFloorPanel';
 import { CallQualityReviewDialog } from '../components/CallQualityReviewDialog';
 import { CompactPager, getPageSlice, OPERATOR_LIST_PAGE_SIZE } from '../components/CompactPager';
@@ -2593,6 +2595,14 @@ export function CommandCenter() {
   });
   const hasAvailableWork = queueRows.some(({ destination }) => Boolean(destination));
   const usingQueueFallback = hasQueueData && bridgeBattlefieldItems === null;
+  const queueStatus = queueIsLoading
+    ? 'Checking queue'
+    : !hasQueueData || (usingQueueFallback && !queueRows.length)
+      ? 'Unavailable'
+      : usingQueueFallback
+        ? 'Saved snapshot'
+        : queueRows.length ? 'Ranked work' : 'Queue clear';
+  const showQueueCount = !queueIsLoading && hasQueueData && queueStatus !== 'Unavailable';
   let queueNotice = '';
   if (queueIsLoading && !hasAvailableWork) queueNotice = 'Loading work queue';
   else if (!hasQueueData || (usingQueueFallback && !queueRows.length))
@@ -3106,7 +3116,7 @@ export function CommandCenter() {
 
           <section className="pbk-today-start" aria-label="Start here">
             {!callIsStartAction && (
-              <div className="pbk-today-call pbk-today-start-row">
+              <div className="pbk-today-call pbk-today-start-row" data-review={todayStart.href === '#approvals'}>
                 <div className="pbk-today-call-copy">
                   <strong>Start here</strong>
                   <p role="status">{todayStart.note}</p>
@@ -3200,18 +3210,41 @@ export function CommandCenter() {
           </div>
         )}
 
-        <nav className="pbk-triage-sections" aria-label="Today sections">
+        <nav className="pbk-triage-sections pbk-desk-lanes" aria-label="Today sections">
           <a
+            className="pbk-desk-lane"
             href="#battlefield-title"
+            aria-label="Work queue"
             onClick={(event) => jumpToTodaySection(event, 'battlefield-title')}
           >
-            Work queue
+            <span className="pbk-desk-lane-icon"><ListChecks size={16} aria-hidden="true" /></span>
+            <span className="pbk-desk-lane-copy">
+              <strong>Work queue</strong>
+              <span>{queueStatus}</span>
+            </span>
+            {showQueueCount && <span className="pbk-desk-lane-count" aria-hidden="true">{queueRows.length}</span>}
           </a>
           {isWidgetVisible('approvals') && (
-            <a href="#approvals" onClick={(event) => jumpToTodaySection(event, 'approvals')}>
-              Review {approvalsAvailable ? `(${pendingApprovalCount})` : ''}
+            <a
+              className="pbk-desk-lane"
+              data-needs-review={approvalsAvailable && pendingApprovalCount > 0}
+              href="#approvals"
+              aria-label={approvalsAvailable ? `Approvals, ${pendingApprovalCount} pending` : 'Approvals, status unavailable'}
+              onClick={(event) => jumpToTodaySection(event, 'approvals')}
+            >
+              <span className="pbk-desk-lane-icon"><ClipboardCheck size={16} aria-hidden="true" /></span>
+              <span className="pbk-desk-lane-copy">
+                <strong>Approvals</strong>
+                <span>{approvalsAvailable ? pendingApprovalCount > 0 ? 'Needs review' : 'All clear' : 'Unavailable'}</span>
+              </span>
+              {approvalsAvailable && <span className="pbk-desk-lane-count" aria-hidden="true">{pendingApprovalCount}</span>}
             </a>
           )}
+          <Link className="pbk-desk-lane" to="/inbox" aria-label="Open inbox">
+            <span className="pbk-desk-lane-icon"><InboxIcon size={16} aria-hidden="true" /></span>
+            <span className="pbk-desk-lane-copy"><strong>Inbox</strong><span>Read and reply</span></span>
+            <ArrowUpRight className="pbk-desk-lane-arrow" size={14} aria-hidden="true" />
+          </Link>
         </nav>
         <div className={`pbk-faster-triage${isWidgetVisible('approvals') ? ' has-review' : ''}`}>
           <FounderBattlefield

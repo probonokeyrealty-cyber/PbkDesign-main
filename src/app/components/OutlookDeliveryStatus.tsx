@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { ArrowUpRight, Check, Clock3, Mail, Search } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { AlertCircle, ArrowUpRight, Check, Clock3, Mail, Search } from 'lucide-react';
 import { CompactPager, getPageSlice } from './CompactPager';
 import '../../styles/communication-activity.css';
 import { normalizeOutlookReceiptUrl, type OutlookDelivery } from '../utils/outlookDelivery.mjs';
@@ -34,21 +34,43 @@ const emailFilters = [
   { label: 'Finished', states: ['delivered', 'unsent', 'closed'] },
 ];
 
-export function OutlookEmailHistory({ records }: { records: OutlookDelivery[] }) {
+export function OutlookEmailHistory({
+  records,
+  reviewRequest,
+  onConfirmed,
+}: {
+  records: OutlookDelivery[];
+  reviewRequest: { id: string } | null;
+  onConfirmed: (record: OutlookDelivery) => void;
+}) {
   const [requestedPage, setPage] = useState(0);
   const [filterIndex, setFilterIndex] = useState(0);
-  const [confirmations, setConfirmations] = useState<Record<string, OutlookDelivery>>({});
-  const history = records.map((record) =>
-    record.confirmation ? record : confirmations[record.id] || record
-  );
+  const handledRequest = useRef<typeof reviewRequest>(null);
+  const targetRow = useRef<HTMLLIElement>(null);
   const filter = emailFilters[filterIndex];
   const filtered = filter.states.length
-    ? history.filter((record) => filter.states.includes(record.state))
-    : history;
+    ? records.filter((record) => filter.states.includes(record.state))
+    : records;
   const page = Math.min(
     requestedPage,
     Math.max(0, Math.ceil(filtered.length / EMAIL_PAGE_SIZE) - 1)
   );
+  useEffect(() => {
+    if (!reviewRequest || handledRequest.current === reviewRequest) return;
+    const index = records.findIndex((record) => record.id === reviewRequest.id);
+    if (index === -1) return;
+    const targetPage = Math.floor(index / EMAIL_PAGE_SIZE);
+    if (filterIndex !== 0 || page !== targetPage) {
+      setFilterIndex(0);
+      setPage(targetPage);
+      return;
+    }
+    const details = targetRow.current?.querySelector('details');
+    if (!details) return;
+    details.open = true;
+    details.querySelector('summary')?.focus();
+    handledRequest.current = reviewRequest;
+  }, [reviewRequest, records, filterIndex, page]);
 
   return (
     <section className="pbk-email-history" aria-label="Email history">
@@ -80,14 +102,12 @@ export function OutlookEmailHistory({ records }: { records: OutlookDelivery[] })
         <>
           <ul className="pbk-email-history-list">
             {getPageSlice(filtered, page, EMAIL_PAGE_SIZE).map((record) => (
-              <li key={record.id}>
+              <li key={record.id} ref={record.id === reviewRequest?.id ? targetRow : undefined}>
                 <OutlookDeliveryStatus
                   record={record}
                   showSubject
                   showLead
-                  onConfirmed={(result) =>
-                    setConfirmations((current) => ({ ...current, [result.id]: result }))
-                  }
+                  onConfirmed={onConfirmed}
                 />
               </li>
             ))}
@@ -113,6 +133,18 @@ export function OutlookEmailHistory({ records }: { records: OutlookDelivery[] })
     </section>
   );
 }
+
+const receiptProgress: Record<OutlookDelivery['state'], [string, string]> = {
+  pending: ['Waiting for approval', 'Awaiting approval'],
+  approved: ['Waiting to send', 'Awaiting send'],
+  dispatching: ['Sending to Outlook', 'Awaiting delivery confirmation'],
+  accepted: ['Accepted by Outlook', 'Awaiting delivery confirmation'],
+  delivered: ['Delivery reported by Outlook', 'Delivery confirmed'],
+  recovery: ['Handoff unconfirmed', 'Delivery uncertain'],
+  failed: ['Send failed', 'Delivery unconfirmed'],
+  unsent: ['Unsent', 'No email was sent'],
+  closed: ['Approval closed', 'No email was sent'],
+};
 
 export function OutlookDeliveryStatus({
   record,
@@ -167,7 +199,11 @@ function OutlookDeliveryCard({
       : ['pending', 'recovery', 'failed'].includes(record.state)
         ? 'attention'
         : 'neutral';
-  const StatusIcon = tone === 'success' ? Check : Clock3;
+  const StatusIcon = tone === 'success' ? Check : tone === 'attention' ? AlertCircle : Clock3;
+  const [handoff, delivery] = receiptProgress[record.state] || receiptProgress.approved;
+  const approval = record.state === 'pending' ? 'Awaiting review'
+    : record.state === 'closed' ? 'Closed'
+    : 'Approval on file';
 
   async function lookupReceipt() {
     setSearching(true);
@@ -255,9 +291,20 @@ function OutlookDeliveryCard({
           Open inbox receipt <ArrowUpRight size={14} aria-hidden="true" />
         </a>
       )}
-      {(record.confirmation || record.receiptId) && (
-        <details className="pbk-outlook-details">
-          <summary>Receipt details</summary>
+      <details className="pbk-outlook-details">
+        <summary>Receipt details</summary>
+        <div className="pbk-receipt-progress">
+          <strong>What we know</strong>
+          <dl>
+            <dt>Approval</dt>
+            <dd>{approval}</dd>
+            <dt>Outlook handoff</dt>
+            <dd>{record.confirmation ? 'See the matching inbox receipt' : handoff}</dd>
+            <dt>Delivery</dt>
+            <dd>{record.confirmation ? 'Confirmed in the receiving inbox' : delivery}</dd>
+          </dl>
+        </div>
+        {(record.confirmation || record.receiptId) && (
           <dl>
             {record.confirmation && (
               <>
@@ -282,8 +329,8 @@ function OutlookDeliveryCard({
               </>
             )}
           </dl>
-        </details>
-      )}
+        )}
+      </details>
       {(record.canConfirm || (record.state === 'delivered' && !record.confirmation)) &&
         !editing && (
           <div className="pbk-outlook-actions">

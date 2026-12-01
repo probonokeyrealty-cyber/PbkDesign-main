@@ -139,6 +139,8 @@ try {
       ).toBeVisible();
       await expect(accepted.getByText('reference-only-visible-in-details')).toBeHidden();
       await accepted.getByText('Receipt details', { exact: true }).press('Enter');
+      await expect(accepted.getByText('What we know')).toBeVisible();
+      await expect(accepted.getByText('Awaiting delivery confirmation')).toBeVisible();
       await expect(accepted.getByText('reference-only-visible-in-details')).toBeVisible();
       await accepted.getByText('Receipt details', { exact: true }).press('Enter');
       await history.getByRole('button', { name: 'Next emails page' }).click();
@@ -147,6 +149,13 @@ try {
       await expect(history.locator('[data-outlook-delivery]')).toHaveCount(2);
       await history.getByRole('button', { name: 'In progress' }).click();
       await expect(history.locator('[data-outlook-delivery]')).toHaveCount(2);
+      const needsAttention = activity.getByRole('group', { name: 'Emails needing attention' });
+      await needsAttention.getByRole('button', { name: 'Review receipt for Seller packet for review' }).press('Enter');
+      const uncertain = history.locator('[data-outlook-delivery="recovery"]');
+      await expect(uncertain.getByText('Receipt details', { exact: true })).toBeFocused();
+      await expect(uncertain.getByText('Handoff unconfirmed')).toBeVisible();
+      assert.equal(writes.length, 0);
+      await history.getByRole('button', { name: 'In progress' }).click();
 
       await accepted.getByRole('button', { name: 'Find inbox receipt' }).click();
       await expect(accepted.getByText('Found a matching email in the inbox.')).toBeVisible();

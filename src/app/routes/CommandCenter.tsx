@@ -2055,6 +2055,8 @@ export function CommandCenter() {
     () => getPageSlice(pendingApprovals, approvalPage, OPERATOR_LIST_PAGE_SIZE),
     [approvalPage, pendingApprovals]
   );
+  const [outlookReviewRequest, setOutlookReviewRequest] = useState<{ id: string } | null>(null);
+  const [outlookConfirmations, setOutlookConfirmations] = useState<Record<string, OutlookDelivery>>({});
   const outlookHistory = useMemo(
     () =>
       approvals
@@ -2067,9 +2069,13 @@ export function CommandCenter() {
           (left, right) =>
             Number(right.state === 'recovery') - Number(left.state === 'recovery') ||
             right.at.localeCompare(left.at)
-        ),
-    [approvals]
+        )
+        .map((record) => record.confirmation ? record : outlookConfirmations[record.id] || record),
+    [approvals, outlookConfirmations]
   );
+  const outlookAttention = outlookHistory
+    .filter((record) => record.state === 'recovery' || record.state === 'failed')
+    .slice(0, 3);
   const visibleAdminTasks = useMemo(
     () => getPageSlice(adminTasks, adminPage, OPERATOR_LIST_PAGE_SIZE),
     [adminPage, adminTasks]
@@ -3385,7 +3391,13 @@ export function CommandCenter() {
                     itemLabel="reviews"
                     onPageChange={setApprovalPage}
                   />
-                  <OutlookEmailHistory records={outlookHistory} />
+                  <OutlookEmailHistory
+                    records={outlookHistory}
+                    reviewRequest={outlookReviewRequest}
+                    onConfirmed={(record) =>
+                      setOutlookConfirmations((current) => ({ ...current, [record.id]: record }))
+                    }
+                  />
                   <DataSourceCaption
                     endpoint="snapshot.approvals payload + PUT /api/approvals/:id"
                     note="preview uses message/body/text/content/payload/metadata fields"
@@ -3404,6 +3416,29 @@ export function CommandCenter() {
                       <p>See what’s been happening in your workspace.</p>
                     </div>
                   </header>
+                  {isWidgetVisible('approvals') && outlookAttention.length > 0 && (
+                    <div className="pbk-activity-attention" role="group" aria-label="Emails needing attention">
+                      <h3>Emails needing attention</h3>
+                      <ul>
+                        {outlookAttention.map((record) => (
+                          <li key={record.id}>
+                            <div>
+                              <strong>{record.subject || 'Outlook email'}</strong>
+                              <p>{record.state === 'recovery' ? 'Delivery still unconfirmed' : 'Couldn’t send'}</p>
+                            </div>
+                            <button
+                              type="button"
+                              className="pbk-outlook-button"
+                              aria-label={`Review receipt for ${record.subject || 'Outlook email'}`}
+                              onClick={() => setOutlookReviewRequest({ id: record.id })}
+                            >
+                              Review receipt
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                   {visibleActivity.length ? (
                     <ol className="pbk-activity-timeline">
                       {visibleActivity.map((item, index) => {

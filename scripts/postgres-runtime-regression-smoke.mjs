@@ -6,8 +6,8 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import Pool from 'pg-pool';
 import { withPgTransaction } from './skill-governance-store.mjs';
-import { createCoalescedPersistence } from './background-persistence.mjs';
-import { isRetryablePostgresSnapshotError, writePostgresStateSnapshot } from './postgres-state-snapshot.mjs';
+import { createStatePersistenceCoordinator } from './state-persistence-coordinator.mjs';
+import { isRetryablePostgresSnapshotError, writePostgresStateSnapshot, readPostgresSnapshotProof } from './postgres-state-snapshot.mjs';
 
 // Run with node --test. Extract only database helpers; no bridge startup, .env, or sockets.
 const source = readFileSync(new URL('./openclaw-local-server.mjs', import.meta.url), 'utf8');
@@ -21,8 +21,8 @@ const connectionError = () => Object.assign(new Error('Connection terminated une
 
 function load(context, names) {
   if (names.includes('persistStateToDb')) {
-    load(context, ['writeStateToDb']);
-    context.stateDbWriteQueue = createCoalescedPersistence({ persist: context.writeStateToDb });
+    load(context, ['writeStateToDb', 'createBridgeStatePersistenceCoordinator', 'getStatePersistenceCoordinator']);
+    context.getStatePersistenceCoordinator().initialize({ serialized: '{}', version: '123' });
   }
   for (const name of names) {
     assert.ok(functions.has(name), `Missing bridge function: ${name}`);
@@ -32,7 +32,7 @@ function load(context, names) {
 
 function runtime(t, {
   connectDelay = 0, queryDelay = 0, connectError = () => null,
-  execute = () => ({ rows: [{ ok: 1 }], rowCount: 1 }),
+  execute = (sql) => ({ rows: [/RETURNING xmin/.test(sql) ? { version: '124' } : { ok: 1 }], rowCount: 1 }),
   emitQueryError = false, env = {},
 } = {}) {
   const acquired = new Set();
@@ -95,7 +95,9 @@ function runtime(t, {
     stateDbPersistWarned: false, activityLogPersistenceWarned: false,
     runtimeStateProvenance: {}, lastStateDbPersist: {},
     postgresJsonStringify: JSON.stringify, ensureActivityLogSchema: async () => {},
-    isRetryablePostgresSnapshotError, writePostgresStateSnapshot,
+    isRetryablePostgresSnapshotError, writePostgresStateSnapshot, readPostgresSnapshotProof,
+    createStatePersistenceCoordinator, stateDbWriteQueue: null, statePersistenceLive: null,
+    LIMITS: { propertyCache: 320 },
   });
   vm.runInContext(pgConstants, context);
   load(context, ['markPostgresHealth', 'isBoundedPostgresOperationTimeout', 'isPostgresPoolPressureError',
@@ -395,7 +397,7 @@ test('state persistence reconciles an ambiguous write using the original row ver
     if (/^SELECT xmin/.test(sql)) return { rows: [{ version }] };
     if (/^SELECT data =/.test(sql)) {
       assert.deepEqual(Array.from(values), [serialized]);
-      return { rows: [{ matches: saved === values[0] }] };
+      return { rows: [{ matches: saved === values[0], version }] };
     }
     assert.match(sql, /UPDATE bridge_state[\s\S]*xmin::text = \$2/);
     assert.deepEqual(Array.from(values), [serialized, '123']);
@@ -423,7 +425,7 @@ test('invalid retry configuration cannot skip SQL and report persistence success
   assert.equal(fixture.context.getStatePersistRetryAttempts(), 5);
   assert.equal(fixture.context.getStatePersistRetryDelayMs('invalid'), 500);
   assert.equal(await fixture.context.persistStateToDb({ status: {}, activity: [] }), true);
-  assert.equal(fixture.counters.queries, 2);
+  assert.equal(fixture.counters.queries, 1, 'The captured baseline removes the unsafe late version SELECT');
   assert.equal(fixture.context.lastStateDbPersist.ok, true);
   const failed = runtime(t, { connectError: connectionError, env: { PBK_PG_QUERY_RETRY_ATTEMPTS: 'invalid' } });
   await assert.rejects(failed.pool.query('SELECT 1'), { code: 'ECONNRESET' });
@@ -431,6 +433,7 @@ test('invalid retry configuration cannot skip SQL and report persistence success
   const failedPersist = runtime(t, {
     execute: () => { throw connectionError(); }, env: { PBK_STATE_PERSIST_RETRY_ATTEMPTS: 'invalid' },
   });
+  failedPersist.context.sleep = async () => {};
   load(failedPersist.context, ['persistActivityLogRecords', 'buildStatePersistenceDiagnostics', 'persistStateToDb']);
   assert.equal(await failedPersist.context.persistStateToDb({ status: {}, activity: [] }), false);
   assert.equal(failedPersist.context.lastStateDbPersist.ok, false);

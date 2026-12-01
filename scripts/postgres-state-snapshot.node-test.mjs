@@ -4,6 +4,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { writePostgresStateSnapshot } from './postgres-state-snapshot.mjs';
 
 const snapshot = '{"next":true}';
+const candidate = (serialized = snapshot, expectedVersion = '1') => ({ serialized, expectedVersion });
 const disconnect = Object.assign(new Error('Connection terminated unexpectedly'), {
   executionOutcome: 'unknown',
   postgresRetryHandled: true,
@@ -20,7 +21,7 @@ function fixture({ commitBeforeDisconnect = false, concurrentWrite = false } = {
   const pool = {
     async query(sql, params = []) {
       if (/^SELECT xmin/.test(sql)) return { rows: [{ version: row.version }] };
-      if (/^SELECT data =/.test(sql)) return { rows: [{ matches: row.data === params[0] }] };
+      if (/^SELECT data =/.test(sql)) return { rows: [{ matches: row.data === params[0], version: row.version }] };
       assert.match(sql, /^UPDATE bridge_state/);
       writes += 1;
       if (writes === 1) {
@@ -31,7 +32,7 @@ function fixture({ commitBeforeDisconnect = false, concurrentWrite = false } = {
       if (writes === 2) throw restart;
       if (params[1] !== row.version) return { rowCount: 0 };
       row = { version: '4', data: params[0] };
-      return { rowCount: 1 };
+      return { rowCount: 1, rows: [{ version: row.version }] };
     },
   };
   return {
@@ -48,20 +49,20 @@ const options = {
 
 test('recovers the same queued snapshot after a Postgres disconnect and restart', async () => {
   const db = fixture();
-  assert.equal(await writePostgresStateSnapshot(db.pool, snapshot, options), 3);
+  assert.deepEqual(await writePostgresStateSnapshot(db.pool, candidate(), options), { attempts: 3, version: '4' });
   assert.deepEqual(db.read(), { version: '4', data: snapshot });
 });
 
 test('recognizes a snapshot that committed before the connection dropped', async () => {
   const db = fixture({ commitBeforeDisconnect: true });
-  await writePostgresStateSnapshot(db.pool, snapshot, options);
+  await writePostgresStateSnapshot(db.pool, candidate(), options);
   assert.deepEqual(db.read(), { version: '2', data: snapshot });
   assert.equal(db.writes(), 3);
 });
 
 test('never overwrites a newer snapshot during recovery', async () => {
   const db = fixture({ concurrentWrite: true });
-  await assert.rejects(writePostgresStateSnapshot(db.pool, snapshot, options), {
+  await assert.rejects(writePostgresStateSnapshot(db.pool, candidate(), options), {
     code: 'PBK_POSTGRES_SNAPSHOT_CONFLICT',
   });
   assert.deepEqual(db.read(), { version: '3', data: '{"newer":true}' });
@@ -71,7 +72,7 @@ test('does not retry a permanent database error', async () => {
   const error = Object.assign(new Error('permission denied'), { code: '42501' });
   let queries = 0;
   const pool = { async query() { queries += 1; throw error; } };
-  await assert.rejects(writePostgresStateSnapshot(pool, snapshot, options), error);
+  await assert.rejects(writePostgresStateSnapshot(pool, candidate(), options), error);
   assert.equal(queries, 1);
 });
 
@@ -84,7 +85,8 @@ test('Postgres recognizes committed snapshots and preserves concurrent replaceme
     const result = await db.query(sql, params);
     return { ...result, rowCount: result.affectedRows };
   };
-  assert.equal(await writePostgresStateSnapshot({ query }, '{}', options), 1);
+  const initial = await writePostgresStateSnapshot({ query }, candidate('{}', null), options);
+  assert.equal(initial.attempts, 1);
 
   let interrupt = true;
   const uncertainWrite = {
@@ -97,7 +99,7 @@ test('Postgres recognizes committed snapshots and preserves concurrent replaceme
       return result;
     },
   };
-  assert.equal(await writePostgresStateSnapshot(uncertainWrite, snapshot, options), 2);
+  assert.equal((await writePostgresStateSnapshot(uncertainWrite, candidate(snapshot, initial.version), options)).attempts, 2);
   const saved = await db.query('SELECT data, xmin::text AS version FROM bridge_state');
   assert.deepEqual(saved.rows[0].data, { next: true });
 
@@ -112,7 +114,7 @@ test('Postgres recognizes committed snapshots and preserves concurrent replaceme
       return query(sql, params);
     },
   };
-  await assert.rejects(writePostgresStateSnapshot(overlappingWrite, '{}', options), {
+  await assert.rejects(writePostgresStateSnapshot(overlappingWrite, candidate('{}', saved.rows[0].version), options), {
     code: 'PBK_POSTGRES_SNAPSHOT_CONFLICT',
   });
   assert.deepEqual((await db.query('SELECT data FROM bridge_state')).rows[0].data, { newer: true });

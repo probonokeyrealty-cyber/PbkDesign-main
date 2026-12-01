@@ -5,6 +5,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
 import Pool from 'pg-pool';
+import { PGlite } from '@electric-sql/pglite';
 import { withPgTransaction } from './skill-governance-store.mjs';
 import { createCoalescedPersistence } from './background-persistence.mjs';
 import { isRetryablePostgresSnapshotError, writePostgresStateSnapshot } from './postgres-state-snapshot.mjs';
@@ -472,6 +473,31 @@ test('lead intake confirms an ambiguous snapshot commit without repeating the wr
     assert.equal(writes, 1);
     assert.equal(reads, committed ? 2 : 3);
   }
+});
+
+test('approval decisions persist when optional lead and contract foreign keys are absent', async (t) => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec(`
+    CREATE TABLE lead_profiles (id text PRIMARY KEY);
+    CREATE TABLE contracts (id text PRIMARY KEY);
+    CREATE TABLE approvals (
+      id text PRIMARY KEY, workspace_id text, type text, status text,
+      lead_id text REFERENCES lead_profiles(id), contract_id text REFERENCES contracts(id),
+      requested_by text, summary text, risk text, payload jsonb,
+      decided_at timestamptz, created_at timestamptz, updated_at timestamptz
+    );
+  `);
+  const context = vm.createContext({ queryPgRows: async (sql, params) => db.query(sql, [...params]),
+    normalizeTenantId: (id) => id, buildApprovalSummary: () => 'Fictional approval',
+    isoNow: () => '2026-01-01T00:00:00.000Z',
+  });
+  load(context, ['writeApprovalRecordToPg']);
+  const approval = { id: 'fixture-approval', type: 'provider-action', status: 'pending' };
+  await context.writeApprovalRecordToPg(approval);
+  await context.writeApprovalRecordToPg({ ...approval, status: 'rejected' }, true);
+  const { rows: [saved] } = await db.query('SELECT status, lead_id, contract_id FROM approvals');
+  assert.deepEqual(saved, { status: 'rejected', lead_id: null, contract_id: null });
 });
 
 test('retry counts are finite integers for malformed and fractional settings', (t) => {

@@ -28,6 +28,7 @@ const pages = new Map([
   ['deal analyzer', '/deals/analyzer'],
   ['analyzer', '/deals/analyzer'],
   ['inbox', '/inbox'],
+  ['calendar', '/calendar'],
   ['reply inbox', '/inbox'],
   ['conversations', '/inbox/conversations'],
   ['call recordings', '/inbox/conversations?filter=call'],

@@ -33,6 +33,7 @@ const VALID_SHELL_PATHS = new Set([
   '/analyzer',
   '/inbox',
   '/inbox/conversations',
+  '/calendar',
   '/fleet',
   '/agent-fleet',
   '/agents',

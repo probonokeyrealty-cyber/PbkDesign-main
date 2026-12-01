@@ -32,6 +32,7 @@ const DealView = lazy(() =>
 const Inbox = lazy(() =>
   loadCurrentRoute(() => import('../routes/Inbox')).then((module) => ({ default: module.Inbox }))
 );
+const CalendarWorkspace = lazy(() => loadCurrentRoute(() => import('../routes/CalendarWorkspace')));
 const UnifiedInbox = lazy(() =>
   loadCurrentRoute(() => import('../routes/UnifiedInbox')).then((module) => ({
     default: module.UnifiedInbox,
@@ -134,6 +135,7 @@ const router = createBrowserRouter(
         { path: 'deals/analyzer', element: <DealView /> },
         { path: 'analyzer', element: <DealView /> },
         { path: 'inbox', element: <Inbox /> },
+        { path: 'calendar', element: <CalendarWorkspace /> },
         { path: 'inbox/conversations', element: <UnifiedInbox /> },
         { path: 'fleet', element: <AgentFleet /> },
         { path: 'agent-fleet', element: <AgentFleet /> },

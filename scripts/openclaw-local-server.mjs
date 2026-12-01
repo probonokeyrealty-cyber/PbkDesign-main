@@ -38,6 +38,7 @@ import { readCanaryEvidence } from './canary-evidence-reader.mjs';
 import { controlledExecution, createControlledPool, createScopedState, assertControlledToolAllowed } from './controlled-execution-scope.mjs';
 import { createControlledAgentStorage, saveControlledAgentResult, readControlledAgentQualification, readControlledWorkflowPredecessor } from './controlled-agent-storage.mjs';
 import { runControlledAgentWorkflow } from './controlled-agent-workflow.mjs';
+import { selectStagingLeadEvidence } from './staging-lead-pilot.mjs';
 import { createAvaRequestTiming } from './ava-request-timing.mjs';
 import { runBenchmark, summarizeBenchmark } from './ava-latency-benchmark.mjs';
 import { createAgentTimingTurn, markAgentTimingFirstContent, bindAgentTimingToParams,
@@ -47167,13 +47168,13 @@ function getLocalAgentRegistryHandlers() {
 }
 
 let controlledQualificationRunning = false;
-async function executeControlledAgentQualification() {
+async function executeControlledAgentQualification(approvedEvidence) {
   if (!BRIDGE_API_KEY || !DATABASE_URL || !runtimeStateBootstrap.ready) throw new Error('controlled_runtime_unavailable');
   if (controlledQualificationRunning) throw new Error('controlled_run_in_progress');
   controlledQualificationRunning = true;
   try {
     const pool = getPgPool();
-    const storage = await createControlledAgentStorage(pool, { revision: process.env.RENDER_GIT_COMMIT || BUILD_REVISION });
+    const storage = await createControlledAgentStorage(pool, { revision: process.env.RENDER_GIT_COMMIT || BUILD_REVISION, approvedEvidence });
     const fixtureState = buildDefaultState();
     // Start from structural defaults, never from customer state, histories or documents.
     for (const [key, value] of Object.entries(fixtureState)) if (Array.isArray(value)) fixtureState[key] = [];
@@ -47187,8 +47188,8 @@ async function executeControlledAgentQualification() {
     fixtureState.leads = [lead];
     fixtureState.leadImports = [lead];
     fixtureState.calls = [{ id: fixture.callId, leadId: fixture.leadId, leadName: fixture.leadName, transcript: fixture.transcript,
-      status: 'completed', duration: 90, updatedAt: fixture.sourceUpdatedAt, ...marker }];
-    fixtureState.brainDocs = [{ id: `${storage.runId}-source`, title: 'Controlled seller relocation deadline', source: 'controlled-qualification',
+      status: 'completed', duration: approvedEvidence ? 0 : 90, updatedAt: fixture.sourceUpdatedAt, ...marker }];
+    fixtureState.brainDocs = [{ id: `${storage.runId}-source`, title: approvedEvidence ? 'Approved lead evidence' : 'Controlled seller relocation deadline', source: 'controlled-qualification',
       citation: `controlled-qualification:${storage.runId}`, summary: fixture.transcript, content: fixture.transcript, createdAt: fixture.sourceUpdatedAt }];
     const common = { ...marker, leadId: fixture.leadId, callId: fixture.callId, leadName: fixture.leadName,
       selectedPath: 'cash', seller_type: 'seller',
@@ -47196,6 +47197,9 @@ async function executeControlledAgentQualification() {
     await runControlledAgentWorkflow({ fixture,
       readPrevious: agentId => readControlledWorkflowPredecessor(pool, storage, agentId),
       execute: async (agentId, payload, workflowLink) => {
+      if (approvedEvidence && Date.now() - Date.parse(approvedEvidence.checkedAt) > 60000) {
+        throw new Error('staging_lead_evidence_stale');
+      }
       const scope = { ...storage, agentId, workflowInput: payload, state: fixtureState, blockedNetwork: 0, blockedSql: 0 };
       scope.pool = createControlledPool(pool, scope);
       return controlledExecution.run(scope, async () => {
@@ -47209,6 +47213,7 @@ async function executeControlledAgentQualification() {
           workOrderId: result.workOrder?.id || '', completedAt: evidence.completedAt || isoNow(),
           outputResult: [result.output?.result, result.output?.routedTo, result.output?.status, result.output?.qa?.validator].find(value => typeof value === 'string' && value.trim()) || (agentId === 'rex' && isAgentHandlerCompletion(agentId, result.output) ? 'rex_sourced_answer' : 'handler_failed'),
           workflowLink,
+          ...(approvedEvidence && { durationMs: evidence.durationMs }),
           blockedSql: scope.blockedSql, blockedNetwork: scope.blockedNetwork, operational: false };
         await controlledExecution.exit(() => saveControlledAgentResult(pool, storage, agentId, data, result.output || {}, result.pbkIntelligenceContext || {}));
         return { output: result.output, workOrderId: data.workOrderId };
@@ -76146,6 +76151,28 @@ const server = createServer(async (request, response) => {
           providerWrites: 'blocked',
         },
       });
+      return;
+    }
+
+    if (request.method === 'POST' && pathname === '/api/agents/staging-lead-pilot' && !url.search) {
+      if (!isDirectQualificationFounder(request.headers, BRIDGE_API_KEY)) {
+        json(response, 403, { ok: false, result: 'controlled_founder_auth_required' });
+        return;
+      }
+      let evidence;
+      try {
+        evidence = selectStagingLeadEvidence(await readBody(request), {
+          enabled: process.env.PBK_STAGING_LEAD_PILOT_ENABLED,
+          serviceId: process.env.RENDER_SERVICE_ID,
+          databaseUrl: DATABASE_URL,
+          approvedLeadId: process.env.PBK_STAGING_PILOT_LEAD_ID,
+        });
+      } catch (error) {
+        const disabled = error.message === 'staging_lead_pilot_disabled';
+        json(response, disabled ? 404 : 400, { ok: false, result: disabled ? 'not_found' : 'staging_lead_evidence_rejected' });
+        return;
+      }
+      json(response, 200, await executeControlledAgentQualification(evidence));
       return;
     }
 

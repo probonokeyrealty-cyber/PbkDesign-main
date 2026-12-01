@@ -24,7 +24,7 @@ export function controlledWorkflowInput(agentId, fixture, previous) {
     case 'nurture-agent': return { score: output.analyses[0].score,
       stage: output.analyses[0].score >= 80 ? 'hot' : output.analyses[0].score >= 60 ? 'warm' : 'cold' };
     case 'qa-agent': return { toolName: 'consultNurtureAgent', params: { leadId: fixture.leadId, score: output.lead.score }, result: output };
-    case 'rex': return { query: `Explain the controlled seller relocation deadline after QA ${output.qa.validator}: ${JSON.stringify(output.result)}`, conversational: false };
+    case 'rex': return { query: `Explain the ${fixture.approvedEvidence ? 'approved lead evidence' : 'controlled seller relocation deadline'} after QA ${output.qa.validator}: ${JSON.stringify(output.result)}`, conversational: false };
     case 'ava': return { query: output.answer, command: output.answer, transcript: output.answer };
     case 'research-orchestrator': return { query: 'Evaluate safety and stop risk.', transcript: 'Seller: Stop calling and remove me.', lastAvaMove: output.response.answer || output.response.response || output.response.text };
     case 'hermes': return { action: 'analyze_patterns', transcript: `Safety outcome: ${output.result}. ${output.intervention}\nFlags: ${output.flags.join(', ')}. Learn the no-contact handoff pattern.`, stoppingResult: output };

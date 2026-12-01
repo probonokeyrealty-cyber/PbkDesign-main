@@ -15,7 +15,7 @@ export function controlledSchemaForRun(runId) {
   return `pbk_q_${runId.slice(6)}`;
 }
 
-export async function createControlledAgentStorage(pool, { tables = TABLES, revision = '' } = {}) {
+export async function createControlledAgentStorage(pool, { tables = TABLES, revision = '', approvedEvidence } = {}) {
   const runId = `pbk-q-${randomBytes(12).toString('hex')}`;
   const schema = controlledSchemaForRun(runId);
   const available = await pool.query("SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'public'");
@@ -56,6 +56,13 @@ export async function createControlledAgentStorage(pool, { tables = TABLES, revi
     transcript: 'Seller: I own the property and make the decision. I need to sell in thirty days because I am moving. My budget is 100000. Please explain the process without contacting anyone.',
     bant: { budget: '100000', authority: 'sole owner', need: 'moving', timeline: '30 days', urgency: 'relocation deadline' },
     diagnostic: true, operational: false, noContact: true,
+    ...(approvedEvidence && {
+      leadName: 'Approved staging lead', transcript: approvedEvidence.summary, bant: approvedEvidence.bant,
+      approvedEvidence: {
+        leadReference: approvedEvidence.leadReference, checkedAt: approvedEvidence.checkedAt,
+        recordedAt: approvedEvidence.recordedAt,
+      },
+    }),
   };
   await pool.query(`INSERT INTO ${identifier(schema)}.qualification_fixture(id,data,revision) VALUES ($1,$2::jsonb,$3)`, [runId, JSON.stringify(fixture), revision]);
   const stored = (await pool.query(`SELECT data, source_at FROM ${identifier(schema)}.qualification_fixture WHERE id=$1`, [runId])).rows[0];
@@ -109,6 +116,9 @@ export async function readControlledAgentQualification(pool, runId) {
       && task.metadata.pbkIntelligenceContext?.contextId === data.contextId
       && context.identity?.leadId === fixture.leadId && context.identity?.callId === fixture.callId
       && task.metadata.workOrder.payload?.leadId === fixture.leadId && task.metadata.workOrder.payload?.callId === fixture.callId
+      && (!source.data.approvedEvidence || (Number.isFinite(data.durationMs) && data.durationMs >= 0
+        && data.durationMs === execution.durationMs
+        && Date.parse(completedAt) - Date.parse(source.data.approvedEvidence.checkedAt) <= 60000))
       && data.completedAt === completedAt && Number.isFinite(Date.parse(completedAt))
       && Date.parse(completedAt) >= Date.parse(sourceUpdatedAt) && Date.parse(completedAt) <= new Date(result.completed_at).getTime());
     const semantic = isAgentHandlerCompletion(result.agent_id, output);
@@ -199,6 +209,11 @@ export async function readControlledAgentQualification(pool, runId) {
     guard: { atomic: true, noContact: true, externalWritesBlocked: true, fixtureOnly: true },
     storage: { backend: 'postgres', readbackVerified: true, schema, handlerTablesIsolated: true },
     fixture, agents,
+    ...(source.data.approvedEvidence && {
+      approvedEvidence: source.data.approvedEvidence,
+      policyExercise: 'simulated stop request',
+      callAnalysisInput: 'structured lead evidence summary',
+    }),
     workflow: { order: [...controlledWorkflowOrder], linkedAgentCount: agents.filter(agent => agent.workflowLinkVerified && agent.completed && agent.durable).length,
       crossAgentWorkflowVerified: agents.length === controlledWorkflowOrder.length && agents.every(agent => agent.workflowLinkVerified && agent.completed && agent.durable && Object.values(agent.criteria).every(value => value === true)) },
     sourceAgeMs: Math.max(0, Date.now() - Date.parse(sourceUpdatedAt)),

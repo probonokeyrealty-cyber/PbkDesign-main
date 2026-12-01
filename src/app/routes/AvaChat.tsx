@@ -1769,7 +1769,6 @@ function AvaChatSession({ scope, initialDraft }: { scope: AvaChatScope; initialD
               ? 'Check the request for its latest status.'
               : 'The request stays stopped.',
         });
-        await Promise.allSettled([refresh(), load({ silent: true })]);
       } catch {
         const message = 'Check the request’s current status before trying again.';
         setSubmitError(`We couldn’t confirm your decision. ${message}`);
@@ -1783,7 +1782,7 @@ function AvaChatSession({ scope, initialDraft }: { scope: AvaChatScope; initialD
         setDecidingApprovalId('');
       }
     },
-    [decidingApprovalId, load, refresh]
+    [decidingApprovalId]
   );
 
   const startListening = () => {

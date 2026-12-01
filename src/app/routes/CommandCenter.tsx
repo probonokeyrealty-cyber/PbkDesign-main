@@ -1924,7 +1924,9 @@ export function CommandCenter() {
     [location.state]
   );
   const restoredReturn = useRef(false);
-  const { snapshot, tooling, loading, error, refresh } = useRuntimeSnapshot(5000, true);
+  const { snapshot, tooling, loading, error, refresh } = useRuntimeSnapshot(5000, true, {
+    includeDiagnostics: true,
+  });
   const [actionStatus, setActionStatus] = useState<ActionStatus | null>(null);
   const [pendingAction, setPendingAction] = useState('');
   const [webSearchProbeFailed, setWebSearchProbeFailed] = useState(false);
@@ -2810,7 +2812,7 @@ export function CommandCenter() {
     key: string,
     successMessage: string,
     action: () => Promise<void>,
-    scope?: { callId: string; pendingMessage: string }
+    scope?: { callId?: string; pendingMessage?: string; refreshesFromApprovalEvent?: true }
   ) => {
     if (runtimeActionLock.current || pendingAction) return;
     runtimeActionLock.current = true;
@@ -2822,10 +2824,12 @@ export function CommandCenter() {
     });
     try {
       await action();
-      await refresh().catch((err) => {
-        console.warn('[PBK] State refresh failed after runtime action:', err);
-        return null;
-      });
+      if (!scope?.refreshesFromApprovalEvent) {
+        await refresh().catch((err) => {
+          console.warn('[PBK] State refresh failed after runtime action:', err);
+          return null;
+        });
+      }
       setActionStatus({ tone: 'success', text: successMessage, callId: scope?.callId });
       showUiToast({
         tone: 'success',
@@ -3018,7 +3022,7 @@ export function CommandCenter() {
           approvalRecipient(current) !== draft.recipient
         ) {
           setDecisionProgress((previous) => ({ ...previous, phase: 'changed' }));
-          await Promise.all([loadApprovalRoster(), refresh().catch(() => null)]);
+          void Promise.allSettled([loadApprovalRoster(), refresh()]);
           throw new Error('This request changed. Review the latest queue before deciding.');
         }
         try {
@@ -3027,7 +3031,7 @@ export function CommandCenter() {
         } catch {
           setDecisionProgress((previous) => ({ ...previous, phase: 'unconfirmed' }));
           draft.resolutionKeys.forEach((key) => uncertainApprovalKeys.current.add(key));
-          await Promise.all([loadApprovalRoster(), refresh().catch(() => null)]);
+          void Promise.allSettled([loadApprovalRoster(), refresh()]);
           throw new Error(
             'Decision not confirmed. Check the approval history before trying again.'
           );
@@ -3044,7 +3048,8 @@ export function CommandCenter() {
           draft.resolutionKeys.forEach((key) => next.add(key));
           return next;
         });
-      }
+      },
+      { refreshesFromApprovalEvent: true }
     );
   };
 

@@ -28,6 +28,10 @@ async function verify(engine, options, label) {
     let telnyxVoiceReady = true;
     let offline = false;
     let savedCloudFixture = false;
+    let holdNextState = false;
+    let stateHeld = false;
+    let releaseState;
+    const heldState = new Promise((resolve) => { releaseState = resolve; });
     const completedAt = '2026-11-20T09:25:41.515Z';
     const marketTask = { id: 'market-complete', provider: 'e2b', action: 'public_market_brief', status: 'complete' };
     const marketJob = {
@@ -80,7 +84,7 @@ async function verify(engine, options, label) {
         if (path === '/state') {
           stateReads += 1;
           if (offline) return answer({ ok: false, error: 'Fixture bridge offline' }, 503);
-          return answer({
+          const snapshot = {
             ok: true,
             settings: { operatingMode },
             status: {
@@ -93,7 +97,13 @@ async function verify(engine, options, label) {
             },
             adminTasks: [{ ...task, status: taskStatus }, ...(savedCloudFixture ? [marketTask] : [])],
             ...(savedCloudFixture ? { browserResearchJobs: [marketJob] } : {}),
-          });
+          };
+          if (holdNextState) {
+            holdNextState = false;
+            stateHeld = true;
+            await heldState;
+          }
+          return answer(snapshot);
         }
         if (path === '/api/settings' && method === 'PATCH') {
           const body = request.postDataJSON();
@@ -169,6 +179,20 @@ async function verify(engine, options, label) {
     await expect(provider('Instantly')).toContainText('Needs setup');
     await expect(provider('Document Sends')).toContainText('Status unavailable');
     const refresh = page.getByRole('button', { name: 'Refresh settings' });
+    await page.clock.install();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1_000));
+    holdNextState = true;
+    await refresh.click();
+    await expect.poll(() => stateHeld).toBe(true);
+    telnyxVoiceReady = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('pbk:approval-decision')));
+    releaseState();
+    await expect(provider('Telnyx')).toContainText('Calls need setup');
+    await expect(refresh).toBeEnabled();
+    await page.clock.resume();
+    telnyxVoiceReady = true;
+    await refresh.click();
+    await expect(provider('Telnyx')).toContainText('Ready');
     offline = true;
     await refresh.click();
     await expect(page.getByText('Showing last known settings. Refresh failed.')).toBeVisible();
@@ -196,7 +220,10 @@ async function verify(engine, options, label) {
     }
     rejectModeSave = true;
     await autopilot.selectOption('off');
-    await expect(page.getByText('Autopilot update failed', { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole('list', { name: 'Notifications' })
+        .getByText('Couldn’t confirm the Autopilot change', { exact: true })
+    ).toBeVisible();
     await expect(autopilot).toHaveValue('autopilot_full');
     const autopilotBox = await autopilot.boundingBox();
     const topbarBox = await page.locator('.pbk-shell-topbar').boundingBox();

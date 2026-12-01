@@ -78,6 +78,9 @@ jobs:
       - name: Run founder gate
         run: npm run test:founder
 
+      - name: Verify read-only Calendar feeds
+        run: node --test scripts/calendar-feeds.node-test.mjs scripts/calendar-projection.node-test.mjs scripts/calendar-bridge.node-test.mjs
+
       - name: Verify batch release safeguards
         run: |
           npm run test:docker-render-config

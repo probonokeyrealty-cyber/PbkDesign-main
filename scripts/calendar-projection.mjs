@@ -1,4 +1,7 @@
 export const calendarZone = 'America/Los_Angeles';
+export const calendarFeedLabels = {
+  google: 'Google Calendar', calendly: 'Calendly', outlook: 'Outlook Calendar', gmail: 'Gmail scheduling email',
+};
 const dayMs = 86400000;
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
 const idPattern = /^[a-z0-9][a-z0-9._:-]{0,159}$/i;
@@ -63,7 +66,7 @@ const compact = (value) => typeof value === 'string' ? value.trim().slice(0, 120
 
 export function buildCalendarProjection({
   range, appointments = [], leads = [], handoffs = [], campaigns = [], messages = [],
-  practiceAvailable = true, practiceLimited = false, now = new Date()
+  feeds = [], practiceAvailable = true, practiceLimited = false, now = new Date()
 }) {
   const byLead = new Map(leads.map((lead) => [lead.leadId || lead.id, lead]));
   const items = new Map();
@@ -82,6 +85,7 @@ export function buildCalendarProjection({
     return [...(audience ? [audience] : []), ...(ava ? ['ava'] : [])];
   };
 
+  const savedGoogleMirrors = new Map();
   for (const appointment of appointments) {
     if (!idPattern.test(appointment.id ?? '') || appointment.id === 'appt-diane-review' ||
         appointment.simulation === true || appointment.isDemo === true || appointment.synthetic === true ||
@@ -111,6 +115,12 @@ export function buildCalendarProjection({
       busy: status === 'confirmed' && Boolean(ownerId && end) && appointment.busy !== false,
       audiences: forLead(appointment.leadId, ava), href: leadUrl(appointment.leadId),
     });
+    if (confirmed && start && end && ownerId && appointment.calendarProvider === 'google' &&
+        appointment.calendarId && appointment.calendarEventId &&
+        items.has('appointment:' + appointment.id)) {
+      const mirror = JSON.stringify([[appointment.calendarId, appointment.calendarEventId], start, end, ownerId]);
+      savedGoogleMirrors.set(mirror, items.get('appointment:' + appointment.id));
+    }
   }
 
   for (const handoff of handoffs) {
@@ -147,12 +157,32 @@ export function buildCalendarProjection({
     });
   }
 
+  const googleMirrors = new Map();
+  const external = feeds.flatMap((feed) => feed.items);
+  for (const { mirrorKey, googleMirror, ...item } of external) {
+    const key = (eventId) => JSON.stringify([eventId, item.start, item.end, item.ownerId]);
+    let duplicate;
+    if (mirrorKey && item.ownerId) duplicate = savedGoogleMirrors.get(key(mirrorKey));
+    if (googleMirror && item.ownerId) {
+      const google = googleMirrors.get(key(googleMirror));
+      if (google?.busy) duplicate = google;
+    }
+    if (duplicate && duplicate.busy === item.busy) {
+      duplicate.sourceIds = [...new Set([...(duplicate.sourceIds || [duplicate.source]), item.source])];
+      duplicate.audiences = [...new Set([...duplicate.audiences, ...item.audiences])];
+      if (mirrorKey) googleMirrors.set(key(mirrorKey), duplicate);
+      continue;
+    }
+    add(item);
+    if (mirrorKey && item.ownerId && items.has(item.id)) googleMirrors.set(key(mirrorKey), items.get(item.id));
+  }
+
   const sorted = [...items.values()].sort((a, b) =>
     (a.start || '').localeCompare(b.start || '') || a.id.localeCompare(b.id));
   const busyByOwner = new Map();
   const ownershipIncomplete = sorted.some((item) => item.status === 'confirmed' && (!item.ownerId || !item.end));
   for (const item of sorted) {
-    if (!item.busy) continue;
+    if (!item.busy || !item.ownerId) continue;
     const open = (busyByOwner.get(item.ownerId) ?? []).filter((earlier) => earlier.end > item.start);
     for (const earlier of open) {
       earlier.conflicts.push(item.id);
@@ -166,10 +196,9 @@ export function buildCalendarProjection({
     sources: [
       { id: 'pbk', label: 'PBK workspace', status: 'available' },
       { id: 'ava', label: 'Ava schedule', status: !practiceAvailable ? 'unavailable' : practiceLimited ? 'limited' : 'available' },
-      ...[
-        ['google', 'Google Calendar'], ['calendly', 'Calendly'],
-        ['outlook', 'Outlook Calendar'], ['mail', 'Scheduling email'],
-      ].map(([id, label]) => ({ id, label, status: 'disconnected' })),
+      ...Object.entries(calendarFeedLabels).map(([id, label]) => ({
+        id, label, status: feeds.find((source) => source.id === id)?.status || 'disconnected',
+      })),
     ],
   };
 }

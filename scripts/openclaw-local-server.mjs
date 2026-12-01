@@ -45,6 +45,7 @@ import { createAgentTimingTurn, markAgentTimingFirstContent, bindAgentTimingToPa
 import { withRuntimeEvidenceContext, getRuntimeEvidenceContext } from './runtime-evidence-context.mjs';
 import { createBackgroundPersistence, createCoalescedPersistence } from './background-persistence.mjs';
 import { isRetryablePostgresSnapshotError, writePostgresStateSnapshot } from './postgres-state-snapshot.mjs';
+import { backfillSplitSnapshot, confirmSplitLeadIntake, loadSplitSnapshot, readSplitPhoneDnc, saveSplitSnapshot } from './postgres-split-snapshot.mjs';
 import { buildRexLeadImportEvent, drainRexLeadImportEvent, ensureRexLeadImportEventSchema, getRexLeadImportHour } from './rex-lead-import-events.mjs';
 import { createProviderActionBinding, hashProviderActionContext, validateProviderActionAuthorization, validateNegotiationApproval } from './provider-action-authorization.mjs';
 import { authorizeQualificationRequest, executeReleaseQualification, isDirectQualificationFounder, readReleaseQualification } from './release-qualification.mjs';
@@ -1047,6 +1048,11 @@ function isPublicBridgeRequest(method = 'GET', pathname = '') {
 // state to a 'bridge_state' table (single row, JSONB column) instead of the
 // .pbk-local/openclaw-state.json file. Survives Render free-tier cold starts.
 const DATABASE_URL = String(process.env.PBK_DATABASE_URL || process.env.DATABASE_URL || '').trim();
+const SPLIT_SNAPSHOT_STAGING_HOST = String(process.env.PBK_BRIDGE_SPLIT_SNAPSHOT_STAGING_HOST || '').trim();
+if (SPLIT_SNAPSHOT_STAGING_HOST && (!URL.canParse(DATABASE_URL) || new URL(DATABASE_URL).hostname !== SPLIT_SNAPSHOT_STAGING_HOST)) {
+  throw new Error('Split snapshot pilot requires its configured staging database host.');
+}
+const USE_SPLIT_SNAPSHOT = Boolean(SPLIT_SNAPSHOT_STAGING_HOST);
 const STATE_BACKEND = DATABASE_URL ? 'postgres' : 'file';
 const runtimeStateProvenance = {
   source: DATABASE_URL ? 'render-postgres-pending' : 'local-bridge-state',
@@ -11280,9 +11286,22 @@ async function loadStateFromDb() {
   const pool = getPgPool();
   if (!pool) return null;
   try {
-    const result = await pool.query("SELECT data FROM bridge_state WHERE id = 'singleton' LIMIT 1");
+    let data;
+    if (USE_SPLIT_SNAPSHOT) {
+      await backfillSplitSnapshot(pool);
+      const snapshot = await loadSplitSnapshot(pool);
+      splitSnapshotRevision = snapshot?.revision ?? null;
+      data = snapshot?.data ?? null;
+    } else {
+      const { rows: [legacy] } = await pool.query(`
+        SELECT (SELECT data FROM bridge_state WHERE id = 'singleton') AS data,
+          EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'bridge_state'::regclass
+                  AND tgname = 'bridge_state_split_write_fence' AND tgenabled <> 'D') AS fenced
+      `);
+      if (legacy?.fenced) throw new Error('The legacy snapshot is fenced. Restore the committed split revision before changing stores.');
+      data = legacy?.data || null;
+    }
     markPostgresHealth(true);
-    const data = result.rows[0]?.data || null;
     lastStateDbLoad = {
       ok: true,
       found: Boolean(data),
@@ -11951,6 +11970,32 @@ function getStatePersistRetryDelayMs(attempt = 1) {
 
 const stateDbWriteQueue = createCoalescedPersistence({ persist: writeStateToDb });
 let savedRexLeadImportEvents = [];
+let splitSnapshotRevision = null;
+let pendingSplitSnapshot = null;
+
+async function persistSplitBridgeState(pool, serialized, rexLeadImports, { maxAttempts, delay, onAttempt }) {
+  const commit = async (pending) => {
+    for (let attempt = 1; ; attempt++) {
+      onAttempt(attempt);
+      try {
+        await saveSplitSnapshot(pool, pending.serialized, pending);
+        splitSnapshotRevision = pending.revision;
+        pendingSplitSnapshot = null;
+        return;
+      } catch (error) {
+        if (!isRetryablePostgresSnapshotError(error)) {
+          pendingSplitSnapshot = null;
+          throw error;
+        }
+        if (attempt >= maxAttempts) throw error;
+        await delay(attempt);
+      }
+    }
+  };
+  if (pendingSplitSnapshot) await commit(pendingSplitSnapshot);
+  pendingSplitSnapshot = { serialized, rexLeadImports, expectedRevision: splitSnapshotRevision, revision: randomUUID() };
+  await commit(pendingSplitSnapshot);
+}
 
 function persistStateToDb(nextState) {
   return stateDbWriteQueue.schedule(nextState);
@@ -11965,12 +12010,14 @@ async function writeStateToDb(nextState) {
   try {
     const rexLeadImports = [...(nextState.rexLeadImportEvents || [])];
     serialized = postgresJsonStringify(nextState);
-    await writePostgresStateSnapshot(pool, serialized, {
+    const options = {
       maxAttempts,
       rexLeadImports,
       delay: (retryAttempt) => sleep(getStatePersistRetryDelayMs(retryAttempt)),
       onAttempt: (currentAttempt) => { attempt = currentAttempt; },
-    });
+    };
+    if (USE_SPLIT_SNAPSHOT) await persistSplitBridgeState(pool, serialized, rexLeadImports, options);
+    else await writePostgresStateSnapshot(pool, serialized, options);
     if (rexLeadImports.length) {
       const committed = new Set(rexLeadImports.map(({ id }) => id));
       nextState.rexLeadImportEvents = nextState.rexLeadImportEvents.filter(({ id }) => !committed.has(id));
@@ -13218,6 +13265,7 @@ async function loadState() {
     await ensureRuntimeDir();
   }
   if (SHOULD_RESET) {
+    if (USE_SPLIT_SNAPSHOT) throw new Error('Runtime reset is unavailable for the split snapshot staging pilot.');
     const fresh = buildDefaultState();
     ensureImmutablePbkKnowledge(fresh);
     await persistState(fresh, { allowBootstrap: true });
@@ -35804,6 +35852,7 @@ async function updateWorkspacePhoneDnc(phone, blocked) {
 }
 
 async function readPersistedPhoneDnc(client, phone) {
+  if (USE_SPLIT_SNAPSHOT && !controlledExecution.getStore()) return readSplitPhoneDnc(client, phone);
   const { rows } = await client.query(`
     SELECT EXISTS (
       SELECT 1 FROM public.bridge_state AS snapshot
@@ -46035,10 +46084,24 @@ async function refreshFleetSourceContext() {
   const cacheKey = JSON.stringify([leadId, callId, source.at]);
   const observation = await getCachedReadResponse('fleet-source-observation', 20_000, async () => {
     const startedAt = Date.now();
-    // Read the committed singleton and return only exact, PBK-owned records.
+    const fields = callId ? ['calls'] : ['leadImports', 'leads'];
+    const params = [fields, leadId, callId || null];
+    let sourceTable = 'public.bridge_state';
+    if (USE_SPLIT_SNAPSHOT && !controlledExecution.getStore()) {
+      try {
+        const committed = await loadSplitSnapshot(getPgPool(), { fields });
+        if (!committed) return null;
+        params.push(postgresJsonStringify(committed.data));
+        sourceTable = "(SELECT 'singleton' AS id, $4::jsonb AS data)";
+      } catch (error) {
+        markPostgresHealth(false, error?.message || error);
+        return null;
+      }
+    }
+    // Use the active store's committed data and return only exact, PBK-owned records.
     const result = await queryPgRows(`
       SELECT item.record
-        FROM public.bridge_state AS snapshot
+        FROM ${sourceTable} AS snapshot
         CROSS JOIN LATERAL unnest($1::text[]) AS collection(name)
         CROSS JOIN LATERAL jsonb_array_elements(
           CASE WHEN jsonb_typeof(snapshot.data->collection.name) = 'array'
@@ -46051,7 +46114,7 @@ async function refreshFleetSourceContext() {
                       CASE WHEN $3::text IS NULL THEN item.record->>'id' END) = $2
          AND ($3::text IS NULL OR COALESCE(NULLIF(item.record->>'id', ''),
                       NULLIF(item.record->>'callId', ''), item.record->>'call_id') = $3)
-    `, [callId ? ['calls'] : ['leadImports', 'leads'], leadId, callId || null]);
+    `, params);
     if (!result.ok) return null;
     const records = result.rows.map(row => row.record);
     const found = findRuntimeContextSourceEvidence({
@@ -62850,6 +62913,15 @@ async function persistLeadIntakeState(lead, triage) {
     for (const delay of [0, 250, 750]) {
       if (Date.now() + delay >= deadlineAt) break;
       if (delay) await sleep(delay);
+      if (USE_SPLIT_SNAPSHOT && !controlledExecution.getStore()) {
+        try {
+          const pool = getPgPool();
+          if (pool && await confirmSplitLeadIntake(pool, lead, triage)) return;
+        } catch (readError) {
+          markPostgresHealth(false, readError?.message || readError);
+        }
+        continue;
+      }
       const proof = await queryPgRows(
         `SELECT COALESCE(data->'leadImports' @> $1::jsonb, false)
             AND ($2::jsonb IS NULL OR COALESCE(data->'agentTasks' @> $2::jsonb, false)) AS confirmed

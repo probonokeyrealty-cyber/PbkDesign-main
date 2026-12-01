@@ -1,4 +1,5 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { rexLeadImportEventInsert } from './rex-lead-import-events.mjs';
 
 const MIN_CHUNK_BYTES = 8 * 1024;
 export const MAX_CHUNK_BYTES = 48 * 1024;
@@ -7,22 +8,22 @@ const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 const isRevision = (value) => typeof value === 'string' && UUID.test(value);
 
-// Rehearsal schema. The production bridge does not initialize or use these tables.
+// Initialized only by the opt-in staging bridge.
 export const SPLIT_SNAPSHOT_SCHEMA = `
-  CREATE TABLE bridge_snapshot_head (
+  CREATE TABLE IF NOT EXISTS bridge_snapshot_head (
     id text PRIMARY KEY CHECK (id = 'singleton'),
     revision uuid,
     parent_revision uuid,
     manifest text NOT NULL CHECK (octet_length(manifest) <= ${MAX_MANIFEST_BYTES})
   );
-  CREATE TABLE bridge_snapshot_chunks (
+  CREATE TABLE IF NOT EXISTS bridge_snapshot_chunks (
     digest text PRIMARY KEY CHECK (digest ~ '^[a-f0-9]{64}$'),
     payload bytea NOT NULL CHECK (octet_length(payload) BETWEEN 1 AND ${MAX_CHUNK_BYTES})
   );
   ALTER TABLE bridge_snapshot_head ENABLE ROW LEVEL SECURITY;
   ALTER TABLE bridge_snapshot_chunks ENABLE ROW LEVEL SECURITY;
   REVOKE ALL ON bridge_snapshot_head, bridge_snapshot_chunks FROM PUBLIC;
-  INSERT INTO bridge_snapshot_head (id, manifest) VALUES ('singleton', '[]');
+  INSERT INTO bridge_snapshot_head (id, manifest) VALUES ('singleton', '[]') ON CONFLICT (id) DO NOTHING;
 `;
 
 const digestOf = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -119,73 +120,129 @@ async function inTransaction(pool, begin, run) {
   }
 }
 
-export async function loadSplitSnapshot(pool, { fields } = {}) {
+export async function loadSplitSnapshot(queryable, { fields } = {}) {
   const requested = fields === undefined ? null : new Set(fields);
-  return inTransaction(pool, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY', async (client) => {
-    const { rows: [head] } = await client.query(
-      "SELECT revision, manifest FROM bridge_snapshot_head WHERE id = 'singleton'"
-    );
-    if (!head) throw corrupt();
-    if (head.revision === null && head.manifest === '[]') return null;
-    if (!isRevision(head.revision)) throw corrupt();
-    const entries = parseManifest(head.manifest).filter(([field]) => !requested || requested.has(field));
-    const digests = [...new Set(entries.flatMap(([, hashes]) => hashes))];
-    const { rows } = digests.length
-      ? await client.query('SELECT digest, payload FROM bridge_snapshot_chunks WHERE digest = ANY($1::text[])', [digests])
-      : { rows: [] };
-    const chunks = new Map(rows.map(({ digest, payload }) => {
-      const bytes = Buffer.from(payload);
-      if (bytes.length > MAX_CHUNK_BYTES || digestOf(bytes) !== digest) throw corrupt();
-      return [digest, bytes];
-    }));
-    if (digests.some((digest) => !chunks.has(digest))) throw corrupt();
-    const data = Object.fromEntries(entries.map(([field, hashes]) => {
-      try {
-        return [field, JSON.parse(Buffer.concat(hashes.map((digest) => chunks.get(digest))).toString('utf8'))];
-      } catch {
-        throw corrupt();
-      }
-    }));
-    return { revision: head.revision, data };
-  });
+  // One MVCC statement keeps the head and chunks consistent inside the phone
+  // guard's existing transaction. Send the manifest once, even for a full read.
+  const { rows } = await queryable.query(`
+    WITH head AS MATERIALIZED (
+      SELECT revision, manifest FROM bridge_snapshot_head WHERE id = 'singleton'
+    ), requested_digests AS (
+      SELECT DISTINCT jsonb_array_elements_text(entry.value->1) AS digest
+      FROM head, jsonb_array_elements(head.manifest::jsonb) AS entry(value)
+      WHERE $1::text[] IS NULL OR entry.value->>0 = ANY($1)
+    )
+    SELECT revision, manifest, NULL::text AS digest, NULL::bytea AS payload FROM head
+    UNION ALL
+    SELECT NULL::uuid, NULL::text, chunks.digest, chunks.payload
+    FROM requested_digests JOIN bridge_snapshot_chunks AS chunks USING (digest)
+  `, [requested ? [...requested] : null]);
+  const head = rows.find(({ digest }) => digest === null);
+  if (!head) throw corrupt();
+  if (head.revision === null && head.manifest === '[]') return null;
+  if (!isRevision(head.revision)) throw corrupt();
+  const entries = parseManifest(head.manifest).filter(([field]) => !requested || requested.has(field));
+  const chunks = new Map(rows.filter(({ digest }) => digest !== null).map(({ digest, payload }) => {
+    const bytes = Buffer.from(payload);
+    if (bytes.length > MAX_CHUNK_BYTES || digestOf(bytes) !== digest) throw corrupt();
+    return [digest, bytes];
+  }));
+  const data = Object.fromEntries(entries.map(([field, hashes]) => {
+    try {
+      return [field, JSON.parse(Buffer.concat(hashes.map((digest) => chunks.get(digest))).toString('utf8'))];
+    } catch {
+      throw corrupt();
+    }
+  }));
+  return { revision: head.revision, data };
 }
 
 // Callers retain the same revision and serialized payload when retrying an
 // uncertain commit. A different head revision always requires reconciliation.
-export async function saveSplitSnapshot(pool, serialized, { expectedRevision, revision }) {
+export async function saveSplitSnapshot(pool, serialized, { expectedRevision, revision, rexLeadImports = [] }) {
   if (!isRevision(revision) || (expectedRevision !== null && !isRevision(expectedRevision)) || revision === expectedRevision) {
     throw new TypeError('Expected a new snapshot revision and an explicit prior revision.');
   }
+  return inTransaction(pool, 'BEGIN', (client) =>
+    saveRevision(client, serialized, { expectedRevision, revision, rexLeadImports })
+  );
+}
+
+async function saveRevision(client, serialized, { expectedRevision, revision, rexLeadImports = [] }) {
   const { manifest, manifestBytes, chunks } = buildManifest(serialized);
   const snapshotBytes = Buffer.byteLength(serialized);
+  const { rows: [head] } = await client.query(
+    "SELECT revision, parent_revision, manifest FROM bridge_snapshot_head WHERE id = 'singleton' FOR UPDATE"
+  );
+  if (!head) throw corrupt();
+  if (head.revision === revision) {
+    if (head.parent_revision !== expectedRevision || head.manifest !== manifest) throw conflict();
+    return { revision, snapshotBytes, manifestBytes, chunksWritten: 0, chunkBytesWritten: 0, recovered: true };
+  }
+  if (head.revision !== expectedRevision) throw conflict();
+  const priorDigests = new Set(parseManifest(head.manifest).flatMap(([, hashes]) => hashes));
+  let chunksWritten = 0;
+  let chunkBytesWritten = 0;
+  for (const [digest, payload] of chunks) {
+    if (priorDigests.has(digest)) continue;
+    await client.query('INSERT INTO bridge_snapshot_chunks (digest, payload) VALUES ($1, $2)', [digest, payload]);
+    chunksWritten++;
+    chunkBytesWritten += payload.length;
+  }
+  await client.query(
+    "UPDATE bridge_snapshot_head SET revision = $1, parent_revision = $2, manifest = $3 WHERE id = 'singleton'",
+    [revision, expectedRevision, manifest]
+  );
+  if (rexLeadImports.length) {
+    await client.query(rexLeadImportEventInsert('$1'), [JSON.stringify(rexLeadImports)]);
+  }
+  for (const digest of priorDigests) {
+    if (!chunks.has(digest)) {
+      await client.query('DELETE FROM bridge_snapshot_chunks WHERE digest = $1', [digest]);
+    }
+  }
+  return { revision, snapshotBytes, manifestBytes, chunksWritten, chunkBytesWritten, recovered: false };
+}
+
+export async function backfillSplitSnapshot(pool) {
   return inTransaction(pool, 'BEGIN', async (client) => {
-    const { rows: [head] } = await client.query(
-      "SELECT revision, parent_revision, manifest FROM bridge_snapshot_head WHERE id = 'singleton' FOR UPDATE"
-    );
-    if (!head) throw corrupt();
-    if (head.revision === revision) {
-      if (head.parent_revision !== expectedRevision || head.manifest !== manifest) throw conflict();
-      return { revision, snapshotBytes, manifestBytes, chunksWritten: 0, chunkBytesWritten: 0, recovered: true };
-    }
-    if (head.revision !== expectedRevision) throw conflict();
-    const priorDigests = new Set(parseManifest(head.manifest).flatMap(([, hashes]) => hashes));
-    let chunksWritten = 0;
-    let chunkBytesWritten = 0;
-    for (const [digest, payload] of chunks) {
-      if (priorDigests.has(digest)) continue;
-      await client.query('INSERT INTO bridge_snapshot_chunks (digest, payload) VALUES ($1, $2)', [digest, payload]);
-      chunksWritten++;
-      chunkBytesWritten += payload.length;
-    }
-    await client.query(
-      "UPDATE bridge_snapshot_head SET revision = $1, parent_revision = $2, manifest = $3 WHERE id = 'singleton'",
-      [revision, expectedRevision, manifest]
-    );
-    for (const digest of priorDigests) {
-      if (!chunks.has(digest)) {
-        await client.query('DELETE FROM bridge_snapshot_chunks WHERE digest = $1', [digest]);
-      }
-    }
-    return { revision, snapshotBytes, manifestBytes, chunksWritten, chunkBytesWritten, recovered: false };
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('pbk.bridge.split.backfill'))");
+    await client.query(SPLIT_SNAPSHOT_SCHEMA);
+    const { rows: [head] } = await client.query("SELECT revision FROM bridge_snapshot_head WHERE id = 'singleton'");
+    if (head.revision !== null) return null;
+    // The table lock waits for pending legacy writes before taking the source
+    // snapshot. The trigger fencing further writes commits with the backfill.
+    await client.query(`
+      LOCK TABLE bridge_state IN SHARE ROW EXCLUSIVE MODE;
+      CREATE OR REPLACE FUNCTION reject_legacy_bridge_snapshot_write() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'Legacy bridge snapshot is fenced'; END; $$;
+      CREATE OR REPLACE TRIGGER bridge_state_split_write_fence
+      BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON bridge_state
+      FOR EACH STATEMENT EXECUTE FUNCTION reject_legacy_bridge_snapshot_write();
+    `);
+    const { rows: [legacy] } = await client.query("SELECT data::text AS serialized FROM bridge_state WHERE id = 'singleton'");
+    if (!legacy) return null;
+    return saveRevision(client, legacy.serialized, { expectedRevision: null, revision: randomUUID() });
   });
+}
+
+export async function readSplitPhoneDnc(client, phone) {
+  const snapshot = await loadSplitSnapshot(client, { fields: ['dncEntries'] });
+  if (!Array.isArray(snapshot?.data.dncEntries)) throw corrupt();
+  return snapshot.data.dncEntries.some((entry) => {
+    const digits = String(entry?.phone ?? '').replace(/\D/g, '');
+    return (digits.length === 10 ? '+1' : '+') + digits === phone;
+  });
+}
+
+export async function confirmSplitLeadIntake(queryable, lead, triage) {
+  const fields = triage?.id ? ['leadImports', 'agentTasks'] : ['leadImports'];
+  const snapshot = await loadSplitSnapshot(queryable, { fields });
+  const leadId = lead.leadId || lead.id;
+  if (!leadId || !lead.eventId || !Array.isArray(snapshot?.data.leadImports)) return false;
+  const savedLead = snapshot.data.leadImports.some((entry) => entry?.leadId === leadId && entry.eventId === lead.eventId &&
+    (!lead.rexImportEventId || entry.rexImportEventId === lead.rexImportEventId));
+  if (!triage?.id) return savedLead;
+  return savedLead && Array.isArray(snapshot.data.agentTasks) && snapshot.data.agentTasks.some((entry) =>
+    entry?.id === triage.id && entry.correlationId === leadId);
 }

@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
+import { dispatchTelnyxWithBatchPhoneGuard, ensureBatchPhoneSchema } from './batch-phone-dispatch.mjs';
 import {
   SPLIT_SNAPSHOT_SCHEMA,
   MAX_CHUNK_BYTES,
+  backfillSplitSnapshot,
+  confirmSplitLeadIntake,
   loadSplitSnapshot,
+  readSplitPhoneDnc,
   saveSplitSnapshot,
 } from './postgres-split-snapshot.mjs';
 
@@ -15,10 +19,15 @@ async function fixture(t) {
   await db.exec(SPLIT_SNAPSHOT_SCHEMA);
   let fault = () => {};
   const pool = {
+    query: (sql, params) => sql.includes('CREATE TABLE IF NOT EXISTS public.pbk_batch_phone_contacts')
+      ? db.exec(sql)
+      : db.query(sql, params),
     async connect() {
       return {
         async query(sql, params) {
-          const result = await db.query(sql, params);
+          const result = !params && (sql === SPLIT_SNAPSHOT_SCHEMA || sql.includes('LOCK TABLE bridge_state') || sql.startsWith('SET LOCAL lock_timeout'))
+            ? await db.exec(sql)
+            : await db.query(sql, params);
           fault(sql);
           return result;
         },
@@ -122,4 +131,64 @@ test('missing or damaged chunks fail closed', async (t) => {
   await assert.rejects(loadSplitSnapshot(pool, { fields: ['approvals'] }), {
     code: 'PBK_SPLIT_SNAPSHOT_CORRUPT',
   });
+});
+
+test('backfills the committed legacy row once and fences legacy writers', async (t) => {
+  const { db, pool, save } = await fixture(t);
+  await db.exec('CREATE TABLE bridge_state (id text PRIMARY KEY, data jsonb NOT NULL)');
+  await db.query("INSERT INTO bridge_state VALUES ('singleton', $1::jsonb)", [JSON.stringify({ dncEntries: [] })]);
+  const backfill = await backfillSplitSnapshot(pool);
+  assert.deepEqual((await loadSplitSnapshot(pool)).data, { dncEntries: [] });
+  const newer = await save({ dncEntries: [{ phone: '+12025550142' }] }, backfill.revision);
+  assert.equal(await backfillSplitSnapshot(pool), null);
+  assert.equal((await loadSplitSnapshot(pool)).revision, newer.revision);
+  await assert.rejects(db.query("UPDATE bridge_state SET data = '{}'"), /legacy bridge snapshot is fenced/i);
+});
+
+test('do-not-call reads the committed split revision within the phone guard transaction', async (t) => {
+  const { db, pool, save } = await fixture(t);
+  const first = await save({ dncEntries: [{ phone: '(202) 555-0142' }] });
+  await db.query('BEGIN');
+  assert.equal(await readSplitPhoneDnc(pool, '+12025550142'), true);
+  assert.equal(await readSplitPhoneDnc(pool, '+12025550143'), false);
+  assert.equal((await db.query('SHOW transaction_isolation')).rows[0].transaction_isolation, 'read committed');
+  await db.query('ROLLBACK');
+  await ensureBatchPhoneSchema(pool);
+  let providerAttempts = 0;
+  const tryDispatch = (endpoint) => dispatchTelnyxWithBatchPhoneGuard({
+    pool, method: 'POST', endpoint, payload: { to: '+12025550142' },
+    isLocallyDnc: () => false, isPersistedDnc: readSplitPhoneDnc,
+    dispatch: () => { providerAttempts++; },
+  });
+  assert.equal((await (await tryDispatch('/calls')).json()).batchPhoneGuard, 'dnc');
+  assert.equal((await (await tryDispatch('/messages')).json()).batchPhoneGuard, 'dnc');
+  await save({ dncEntries: null }, first.revision);
+  await assert.rejects(readSplitPhoneDnc(pool, '+12025550142'), { code: 'PBK_SPLIT_SNAPSHOT_CORRUPT' });
+  assert.equal((await tryDispatch('/calls')).status, 503);
+  assert.equal(providerAttempts, 0);
+});
+
+test('intake recovery requires the exact saved lead, event, Rex binding, and triage', async (t) => {
+  const { pool, save } = await fixture(t);
+  const lead = { leadId: 'lead-fictional', eventId: 'event-fictional', rexImportEventId: 'rex-fictional' };
+  const triage = { id: 'triage-fictional', correlationId: lead.leadId };
+  const initial = await save({ leadImports: [lead], agentTasks: [{ ...triage, correlationId: 'wrong-lead' }] });
+  assert.equal(await confirmSplitLeadIntake(pool, lead, triage), false);
+  await save({ leadImports: [lead], agentTasks: [triage] }, initial.revision);
+  assert.equal(await confirmSplitLeadIntake(pool, lead, triage), true);
+  assert.equal(await confirmSplitLeadIntake(pool, { ...lead, rexImportEventId: 'wrong-event' }, triage), false);
+});
+
+test('a Rex outbox failure rolls back the split snapshot revision', async (t) => {
+  const { db, pool, save } = await fixture(t);
+  const original = await save({ leadImports: [] });
+  const revision = randomUUID();
+  const options = { expectedRevision: original.revision, revision, rexLeadImports: [{ id: 'fixture-rex-id' }] };
+  const serialized = JSON.stringify({ leadImports: [{ leadId: 'fixture-lead', rexImportEventId: 'fixture-rex-id' }] });
+  await assert.rejects(saveSplitSnapshot(pool, serialized, options), { code: '42P01' });
+  assert.equal((await loadSplitSnapshot(pool)).revision, original.revision);
+  await db.exec('CREATE TABLE pbk_rex_lead_import_events (id text PRIMARY KEY, payload jsonb NOT NULL)');
+  await saveSplitSnapshot(pool, serialized, options);
+  assert.equal((await saveSplitSnapshot(pool, serialized, options)).recovered, true);
+  assert.equal((await db.query('SELECT count(*)::int AS count FROM pbk_rex_lead_import_events')).rows[0].count, 1);
 });

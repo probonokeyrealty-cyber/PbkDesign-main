@@ -88,7 +88,7 @@ function runtime(t, {
     console: { warn() {}, error() {}, log() {} }, setTimeout, clearTimeout, Buffer, URL,
     process: { env: { PBK_PG_POOL_MAX: '1', PBK_PG_OPERATION_TIMEOUT_MS: '1000',
       PBK_PG_QUERY_RETRY_BASE_DELAY_MS: '50', PBK_STATE_PERSIST_RETRY_BASE_MS: '50', ...env } },
-    IS_HOSTED: true, DATABASE_URL: 'postgres://isolated@localhost/never-connected',
+    IS_HOSTED: true, DATABASE_URL: 'postgres://isolated@localhost/never-connected', USE_SPLIT_SNAPSHOT: false,
     PgPool: IsolatedPool, __pgPool: null, postgresHealth: {},
     controlledExecution: { getStore: () => undefined },
     isoNow: () => new Date().toISOString(), sleep: pause,

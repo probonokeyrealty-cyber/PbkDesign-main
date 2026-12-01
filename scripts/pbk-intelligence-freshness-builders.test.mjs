@@ -121,6 +121,7 @@ test('Fleet rechecks the exact durable call with a SELECT and retains its modifi
   let results = { ok: true, rows: [{ record }] };
   let duringRead = () => {};
   const fleet = vm.createContext({
+    USE_SPLIT_SNAPSHOT: false,
     state: { status: { pbkIntelligenceContext: context } },
     Date: class extends Date { static now() { return now; } },
     getPgPool: () => ({}),

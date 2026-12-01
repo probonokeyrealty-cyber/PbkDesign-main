@@ -20,11 +20,19 @@ test('the lead snapshot and Rex event commit together and delivery retries keep 
     const event = buildRexLeadImportEvent(lead, { source: 'manual', score: 92 });
     const options = { maxAttempts: 1, rexLeadImports: [event] };
     const count = async () => (await db.query('SELECT count(*)::int AS count FROM public.pbk_rex_lead_import_events')).rows[0].count;
-    await assert.rejects(writePostgresStateSnapshot(pool, '{}', options));
+    await assert.rejects(writePostgresStateSnapshot(pool, { serialized: '{}', expectedVersion: null }, options), {
+      code: '23514',
+    });
     assert.equal(await count(), 0);
+    assert.equal((await db.query('SELECT count(*)::int AS count FROM bridge_state')).rows[0].count, 0);
     const snapshot = JSON.stringify({ leadImports: [lead] });
-    await writePostgresStateSnapshot(pool, snapshot, options);
-    await writePostgresStateSnapshot(pool, snapshot, options);
+    const candidate = { serialized: snapshot, expectedVersion: null };
+    const committed = await writePostgresStateSnapshot(pool, candidate, options);
+    assert.match(committed.version, /^\d+$/);
+    const replay = await writePostgresStateSnapshot(pool, candidate, options);
+    assert.equal(replay.version, committed.version);
+    assert.deepEqual((await db.query("SELECT data FROM bridge_state WHERE id = 'singleton'")).rows[0].data,
+      { leadImports: [lead] });
     assert.equal(await count(), 1);
     await assert.rejects(drainRexLeadImportEvent(pool, async () => { throw new Error('temporary delivery failure'); }));
     await db.query('UPDATE public.pbk_rex_lead_import_events SET available_at = NOW()');

@@ -272,8 +272,12 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // require an approved dispatch and keep their receipts outside seller records and learning.
   // Staff price rehearsals assemble transcript fragments and verify recall against the saved turn without writing spoken text to shared diagnostics.
   // Calendar requires a staff session and serves a range-bounded, read-only schedule.
+  // Cache batching binds snapshot revisions, initializes isolated coordinators,
+  // and adds operator-only HTTP modes. Its regression suite covers durable
+  // receipts, recovery, capacity and unchanged lead/draft/provider safeguards.
+  // This local source pin is not evidence of deployment.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '8e01fe6e34b94bf3671086c4881c48864ac107747c71f9ad6749f95d4e608095');
+    'e8dfdd75333acc08a1bc9dbba8ddbc6b765faf9800dce9a1b14960078f96e303');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

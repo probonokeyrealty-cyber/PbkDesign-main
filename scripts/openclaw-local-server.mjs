@@ -43,8 +43,11 @@ import { runBenchmark, summarizeBenchmark } from './ava-latency-benchmark.mjs';
 import { createAgentTimingTurn, markAgentTimingFirstContent, bindAgentTimingToParams,
   getTrustedAgentTimingProof, registeredAgentTimingChannel, agentTimingResultSucceeded } from './agent-timing-adapters.mjs';
 import { withRuntimeEvidenceContext, getRuntimeEvidenceContext } from './runtime-evidence-context.mjs';
-import { createBackgroundPersistence, createCoalescedPersistence } from './background-persistence.mjs';
-import { isRetryablePostgresSnapshotError, writePostgresStateSnapshot } from './postgres-state-snapshot.mjs';
+import { createBackgroundPersistence } from './background-persistence.mjs';
+import { isRetryablePostgresSnapshotError, writePostgresStateSnapshot, readPostgresSnapshotProof } from './postgres-state-snapshot.mjs';
+import { createStatePersistenceCoordinator } from './state-persistence-coordinator.mjs';
+import { createListingBatchRuntime } from './property-cache-listing-batch-runtime.mjs';
+import { normalizeListingAddressKey } from './property-cache-listing-batch.mjs';
 import { buildRexLeadImportEvent, drainRexLeadImportEvent, ensureRexLeadImportEventSchema, getRexLeadImportHour } from './rex-lead-import-events.mjs';
 import { createProviderActionBinding, hashProviderActionContext, validateProviderActionAuthorization, validateNegotiationApproval } from './provider-action-authorization.mjs';
 import { authorizeQualificationRequest, executeReleaseQualification, isDirectQualificationFounder, readReleaseQualification } from './release-qualification.mjs';
@@ -2700,6 +2703,7 @@ function recordElevenLabsValidation({ ok = false, status = 0, error = '', voiceI
 function getRuntimeMeta() {
   const warnings = getRuntimeWarnings();
   const postgresHealth = getPostgresHealthMeta();
+  const writer = DATABASE_URL ? getStatePersistenceCoordinator().inspect() : { ready: true, phase: 'file' };
   return {
     mode: RUNTIME_MODE,
     hosted: IS_HOSTED,
@@ -2707,8 +2711,9 @@ function getRuntimeMeta() {
     stateBackend: postgresHealth.stateBackend || STATE_BACKEND,
     configuredStateBackend: STATE_BACKEND,
     postgresHealth,
+    statePersistence: { ready: writer.ready, phase: writer.phase },
     stateBootstrap: { ...runtimeStateBootstrap },
-    productionReady: !IS_HOSTED || warnings.length === 0,
+    productionReady: !IS_HOSTED || (warnings.length === 0 && writer.ready),
     providers: {
       openclawGateway: getOpenClawGatewayHealthComponent(),
       telnyx: getTelnyxProviderMeta(),
@@ -4618,11 +4623,7 @@ function averagePrices(deal = {}) {
 }
 
 function normalizeAddressKey(address = '') {
-  return slugify(
-    String(address || '')
-      .replace(/\b(usa|united states)\b/gi, '')
-      .trim()
-  );
+  return normalizeListingAddressKey(address);
 }
 
 function firstMoneyValue(...values) {
@@ -4681,12 +4682,11 @@ function findPropertyCacheEntry(address = '') {
   return { hit: !expired, key, entry, expired, ageMs };
 }
 
-function upsertPropertyCacheEntry(params = {}) {
+function buildPropertyCacheEntry(params = {}, now = isoNow()) {
   const data = params.data || params.propertyData || params.browserData || params.values || {};
   const address = params.address || data.address || data.propertyAddress || '';
   const key = normalizeAddressKey(address);
   if (!key) return null;
-  const now = isoNow();
   const values = getPropertyAnalysisValues(data);
   const entry = {
     id: `property-cache-${key}`,
@@ -4699,19 +4699,33 @@ function upsertPropertyCacheEntry(params = {}) {
     values,
     createdAt: params.createdAt || now,
     updatedAt: now,
-    expiresAt: new Date(Date.now() + PROPERTY_CACHE_TTL_MS).toISOString(),
+    expiresAt: new Date(Date.parse(now) + PROPERTY_CACHE_TTL_MS).toISOString(),
   };
+  return entry;
+}
+
+function upsertPropertyCacheEntry(params = {}) {
+  const entry = buildPropertyCacheEntry(params);
+  if (!entry) return null;
+  const { key } = entry;
+  const coordinator = controlledExecution.getStore()?.persistenceCoordinator || stateDbWriteQueue;
+  if (coordinator?.inspect().batchAdmitted && (state.propertyCache || []).length > LIMITS.propertyCache) {
+    throw Object.assign(new Error('Pending cache publication cannot truncate current entries.'), { code: 'PBK_STATE_PUBLICATION_CONFLICT', statusCode: 409 });
+  }
   const existingIndex = (state.propertyCache || []).findIndex((item) => item.key === key || normalizeAddressKey(item.address) === key);
   if (!Array.isArray(state.propertyCache)) state.propertyCache = [];
-  if (existingIndex >= 0) {
+  const mutate = () => {
+    if (existingIndex >= 0) {
     state.propertyCache[existingIndex] = {
       ...state.propertyCache[existingIndex],
       ...entry,
       createdAt: state.propertyCache[existingIndex].createdAt || entry.createdAt,
     };
-  } else {
-    state.propertyCache.unshift(entry);
-  }
+    } else state.propertyCache.unshift(entry);
+  };
+  if (coordinator) coordinator.withCacheInsertSlot({ key, liveKeys: state.propertyCache.map((item) => item.key || normalizeAddressKey(item.address)),
+    getEntry: () => state.propertyCache.find((item) => item.key === key || normalizeAddressKey(item.address) === key) }, mutate);
+  else mutate();
   state.propertyCache = sortNewest(state.propertyCache).slice(0, LIMITS.propertyCache);
   return entry;
 }
@@ -11281,9 +11295,10 @@ async function loadStateFromDb() {
   const pool = getPgPool();
   if (!pool) return null;
   try {
-    const result = await pool.query("SELECT data FROM bridge_state WHERE id = 'singleton' LIMIT 1");
+    const result = await pool.query("SELECT data, xmin::text AS version FROM bridge_state WHERE id = 'singleton' LIMIT 1");
     markPostgresHealth(true);
     const data = result.rows[0]?.data || null;
+    initializeStatePersistenceBaseline(data, result.rows[0]?.version ?? null);
     lastStateDbLoad = {
       ok: true,
       found: Boolean(data),
@@ -11950,23 +11965,95 @@ function getStatePersistRetryDelayMs(attempt = 1) {
   return Math.min(3000, base * 2 ** (safeAttempt - 1));
 }
 
-const stateDbWriteQueue = createCoalescedPersistence({ persist: writeStateToDb });
+let stateDbWriteQueue = null;
+let statePersistenceLive = null;
+let propertyCacheListingRuntime = null;
 let savedRexLeadImportEvents = [];
 
-function persistStateToDb(nextState) {
-  return stateDbWriteQueue.schedule(nextState);
+function createBridgeStatePersistenceCoordinator(getLiveState, controlledPool = null) {
+  return createStatePersistenceCoordinator({
+    captureLive: () => {
+      const current = getLiveState();
+      return { serialized: postgresJsonStringify(current), rexLeadImports: controlledPool ? [] : [...(current.rexLeadImportEvents || [])] };
+    },
+    stageBatch: (request, baseline) => {
+      if (controlledPool) throw Object.assign(new Error('Cache batching is not a controlled agent tool.'), { code: 'PBK_STATE_RECOVERY_SCOPE' });
+      return getPropertyCacheListingRuntime().stageBatch(request, baseline);
+    },
+    publishBatch: (candidate, metadata) => getPropertyCacheListingRuntime().publishBatch(candidate, metadata),
+    writeSnapshot: controlledPool ? (candidate) => writePostgresStateSnapshot(controlledPool, candidate, { maxAttempts: 1, delay: sleep }) : writeStateToDb,
+    readSnapshotProof: (candidate) => readPostgresSnapshotProof(controlledPool || getPgPool(), candidate),
+    capacity: LIMITS.propertyCache,
+    waiterTimeoutMs: getPostgresOperationTimeoutMs(),
+  });
 }
 
-async function writeStateToDb(nextState) {
+function getStatePersistenceCoordinator() {
+  const scope = controlledExecution.getStore();
+  if (scope) {
+    if (!scope.persistenceCoordinator) throw Object.assign(new Error('Controlled persistence baseline was not initialized.'), { code: 'PBK_STATE_WRITE_BLOCKED' });
+    return scope.persistenceCoordinator;
+  }
+  stateDbWriteQueue ||= createBridgeStatePersistenceCoordinator(() => statePersistenceLive);
+  return stateDbWriteQueue;
+}
+
+function initializeStatePersistenceBaseline(data, version) {
+  if (stateDbWriteQueue && stateDbWriteQueue.inspect().phase !== 'bootstrap') {
+    if (runtimeStateBootstrap.ready || stateDbWriteQueue.inspect().phase !== 'ready') {
+      throw Object.assign(new Error('An active canonical baseline cannot be replaced.'), { code: 'PBK_STATE_ALREADY_INITIALIZED' });
+    }
+    // Bootstrap recovery has not admitted operator work. Reload only durable data.
+    stateDbWriteQueue = null;
+  }
+  getStatePersistenceCoordinator().initialize({ serialized: postgresJsonStringify(data || {}), version });
+}
+
+function getPropertyCacheListingRuntime() {
+  propertyCacheListingRuntime ||= createListingBatchRuntime({
+    getCoordinator: getStatePersistenceCoordinator,
+    getLiveCache: () => state.propertyCache || [],
+    setLiveCache: (cache) => {
+      state.propertyCache = cache;
+      updateDerivedStatus(state);
+      clearBridgeReadCache('listing_batch_confirmed');
+      scheduleRuntimeStateBroadcast('listing_batch_confirmed');
+    },
+    readDurableCache: async () => {
+      const result = await getPgPool().query("SELECT xmin::text AS version, data->'propertyCache' AS cache FROM bridge_state WHERE id = 'singleton'");
+      return result.rows[0] || null;
+    },
+    normalizeAddressKey, buildEntry: buildPropertyCacheEntry,
+    postgresReady: () => Boolean(DATABASE_URL && getPostgresHealthMeta().ready),
+    now: isoNow, capacity: LIMITS.propertyCache,
+  });
+  return propertyCacheListingRuntime;
+}
+
+async function persistStateToDb(nextState) {
+  statePersistenceLive = nextState;
+  try {
+    await getStatePersistenceCoordinator().saveLive();
+    return true;
+  } catch (error) {
+    if (!lastStateDbPersist.error || lastStateDbPersist.ok) {
+      lastStateDbPersist = buildStatePersistenceDiagnostics(nextState, '', error, 'coordinator');
+    }
+    return false;
+  }
+}
+
+async function writeStateToDb(candidate) {
   const pool = getPgPool();
-  if (!pool) return false;
+  if (!pool) throw Object.assign(new Error('Canonical database is unavailable.'), { code: 'PBK_STATE_WRITE_BLOCKED' });
+  const nextState = JSON.parse(candidate.serialized);
   let serialized = '';
   let attempt = 0;
   const maxAttempts = getStatePersistRetryAttempts();
   try {
-    const rexLeadImports = [...(nextState.rexLeadImportEvents || [])];
-    serialized = postgresJsonStringify(nextState);
-    await writePostgresStateSnapshot(pool, serialized, {
+    const rexLeadImports = [...(candidate.rexLeadImports || [])];
+    serialized = candidate.serialized;
+    const committed = await writePostgresStateSnapshot(pool, candidate, {
       maxAttempts,
       rexLeadImports,
       delay: (retryAttempt) => sleep(getStatePersistRetryDelayMs(retryAttempt)),
@@ -11974,9 +12061,9 @@ async function writeStateToDb(nextState) {
     });
     if (rexLeadImports.length) {
       const committed = new Set(rexLeadImports.map(({ id }) => id));
-      nextState.rexLeadImportEvents = nextState.rexLeadImportEvents.filter(({ id }) => !committed.has(id));
+      statePersistenceLive.rexLeadImportEvents = statePersistenceLive.rexLeadImportEvents.filter(({ id }) => !committed.has(id));
     }
-    await persistActivityLogRecords(nextState.activity || []);
+    if (candidate.kind !== 'cache') await persistActivityLogRecords(nextState.activity || []);
     markPostgresHealth(true);
     lastStateDbPersist = buildStatePersistenceDiagnostics(nextState, serialized, null, 'query');
     lastStateDbPersist.retryAttempts = attempt;
@@ -11984,7 +12071,7 @@ async function writeStateToDb(nextState) {
     runtimeStateProvenance.loadedFrom ||= 'render-postgres';
     runtimeStateProvenance.fallbackReason = '';
     runtimeStateProvenance.lastPersistAt = isoNow();
-    return true;
+    return committed;
   } catch (error) {
     lastStateDbPersist = buildStatePersistenceDiagnostics(
       nextState,
@@ -11999,7 +12086,7 @@ async function writeStateToDb(nextState) {
       console.warn('[pbk-local-openclaw] postgres state persist unavailable; hosted state requires Postgres:', error?.message || error);
       stateDbPersistWarned = true;
     }
-    return false;
+    throw error;
   }
 }
 
@@ -12021,7 +12108,8 @@ async function persistState(nextState, { allowBootstrap = false } = {}) {
     throw Object.assign(new Error('Hosted runtime state requires Postgres.'), { code: 'hosted_postgres_not_configured' });
   }
   if (controlledExecution.getStore()) {
-    await getPgPool().query(`INSERT INTO bridge_state(id,data,updated_at) VALUES('singleton',$1::jsonb,NOW()) ON CONFLICT(id) DO UPDATE SET data=EXCLUDED.data,updated_at=NOW()`, [postgresJsonStringify(nextState)]);
+    controlledExecution.getStore().persistenceLive = nextState;
+    await getStatePersistenceCoordinator().saveLive();
     return;
   }
   if (DATABASE_URL && !runtimeStateBootstrap.ready && !allowBootstrap) {
@@ -12892,6 +12980,9 @@ function limitStateArrays(nextState) {
   nextState.systemAuditReports = sortNewest(nextState.systemAuditReports || []).slice(0, LIMITS.systemAuditReports);
   nextState.leadImports = sortNewest(nextState.leadImports).slice(0, LIMITS.leadImports);
   nextState.analyzerRuns = sortNewest(nextState.analyzerRuns).slice(0, LIMITS.analyzerRuns);
+  if (stateDbWriteQueue?.inspect().batchAdmitted && (nextState.propertyCache || []).length > LIMITS.propertyCache) {
+    throw Object.assign(new Error('Hydration cannot evict cache entries during a listing batch.'), { code: 'PBK_STATE_PUBLICATION_CONFLICT', statusCode: 409 });
+  }
   nextState.propertyCache = sortNewest(nextState.propertyCache || []).slice(0, LIMITS.propertyCache);
   nextState.dncEntries = sortNewest(nextState.dncEntries).slice(0, LIMITS.dncEntries);
   nextState.calls = sortNewest(normalizeStaleLiveCalls(nextState.calls)).slice(0, LIMITS.calls);
@@ -13219,6 +13310,10 @@ async function loadState() {
     await ensureRuntimeDir();
   }
   if (SHOULD_RESET) {
+    if (DATABASE_URL) {
+      await loadStateFromDb();
+      if (!lastStateDbLoad.ok) throw new Error('A reset cannot proceed without a durable revision.');
+    }
     const fresh = buildDefaultState();
     ensureImmutablePbkKnowledge(fresh);
     await persistState(fresh, { allowBootstrap: true });
@@ -47139,6 +47234,9 @@ async function executeControlledAgentQualification() {
       const scope = { ...storage, agentId, workflowInput: payload, state: fixtureState, blockedNetwork: 0, blockedSql: 0 };
       scope.pool = createControlledPool(pool, scope);
       return controlledExecution.run(scope, async () => {
+        const initial = await scope.pool.query("SELECT data, xmin::text AS version FROM bridge_state WHERE id = 'singleton' LIMIT 1");
+        scope.persistenceCoordinator = createBridgeStatePersistenceCoordinator(() => scope.persistenceLive || scope.state, scope.pool);
+        scope.persistenceCoordinator.initialize({ serialized: postgresJsonStringify(initial.rows[0]?.data || {}), version: initial.rows[0]?.version ?? null });
         // The call analyzer reads the fixture call, rather than payload.transcript.
         if (agentId === 'call-analyzer') fixtureState.calls[0].transcript = payload.transcript;
         const result = await invokeAgentFromRegistry({ agentId, payload: { ...common, ...payload } });
@@ -75772,6 +75870,8 @@ const server = createServer(async (request, response) => {
           stateBackend: runtimeMeta.stateBackend,
           configuredStateBackend: runtimeMeta.configuredStateBackend,
           postgresHealth: runtimeMeta.postgresHealth,
+          propertyCacheListingBatch: getPropertyCacheListingRuntime().capability(),
+          statePersistence: runtimeMeta.statePersistence,
           productionReady: runtimeMeta.productionReady,
           hosted: runtimeMeta.hosted,
           mode: runtimeMeta.mode,
@@ -79206,6 +79306,13 @@ const server = createServer(async (request, response) => {
 
     if (request.method === 'POST' && pathname === '/api/property-data') {
       const body = await readBody(request);
+      if (typeof body.mode === 'string' && body.mode.startsWith('apify-listing-batch')) {
+        const operatorAuthenticated = Boolean(BRIDGE_API_KEY) && String(request.headers.authorization || '').trim() === `Bearer ${BRIDGE_API_KEY}`;
+        const result = await getPropertyCacheListingRuntime().handle(body, { operatorAuthenticated });
+        response.setHeader('Cache-Control', 'no-store');
+        json(response, result.status, result.body);
+        return;
+      }
       const result = await toolHandlers.cachePropertyData({
         ...body,
         source: body.source || 'api',

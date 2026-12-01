@@ -10,6 +10,7 @@ import { isAgentHandlerCompletion } from './agent-fleet-measurement.mjs';
 import { runControlledAgentWorkflow } from './controlled-agent-workflow.mjs';
 import { workflowTestOutputs } from './controlled-workflow-test-fixtures.mjs';
 import { isDirectQualificationFounder } from './release-qualification.mjs';
+import { createStatePersistenceCoordinator } from './state-persistence-coordinator.mjs';
 
 const monolith = readFileSync(new URL('./openclaw-local-server.mjs', import.meta.url), 'utf8');
 function actualFunction(name) {
@@ -137,6 +138,7 @@ test('independent durable review rejects an ID-only task and corrupted stored ru
 
 test('actual controlled execution loop enters atomic fixture scope for every one of eleven handlers', async () => {
   const calls = [];
+  const baselines = [];
   const saved = [];
   const fixture = { runId: 'pbk-q-unit', leadId: 'fixture-lead', callId: 'fixture-call', leadName: 'Fixture',
     sourceUpdatedAt: new Date().toISOString(), transcript: 'Synthetic relocation conversation',
@@ -147,13 +149,30 @@ test('actual controlled execution loop enters atomic fixture scope for every one
   const sandbox = vm.createContext({ controlledExecution, isAgentHandlerCompletion, runControlledAgentWorkflow,
     readControlledWorkflowPredecessor: async (_pool, _storage, id) => stored.get(id), BRIDGE_API_KEY: 'unit-key', DATABASE_URL: 'unit-only',
     runtimeStateBootstrap: { ready: true }, getPgPool: () => ({}), createControlledAgentStorage: async () => storage,
+    postgresJsonStringify: JSON.stringify,
     process: { env: {} }, BUILD_REVISION: 'unit-revision', buildDefaultState: () => ({ status: {}, calls: [{ id: 'seed' }],
       approvals: [{ id: 'seed' }], brainDocs: [{ id: 'seed' }], agentTasks: [], leadImports: [] }),
-    buildDefaultAgentFleet: () => [], getCurrentAgentRegistry: () => [], createControlledPool: () => ({ drain: async () => {} }),
+    buildDefaultAgentFleet: () => [], getCurrentAgentRegistry: () => [], createControlledPool: () => ({
+      drain: async () => {}, query: async (sql) => {
+        const scope = controlledExecution.getStore();
+        assert(scope, 'Baseline read escaped isolated scope');
+        assert.match(sql, /^SELECT data, xmin::text AS version FROM bridge_state/);
+        baselines.push(scope.agentId);
+        return { rows: [{ data: JSON.parse(JSON.stringify(scope.state)), version: '1' }] };
+      },
+    }),
+    createBridgeStatePersistenceCoordinator: (getLive, pool) => {
+      assert.equal(pool, controlledExecution.getStore().pool);
+      return createStatePersistenceCoordinator({ captureLive: () => ({ serialized: JSON.stringify(getLive()) }),
+        writeSnapshot: async () => assert.fail('Mock qualification handlers must not write state'),
+        readSnapshotProof: async () => assert.fail('Mock qualification handlers must not read hosted state') });
+    },
     invokeAgentFromRegistry: async ({ agentId, payload }) => {
       const scope = controlledExecution.getStore();
       assert(scope, `${agentId}: invocation escaped scope`);
       assert.equal(scope.agentId, agentId);
+      assert.equal(scope.persistenceCoordinator.inspect().version, '1');
+      assert.equal(scope.persistenceCoordinator.inspect().ready, true);
       assert.equal(scope.state.calls.length, 1);
       assert.equal(scope.state.calls[0].id, fixture.callId);
       assert.equal(scope.state.approvals.length, 0);
@@ -178,6 +197,7 @@ test('actual controlled execution loop enters atomic fixture scope for every one
   assert.equal(calls.length, 11);
   assert.equal(new Set(calls).size, 11);
   assert.deepEqual(saved, calls);
+  assert.deepEqual(baselines, calls);
   assert.equal(calls.at(-1), 'hermes');
 });
 

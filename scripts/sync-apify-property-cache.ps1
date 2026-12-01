@@ -5,6 +5,7 @@ param(
   [string]$CsvPath,
   [string]$DatasetJsonPath,
   [string]$AddressReferenceCsv,
+  [string]$NormalizedPlanPath,
   [string]$BridgeUrl = $env:PBK_BRIDGE_URL,
   [switch]$KeepExistingAtCapacity,
   [switch]$ExistingDatasetOnly,
@@ -12,6 +13,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($NormalizedPlanPath -and $Apply) { throw 'NormalizedPlanPath cannot be combined with Apply.' }
+if ($NormalizedPlanPath -and -not ($DatasetJsonPath -or $CsvPath)) { throw 'Normalized export requires a local dataset source.' }
 $source = 'apify-for-sale'
 $capacity = 320
 $suffixes = @{drive='dr';road='rd';avenue='ave';street='st';place='pl';court='ct';lane='ln';boulevard='blvd';terrace='ter';circle='cir';trail='trl';parkway='pkwy';north='n';south='s';east='e';west='w';apartment='unit';apt='unit';suite='unit';ste='unit'}
@@ -134,6 +137,12 @@ $listings = @(foreach ($group in ($addressable | Group-Object -Property { "$(Get
 
 if (-not $listings.Count) { throw "No addressable listings in ZIP $Zip." }
 $summary = [ordered]@{ zip=$Zip; datasetId=$DatasetId; candidates=$listings.Count; withFacts=@($listings | Where-Object {$_.listingFacts.Count}).Count; withPhotos=@($listings | Where-Object {$_.photoUrls.Count}).Count; missingAddress=$inZip.Count-$addressable.Count; applied=0; unchanged=0; skippedExisting=0; skippedCapacity=0 }
+if ($NormalizedPlanPath) {
+  [ordered]@{ zip=$Zip; datasetId=$DatasetId; capturedAt=$CapturedAt.UtcDateTime.ToString('o'); records=@($listings) } |
+    ConvertTo-Json -Depth 12 -Compress | Set-Content -LiteralPath $NormalizedPlanPath -Encoding utf8NoBOM
+  $summary | ConvertTo-Json
+  return
+}
 if (-not $Apply) {
   $summary | ConvertTo-Json
   return
@@ -148,9 +157,26 @@ if (-not $bridge.IsAbsoluteUri -or $bridge.UserInfo -or $bridge.Query -or $bridg
 $BridgeUrl = $BridgeUrl.TrimEnd('/')
 $auth = @{Authorization="Bearer $env:PBK_BRIDGE_API_KEY"}
 try {
-  $snapshot = Invoke-RestMethod -Uri "$BridgeUrl/state" -Headers $auth -TimeoutSec 20 -MaximumRedirection 0
+  $healthResponse = Invoke-WebRequest -Uri "$BridgeUrl/health" -Headers $auth -TimeoutSec 20 -MaximumRedirection 0
+  $health = $healthResponse.Content | ConvertFrom-Json -AsHashtable
 } catch {
-  throw "PBK sync snapshot failed (HTTP $([int]$_.Exception.Response.StatusCode))."
+  $message = "PBK sync snapshot failed (HTTP $([int]$_.Exception.Response.StatusCode)) during database readiness check."
+  [Console]::Error.WriteLine($message)
+  throw $message
+}
+if ($health.features.stateBackend -ne 'postgres' -or $health.features.postgresHealth.ready -ne $true -or $health.features.postgresHealth.status -ne 'up') {
+  $message = 'PBK sync snapshot failed: Postgres is not ready; cached state is not sufficient to authorize a sync.'
+  [Console]::Error.WriteLine($message)
+  throw $message
+}
+try {
+  # State can contain case-distinct JSON keys that PSCustomObject cannot represent.
+  $snapshotResponse = Invoke-WebRequest -Uri "$BridgeUrl/state" -Headers $auth -TimeoutSec 20 -MaximumRedirection 0
+  $snapshot = $snapshotResponse.Content | ConvertFrom-Json -AsHashtable
+} catch {
+  $message = "PBK sync snapshot failed (HTTP $([int]$_.Exception.Response.StatusCode))."
+  [Console]::Error.WriteLine($message)
+  throw $message
 }
 if ($null -eq $snapshot.status.propertyCacheCount) { throw 'Bridge did not report its property-cache count.' }
 $current = @{}
@@ -165,7 +191,9 @@ $pending = @(foreach ($listing in $listings) {
     try {
       $record = (Invoke-RestMethod -Uri "$BridgeUrl/api/property-data?address=$encoded" -Headers $auth -TimeoutSec 20 -MaximumRedirection 0).propertyData
     } catch {
-      throw "PBK sync lookup failed (HTTP $([int]$_.Exception.Response.StatusCode))."
+      $message = "PBK sync lookup failed (HTTP $([int]$_.Exception.Response.StatusCode))."
+      [Console]::Error.WriteLine($message)
+      throw $message
     }
   }
   if ($ExistingDatasetOnly -and (-not $record -or $record.data.datasetId -ne $DatasetId)) {
@@ -200,9 +228,12 @@ foreach ($item in $pending) {
   $listing = $item.listing
   $payload = @{address=$listing.address; data=$listing; source=$source; provider='apify'; status='listing-only'; requestedBy='PBK operator'} | ConvertTo-Json -Depth 5 -Compress
   try {
-    $response = Invoke-RestMethod -Method Post -Uri "$BridgeUrl/api/property-data" -Headers $auth -ContentType 'application/json' -Body $payload -TimeoutSec 30 -MaximumRedirection 0
+    $writeResponse = Invoke-WebRequest -Method Post -Uri "$BridgeUrl/api/property-data" -Headers $auth -ContentType 'application/json' -Body $payload -TimeoutSec 30 -MaximumRedirection 0
+    $response = $writeResponse.Content | ConvertFrom-Json -AsHashtable
   } catch {
-    throw "PBK sync write failed (HTTP $([int]$_.Exception.Response.StatusCode)) after $($summary.applied) verified writes."
+    $message = "PBK sync write failed (HTTP $([int]$_.Exception.Response.StatusCode)) after $($summary.applied) verified writes."
+    [Console]::Error.WriteLine($message)
+    throw $message
   }
   if (-not $response.ok -or $response.propertyData.data.askingPriceUsd -ne $listing.askingPriceUsd -or
       $response.propertyData.values.arv -ne 0 -or @($response.propertyData.values.comps | Where-Object { $_ }).Count) {

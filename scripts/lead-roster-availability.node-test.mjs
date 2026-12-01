@@ -189,14 +189,19 @@ const fullRouteStart = source.indexOf(
 const fullRouteEnd = source.indexOf('    const leadLastCallMatch =', fullRouteStart);
 async function fullResponse(id, query) {
   let result;
-  await vm.runInNewContext(`(async () => { ${source.slice(fullRouteStart, fullRouteEnd)} })()`, {
+  const loaderStart = source.indexOf('async function loadLeadForFullView(');
+  const loaderEnd = source.indexOf('\nasync function saveInvestorDecisionScenario', loaderStart);
+  assert.ok(loaderStart > 0 && loaderEnd > loaderStart);
+  await vm.runInNewContext(`${source.slice(loaderStart, loaderEnd)}\n(async () => { ${source.slice(fullRouteStart, fullRouteEnd)} })()`, {
     pathname: `/api/leads/${encodeURIComponent(id)}/full`,
+    url: new URL(`http://127.0.0.1/api/leads/${encodeURIComponent(id)}/full`),
     request: { method: 'GET' },
     matchPath: (path) => path.match(/^\/api\/leads\/(?<id>[^/]+)\/full$/),
     response: { setHeader() {} },
     IS_HOSTED: true,
     getPgPool: () => ({}),
     queryPgRows: query,
+    loadExactLeadProfile: query,
     loadAppliedBatchLeads,
     decodeURIComponent,
     state: {

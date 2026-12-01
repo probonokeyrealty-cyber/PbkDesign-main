@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { readLeadQueueReturn, type LeadQueueReturn } from '../utils/leadQueueReturn';
-import { readStoredNextStep } from '../utils/leadTriage';
+import { resolveLeadWorkflowDisplay } from '../utils/leadTriage';
 import { readAvaLeadSearch } from '../utils/avaBrowserCommand.mjs';
 import {
   AlertCircle,
   ArrowUpRight,
+  Bot,
   CheckCircle2,
   Edit3,
   FileSignature,
@@ -19,6 +20,7 @@ import {
   Save,
   Search,
   Send,
+  UserRound,
   X,
 } from 'lucide-react';
 import { PbkDataSource } from '../../components/pbk/index';
@@ -1091,20 +1093,9 @@ function LeadsPipelineRail({
 }
 
 function LeadWorkflowContext({ lead, preview = false }: { lead: BridgeRecord; preview?: boolean }) {
-  const pipeline = asBridgeRecord(lead.ghlPipeline);
-  const ghlStage = pickFirstText(pipeline.currentStageLabel, pipeline.stageLabel);
-  const stage = ghlStage || text(
-    asBridgeRecord(lead.assignment).stage || lead.stage || lead.status,
-    'Stage not set'
-  ).replace(/[_-]+/g, ' ');
-  const stageDate = text(pipeline.occurredAt);
-  const hasStageDate = Boolean(ghlStage && Number.isFinite(Date.parse(stageDate)));
-  const nextStageId = text(pipeline.nextStageId);
-  const savedStage = nextStageId && Array.isArray(pipeline.stages)
-    ? pipeline.stages.map(asBridgeRecord).find((item) => item.id === nextStageId)
-    : undefined;
-  const storedNextStep = readStoredNextStep(lead);
-  const nextStep = text(savedStage?.label, storedNextStep.state === 'recorded' ? storedNextStep.text : '');
+  const workflow = resolveLeadWorkflowDisplay(lead);
+  const { assignment, currentStage, nextStep, nextStage } = workflow;
+  const AssignmentIcon = assignment.isAva ? Bot : UserRound;
   const compliance = asBridgeRecord(lead.compliance);
   const dnc = [lead.dncStatus, compliance.dncStatus].map((value) =>
     text(value).toLowerCase().replace(/[_-]+/g, ' ')
@@ -1119,27 +1110,40 @@ function LeadWorkflowContext({ lead, preview = false }: { lead: BridgeRecord; pr
   const contactTone = blocked ? 'blocked' : onFile ? 'recorded' : 'review';
 
   return (
-    <div className={`pbk-lead-workflow-context${preview ? ' is-preview' : ''}`}>
+    <div className={`pbk-lead-workflow-context${preview ? ' is-preview' : ''}`}
+      role="group" aria-label={`${preview ? 'Selected lead workflow' : 'Workflow'} for ${getSellerName(lead)}`}
+      data-lead-workflow-id={workflow.leadId ?? undefined}>
+      <div className="pbk-lead-workflow-assignment" data-assignment-state={assignment.state}>
+        <AssignmentIcon size={14} aria-hidden="true" />
+        <span className="pbk-lead-workflow-next-label">Assigned to</span>
+        <span>{assignment.text}</span>
+      </div>
+      <div className="pbk-lead-workflow-next">
+        <span className="pbk-lead-workflow-next-label">Next step</span>
+        <span>{nextStep.text}</span>
+      </div>
+      {nextStage.state !== 'absent' && (
+        <div className="pbk-lead-workflow-next is-stage-review">
+          <span className="pbk-lead-workflow-next-label">Next stage for review</span>
+          <span>{nextStage.text}</span>
+        </div>
+      )}
       <div className="pbk-lead-workflow-line">
-        <span className="pbk-lead-workflow-stage" data-stage-source={ghlStage ? 'ghl' : 'pbk'}>
-          {ghlStage && <span className="pbk-lead-workflow-origin">GHL</span>}
-          {stage}
+        <span className="pbk-lead-workflow-stage" data-stage-source={currentStage.source ?? undefined}>
+          {currentStage.source && <span className="pbk-lead-workflow-origin">{currentStage.source === 'ghl' ? 'GHL' : 'PBK'}</span>}
+          {currentStage.text}
         </span>
-        {hasStageDate && (
-          <time className="pbk-lead-workflow-time" dateTime={stageDate} title="GoHighLevel stage change">
-            {formatDate(stageDate)}
+        {currentStage.occurredAt && (
+          <time className="pbk-lead-workflow-time" dateTime={currentStage.occurredAt} title="GoHighLevel stage change">
+            {new Date(currentStage.occurredAt).toLocaleString(undefined, {
+              month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+            })}
           </time>
         )}
         <span className="pbk-lead-workflow-contact" data-contact-status={contactTone} title="Saved contact records">
           {blocked ? 'Contact blocked' : onFile ? 'Consent on file' : 'Contact review'}
         </span>
       </div>
-      {(nextStep || preview) && (
-        <div className="pbk-lead-workflow-next">
-          <span className="pbk-lead-workflow-next-label">{savedStage ? 'Next stage' : 'Next step'}</span>
-          <span>{nextStep || storedNextStep.text}</span>
-        </div>
-      )}
     </div>
   );
 }

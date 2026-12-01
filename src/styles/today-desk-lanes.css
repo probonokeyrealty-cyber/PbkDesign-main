@@ -1,0 +1,98 @@
+.pbk-command-surface .pbk-triage-sections.pbk-desk-lanes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(6px, 1.2vw, 12px);
+  border: 0;
+}
+
+.pbk-command-surface .pbk-desk-lanes:not(:has([data-needs-review])) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.pbk-command-surface .pbk-desk-lanes .pbk-desk-lane {
+  --lane-ink: var(--sky);
+  --lane-wash: var(--sky-glow);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  min-width: 0;
+  min-height: 64px;
+  padding: 9px 12px;
+  border: 1px solid var(--border-dim);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(130deg, var(--lane-wash), transparent 72%), var(--bg-panel);
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.pbk-command-surface .pbk-desk-lanes .pbk-desk-lane[data-needs-review='true'] {
+  --lane-ink: var(--amber);
+  --lane-wash: var(--amber-glow);
+  border-color: color-mix(in srgb, var(--amber) 42%, var(--border-dim));
+}
+
+.pbk-command-surface .pbk-desk-lanes .pbk-desk-lane:is(:hover, :focus-visible) {
+  border-color: var(--lane-ink);
+}
+
+.pbk-command-surface .pbk-desk-lanes .pbk-desk-lane:focus-visible {
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
+}
+
+.pbk-desk-lane-icon {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: var(--radius-md);
+  background: var(--lane-wash);
+  color: var(--lane-ink);
+}
+
+.pbk-desk-lane-copy {
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+
+.pbk-desk-lane-copy strong { font: 700 .875rem/1.25 var(--font-ui); }
+
+.pbk-desk-lane-copy span {
+  color: var(--text-secondary);
+  font: 500 .75rem/1.35 var(--font-ui);
+}
+
+.pbk-desk-lane-count {
+  display: grid;
+  min-width: 22px;
+  min-height: 22px;
+  padding-inline: 4px;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--lane-ink) 24%, var(--border-dim));
+  border-radius: var(--radius-sm);
+  color: var(--lane-ink);
+  font: 600 .6875rem/1 var(--font-mono);
+}
+
+.pbk-desk-lane-arrow { color: var(--lane-ink); }
+
+.pbk-command-surface .pbk-today-overview .pbk-today-start-row[data-review='true'] {
+  border-inline-start-color: var(--amber);
+  background: linear-gradient(110deg, var(--amber-glow), transparent 76%), var(--bg-panel);
+}
+
+@media (max-width: 520px) {
+  .pbk-command-surface .pbk-desk-lanes .pbk-desk-lane {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto 1fr;
+    align-items: start;
+    gap: 6px 2px;
+    padding: 8px;
+  }
+
+  .pbk-desk-lane-copy { grid-column: 1 / -1; }
+  .pbk-desk-lane-copy strong { font-size: .8125rem; }
+  .pbk-desk-lane-icon { width: 26px; height: 26px; }
+  .pbk-desk-lane > :is(.pbk-desk-lane-arrow, .pbk-desk-lane-count) { grid-area: 1 / 2; align-self: center; }
+}

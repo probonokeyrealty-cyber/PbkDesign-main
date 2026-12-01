@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import { Link, useSearchParams } from 'react-router';
 import { addDays, addMonths, endOfMonth, format, startOfMonth, startOfWeek } from 'date-fns';
@@ -239,8 +239,7 @@ export default function CalendarWorkspace() {
   const hours = Array.from({ length: endHour - startHour }, (_, index) => index + startHour);
   const gridStyle = { '--days': days.length, '--hours': hours.length } as CSSProperties;
   const partial = sources.some((source) => source.status !== 'available') || active?.ownershipIncomplete;
-  const collisionItems = useMemo(() =>
-    opened ? items.filter((item) => opened.conflicts.includes(item.id)) : [], [opened, items]);
+  const collisionItems = opened ? items.filter((item) => opened.conflicts.includes(item.id)) : [];
 
   function update(entries: Record<string, string>) {
     const next = new URLSearchParams(params);

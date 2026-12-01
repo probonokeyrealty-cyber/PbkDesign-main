@@ -17,6 +17,20 @@ const timeZones = new Set([
   'Pacific/Honolulu',
 ]);
 
+export function listCalendarHandoffs(db, { from, to }) {
+  // The stored wall times can be on either side of the display-zone date boundary.
+  const previousDay = new Date(Date.parse(from) - 86400000).toISOString().slice(0, 10);
+  const nextDay = new Date(Date.parse(to) + 86400000).toISOString().slice(0, 10);
+  return db.query(
+    `SELECT id, lead_id AS "leadId", appointment_time AS time, time_zone AS zone,
+       status, accepted_by AS "acceptedBy"
+     FROM ${table}
+     WHERE appointment_time >= $1 AND appointment_time < $2
+     ORDER BY appointment_time, id LIMIT 401`,
+    [previousDay, nextDay]
+  );
+}
+
 export function ensureSetterHandoffSchema(db) {
   return db.query(`
     CREATE TABLE IF NOT EXISTS ${table} (

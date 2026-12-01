@@ -172,6 +172,7 @@ import { createLiveConversationProjector, projectTelnyxSmsReceipt } from './conv
 import { ensureConversationSchema } from './conversation-schema.mjs';
 import { ensureSetterHandoffSchema, listCalendarHandoffs, setterHandoffRequest } from './setter-handoffs.mjs';
 import { buildCalendarProjection, calendarRange } from './calendar-projection.mjs';
+import { loadCalendarFeedConfig, readCalendarFeeds } from './calendar-feeds.mjs';
 import { resolveLeadReviewEvidence } from './lead-review-evidence.mjs';
 import { leadEvidenceRequest } from './lead-evidence-capture.mjs';
 import { createConversationStore as createConversationStoreBase } from './conversation-store.mjs';
@@ -75712,12 +75713,16 @@ const server = createServer(async (request, response) => {
         return;
       }
       const pool = getPgPool();
-      const practice = pool ? await listCalendarHandoffs(pool, range).catch(() => null) : null;
+      const [practice, feeds] = await Promise.all([
+        pool ? listCalendarHandoffs(pool, range).catch(() => null) : null,
+        readCalendarFeeds(range, { config: loadCalendarFeedConfig() }),
+      ]);
       json(response, 200, {
         ok: true,
         zone: range.zone,
         ...buildCalendarProjection({
           range,
+          feeds,
           appointments: state.appointments,
           leads: state.leadImports,
           campaigns: state.campaigns,

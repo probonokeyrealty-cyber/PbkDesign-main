@@ -277,7 +277,7 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // that deployed revision confirms all other bridge bytes are unchanged;
   // the real-handler wiring suite covers staff scope, exact snapshots and Stop races.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '92f240a0eb769112f6b2b4e4ed20acab13ddd287a0d6a16ff8db4ff408da449d');
+    '0ab926d2bc19610d8f1ba49bf41c386a1aa4f86d57c7430088325ba4501ae810');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

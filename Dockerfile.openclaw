@@ -273,6 +273,7 @@ COPY scripts/conversation-live-projector.mjs ./scripts/conversation-live-project
 COPY scripts/conversation-schema.mjs ./scripts/conversation-schema.mjs
 COPY scripts/setter-handoffs.mjs ./scripts/setter-handoffs.mjs
 COPY scripts/calendar-projection.mjs ./scripts/calendar-projection.mjs
+COPY scripts/calendar-feeds.mjs ./scripts/calendar-feeds.mjs
 COPY scripts/lead-review-evidence.mjs ./scripts/lead-review-evidence.mjs
 COPY scripts/lead-evidence-capture.mjs ./scripts/lead-evidence-capture.mjs
 COPY scripts/lead-review-evidence-hosted-smoke.mjs ./scripts/lead-review-evidence-hosted-smoke.mjs

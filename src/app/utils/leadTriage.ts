@@ -52,7 +52,7 @@ export type LeadWorkflowDisplay = {
 
 export function resolveLeadWorkflowDisplay(value: unknown): LeadWorkflowDisplay {
   const lead = record(value);
-  const id = lead.id ?? lead.leadId;
+  const id = Object.hasOwn(lead, 'leadId') ? lead.leadId : lead.id;
   const result: LeadWorkflowDisplay = {
     leadId: null,
     assignment: { state: 'unavailable', text: 'Assignment unavailable', isAva: false },
@@ -60,7 +60,8 @@ export function resolveLeadWorkflowDisplay(value: unknown): LeadWorkflowDisplay 
     nextStage: { state: 'unavailable', text: 'Next stage unavailable' },
     currentStage: { state: 'unavailable', text: 'Stage unavailable', source: null, occurredAt: null },
   };
-  if (!validId(id) || (Object.hasOwn(lead, 'id') && Object.hasOwn(lead, 'leadId') && lead.id !== lead.leadId)) return result;
+  // Manual intake may retain a storage-row id distinct from its canonical leadId.
+  if (!validId(id) || (Object.hasOwn(lead, 'id') && !validId(lead.id))) return result;
   result.leadId = id;
   const owned = (candidate: unknown): RecordValue | null => {
     const source = record(candidate);
@@ -93,7 +94,7 @@ export function resolveLeadWorkflowDisplay(value: unknown): LeadWorkflowDisplay 
         : { state: 'empty', text: 'Unassigned', isAva: false };
   }
   // This resolver accepts a root lead only, never a nested response wrapper.
-  result.nextStep = readStoredNextStep({ ...lead, lead: undefined, profile: undefined });
+  result.nextStep = readStoredNextStep({ ...lead, id, leadId: id, lead: undefined, profile: undefined });
   const pipeline = owned(lead.ghlPipeline);
   if (pipeline) {
     const nextId = pipeline.nextStageId;

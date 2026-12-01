@@ -29,7 +29,7 @@ test('assignment states are explicit and never inferred', () => {
 });
 
 test('exact identity fences every workflow field', () => {
-  for (const value of [null, {}, { externalId: 'lead-1' }, { id: ' lead-1' }, { id: 1 }, { id: 'x\n' }, { id: 'x'.repeat(257) }, { id: 'lead-1', leadId: 'lead-10' }]) {
+  for (const value of [null, {}, { externalId: 'lead-1' }, { id: ' lead-1' }, { id: 1 }, { id: 'x\n' }, { id: 'x'.repeat(257) }, { id: 'lead-1', leadId: null }]) {
     const result = resolve(value);
     assert.equal(result.leadId, null);
     for (const key of ['assignment', 'nextStep', 'nextStage', 'currentStage']) assert.equal(result[key].state, 'unavailable');
@@ -44,6 +44,38 @@ test('exact identity fences every workflow field', () => {
   assert.equal(resolve(lead({ portal_record: { lead_id: 'lead-10', ava: { assignedAgent: 'Foreign' } }, portalRecord: { ava: { assignedAgent: 'Ava' } } })).assignment.text, 'Ava');
   assert.equal(resolve(lead({ portalRecord: { ava: foreign } })).assignment.state, 'unavailable');
   assert.equal(resolve(lead({ stage: 'Saved', ghlPipeline: foreign })).currentStage.text, 'Saved');
+});
+
+test('storage-row identity cannot authorize canonical lead metadata', () => {
+  const value = {
+    id: 'row-1', leadId: 'lead-1', stage: 'new', status: 'new',
+    assignment: { leadId: 'lead-1', assignedAgent: 'Ava' },
+    callContext: { leadId: 'lead-1', bant: { leadId: 'lead-1', nextStep: '  Keep the canonical instruction.  ' } },
+    ghlPipeline: { leadId: 'lead-1', stageLabel: 'Setter', nextStageId: 'review',
+      stages: [{ id: 'review', leadId: 'lead-1', label: 'Acquisitions' }] },
+    profile: { id: 'foreign', assignedAgent: 'Foreign', bant: { nextStep: 'Foreign' } },
+    lead: { id: 'foreign', bant: { nextStep: 'Foreign' } },
+  };
+  const before = JSON.stringify(value);
+  const result = resolve(value);
+  assert.equal(result.leadId, 'lead-1');
+  assert.equal(result.assignment.text, 'Ava');
+  assert.equal(result.nextStep.text, value.callContext.bant.nextStep);
+  assert.equal(result.nextStage.text, 'Acquisitions');
+  assert.equal(result.currentStage.text, 'Setter');
+  assert.equal(JSON.stringify(value), before);
+  for (const leadId of [null, undefined, '', ' lead-1', 1]) {
+    assert.equal(resolve({ id: 'row-1', leadId }).leadId, null, 'Malformed canonical identity must not fall back to row ID');
+  }
+  assert.equal(resolve({ id: 1, leadId: 'lead-1' }).leadId, null);
+  const foreign = { leadId: 'row-1', assignedAgent: 'Foreign', stageLabel: 'Foreign', nextStep: 'Foreign',
+    bant: { nextStep: 'Foreign' }, ava: { assignedAgent: 'Foreign' },
+    nextStageId: 'x', stages: [{ id: 'x', label: 'Foreign' }] };
+  for (const key of ['assignment', 'portalRecord', 'portal_record', 'ghlPipeline', 'callContext', 'call_context', 'bant']) {
+    assert.doesNotMatch(JSON.stringify(resolve({ id: 'row-1', leadId: 'lead-1', [key]: foreign })), /Foreign/);
+    assert.doesNotMatch(JSON.stringify(resolve({ id: 'row-1', leadId: 'lead-1', [key]: { ...foreign, leadId: 'lead-10' } })), /Foreign/);
+    assert.doesNotMatch(JSON.stringify(resolve({ id: 'row-1', leadId: 'lead-1', [key]: { ...foreign, leadId: 'lead-1', lead_id: 'row-1' } })), /Foreign/);
+  }
 });
 
 test('next stage never replaces stored next step', () => {

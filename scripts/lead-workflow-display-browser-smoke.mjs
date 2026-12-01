@@ -20,7 +20,7 @@ const records = [
   { id: 'sample-10', seller: { name: 'Sample Manual' }, assignedAgent: 'Sample Setter', stage: 'Contacted', status: 'replied', bant: { nextStep: 'Manual only.' }, dnc: true },
   { id: 'sample-empty', seller: { name: 'Sample Empty' }, assignedAgent: '', bant: { nextStep: '' } },
   { id: 'sample-conflict', seller: { name: 'Sample Conflict' }, assignedAgent: 'Ava', assignment: { assignedAgent: 'Setter' } },
-  { id: 'sample-partial', seller: { name: 'Sample Partial' } },
+  { id: 'storage-row-partial', leadId: 'sample-partial', seller: { name: 'Sample Partial' }, stage: 'new', status: 'new' },
   { id: 'sample/a?#%', seller: { name: 'Sample Encoded' }, assignedAgent: 'Manual', bant: { nextStep: `<b>Literal</b> ${'UnbrokenWord'.repeat(35)}` }, ghlPipeline: { stageLabel: 'Saved stage', occurredAt: '2026-02-28T10:30:00+24:00' } },
 ].map((lead, i) => ({ property: { address: `${i + 1} Fictional Avenue`, city: 'Example City', state: 'CA' }, score: 90 - i, ...lead }));
 records.push(...Array.from({ length: 6 }, (_, i) => ({ id: `sample-page-${i}`, seller: { name: `Sample Page ${i}` }, assignedAgent: 'Sample Setter', score: 30 })));
@@ -76,10 +76,10 @@ try {
           const id = decodeURIComponent(match[1]);
           const delayed = held && id === records[0].id;
           if (delayed) await new Promise(done => { release = done; });
-          const lead = records.find(lead => lead.id === id);
+          const lead = records.find(lead => (lead.leadId ?? lead.id) === id);
           return route.fulfill({ json: { ok: true, lead: delayed
             ? { ...lead, assignedAgent: 'STALE RESPONSE OWNER', bant: { nextStep: 'STALE RESPONSE INSTRUCTION' } }
-            : id === 'sample-partial' ? { ...lead, assignedAgent: 'Saved Setter', bant: { nextStep: 'Saved detail only.' } } : lead } });
+            : id === 'sample-partial' ? { ...lead, assignment: { leadId: id, assignedAgent: 'Saved Setter' }, bant: { leadId: id, nextStep: 'Saved detail only.' } } : lead } });
         }
         return route.fulfill({ json: fixtureResponse(path, url.searchParams) });
       });
@@ -98,6 +98,8 @@ try {
       await expect(group('sample-conflict')).toContainText('Assignment needs review');
       await expect(group('sample-partial')).toContainText('Assignment unavailable');
       await expect(group('sample-partial')).toContainText('Next step unavailable');
+      await expect(group('sample-partial').locator('[data-stage-source="pbk"]')).toHaveText('PBKnew');
+      await expect(group('storage-row-partial')).toHaveCount(0);
       await expect(group('sample-10')).toContainText('Contact blocked');
       await expect(group('sample-10').locator('[data-stage-source="pbk"]')).toHaveText('PBKContacted');
       await expect(group('sample/a?#%').locator('time')).toHaveCount(0);

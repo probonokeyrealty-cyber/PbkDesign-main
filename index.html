@@ -18148,6 +18148,21 @@ Authority close: "What matters most to your seller: number, timeline, or certain
   async function fetchWithTimeout(url, init = {}, timeout = 6000) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
+    const callerSignal = init.signal;
+    const onAbort = () => controller.abort(callerSignal.reason);
+    if (callerSignal?.aborted) onAbort();
+    else callerSignal?.addEventListener('abort', onAbort, { once: true });
+    const method = init.method === undefined ? 'GET' : String(init.method).toUpperCase();
+    const authority = getOpenClawConfig();
+    const endpoint = authority.endpoint;
+    const apiKey = authority.apiKey;
+    const teamToken = getTeamSessionToken();
+    let fallbackAttempted = false;
+    const canFallback = () => {
+      const current = getOpenClawConfig();
+      return ['GET', 'HEAD'].includes(method) && !fallbackAttempted && !controller.signal.aborted
+        && current.endpoint === endpoint && current.apiKey === apiKey && getTeamSessionToken() === teamToken;
+    };
     const requestUrl = String(url || '');
     const runFetch = (targetUrl) => fetch(targetUrl, {
       ...init,
@@ -18158,18 +18173,29 @@ Authority close: "What matters most to your seller: number, timeline, or certain
       signal: controller.signal
     });
     try {
+      controller.signal.throwIfAborted();
       const response = await runFetch(requestUrl);
-      if (await shouldRetryOpenClawViaHosted(response, requestUrl)) {
+      controller.signal.throwIfAborted();
+      const shouldFallback = canFallback() && await shouldRetryOpenClawViaHosted(response, requestUrl);
+      controller.signal.throwIfAborted();
+      if (shouldFallback && canFallback()) {
         const fallbackUrl = buildHostedOpenClawFallbackUrl(requestUrl);
-        if (fallbackUrl) return await runFetch(fallbackUrl);
+        if (fallbackUrl) {
+          fallbackAttempted = true;
+          return await runFetch(fallbackUrl);
+        }
       }
       return response;
     } catch (error) {
-      const fallbackUrl = buildHostedOpenClawFallbackUrl(requestUrl);
-      if (fallbackUrl) return await runFetch(fallbackUrl);
+      const fallbackUrl = canFallback() ? buildHostedOpenClawFallbackUrl(requestUrl) : '';
+      if (fallbackUrl) {
+        fallbackAttempted = true;
+        return await runFetch(fallbackUrl);
+      }
       throw error;
     } finally {
       clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onAbort);
     }
   }
 
@@ -18240,56 +18266,29 @@ Authority close: "What matters most to your seller: number, timeline, or certain
       throw new Error('PBK Brain is not configured yet.');
     }
 
-    const attempts = [
-      {
-        url: `${base}/invoke`,
-        init: {
-          method: 'POST',
-          headers: buildOpenClawHeaders(config, true),
-          body: JSON.stringify({ toolName, params })
-        }
-      },
-      {
-        url: `${base}/api/invoke`,
-        init: {
-          method: 'POST',
-          headers: buildOpenClawHeaders(config, true),
-          body: JSON.stringify({ toolName, params })
-        }
-      },
-      {
-        url: `${base}/tools/${encodeURIComponent(toolName)}`,
-        init: {
-          method: 'POST',
-          headers: buildOpenClawHeaders(config, true),
-          body: JSON.stringify(params)
-        }
-      },
-      {
-        url: `${base}/api/tools/${encodeURIComponent(toolName)}`,
-        init: {
-          method: 'POST',
-          headers: buildOpenClawHeaders(config, true),
-          body: JSON.stringify(params)
-        }
-      }
-    ];
-
-    let lastError = null;
-    for (const attempt of attempts) {
-      try {
-        const response = await fetchWithTimeout(attempt.url, attempt.init, 12000);
-        if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
-        const type = response.headers.get('content-type') || '';
-        const payload = type.includes('json') ? await response.json() : await response.text();
-        PBK.events.emit('openclaw:invoke', { toolName, params, payload });
-        return payload;
-      } catch (error) {
-        lastError = error;
-      }
+    const uncertain = 'PBK could not confirm this action. Check its status before trying again.';
+    let response;
+    try {
+      response = await fetchWithTimeout(`${base}/invoke`, {
+        method: 'POST',
+        headers: buildOpenClawHeaders(config, true),
+        body: JSON.stringify({ toolName, params })
+      }, 12000);
+    } catch {
+      throw new Error(uncertain);
     }
-
-    throw lastError || new Error(`OpenClaw did not accept ${toolName}.`);
+    if (!response.ok) {
+      throw new Error(`${response.status} ${response.statusText}${response.status >= 500 ? `. ${uncertain}` : ''}`);
+    }
+    let payload;
+    try {
+      const type = response.headers.get('content-type') || '';
+      payload = type.includes('json') ? await response.json() : await response.text();
+    } catch {
+      throw new Error(uncertain);
+    }
+    PBK.events.emit('openclaw:invoke', { toolName, params, payload });
+    return payload;
   }
 
   PBK.openclaw = {
@@ -20392,27 +20391,25 @@ Authority close: "What matters most to your seller: number, timeline, or certain
     if (!base) throw new Error('OpenClaw is not configured yet.');
     assertOpenClawAuthReady(config);
 
-    const attempts = [
-      `${base}/events`,
-      `${base}/api/events`
-    ];
-
-    let lastError = null;
-    for (const url of attempts) {
-      try {
-        const response = await fetchWithTimeout(url, {
-          method: 'POST',
-          headers: buildOpenClawHeaders(config, true),
-          body: JSON.stringify({ eventType, payload })
-        }, 9000);
-        if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
-        return await response.json();
-      } catch (error) {
-        lastError = error;
-      }
+    const uncertain = 'PBK could not confirm this action. Check its status before trying again.';
+    let response;
+    try {
+      response = await fetchWithTimeout(`${base}/events`, {
+        method: 'POST',
+        headers: buildOpenClawHeaders(config, true),
+        body: JSON.stringify({ eventType, payload })
+      }, 9000);
+    } catch {
+      throw new Error(uncertain);
     }
-
-    throw lastError || new Error(`OpenClaw did not accept event ${eventType}.`);
+    if (!response.ok) {
+      throw new Error(`${response.status} ${response.statusText}${response.status >= 500 ? `. ${uncertain}` : ''}`);
+    }
+    try {
+      return await response.json();
+    } catch {
+      throw new Error(uncertain);
+    }
   }
 
   const OPENCLAW_READ_CACHE_TTL_MS = 6000;

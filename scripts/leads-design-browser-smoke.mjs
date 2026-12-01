@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict';
 import { chromium, devices, expect as baseExpect, webkit } from '@playwright/test';
 import { createServer } from 'vite';
+import { mkdirSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 
 process.env.PBK_DEV_BRIDGE_URL = 'http://127.0.0.1:1';
-const server = await createServer({ server: { host: '127.0.0.1', port: 0, watch: null } });
+const qaRoot = process.env.PBK_LEAD_WORKFLOW_QA_DIR;
+if (qaRoot && !isAbsolute(qaRoot)) throw Error('PBK_LEAD_WORKFLOW_QA_DIR must be absolute');
+const engine = process.env.PBK_LEADS_DESIGN_ENGINE || 'all';
+assert(['all', 'chromium', 'webkit'].includes(engine), 'Unsupported design-test engine');
+const trace = process.env.PBK_LEADS_DESIGN_TRACE === '1';
+if (trace && !qaRoot) throw Error('Design diagnostics require an isolated QA directory');
+const artifactDir = qaRoot ? join(qaRoot, 'leads-design') : '.pbk-local';
+if (qaRoot) mkdirSync(artifactDir, { recursive: true });
+const fixtureStarted = performance.now();
+if (trace) console.log(JSON.stringify({ diagnostic: 'lead-design-fixture-start' }));
+const server = await createServer({ ...(qaRoot ? { cacheDir: join(artifactDir, 'vite-cache') } : {}), server: { host: '127.0.0.1', port: 0, watch: null } });
 await server.listen();
+if (trace) console.log(JSON.stringify({ diagnostic: 'lead-design-fixture-ready', ms: Math.round(performance.now() - fixtureStarted) }));
 const expect = baseExpect.configure({ timeout: 20_000 });
 const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
 const property = {
@@ -51,8 +64,30 @@ const analyzerKey = 'pbk:local:analyzer:current-deal';
 
 async function verify(browserType, viewport, device = {}) {
   const browser = await browserType.launch();
+  let page, phase = 'bootstrap';
+  const pending = new Map(), events = [], transitions = [];
+  const started = performance.now();
+  const note = (kind, path, extra = {}) => {
+    if (!trace) return;
+    const entry = { ms: Math.round(performance.now() - started), phase, kind, path, ...extra };
+    events.push(entry);
+    if (['transition-start', 'analyzer-ready'].includes(kind)) transitions.push(entry);
+    if (events.length > 500) events.shift();
+  };
   try {
-    const page = await browser.newPage({ ...device, viewport });
+    page = await browser.newPage({ ...device, viewport });
+    if (trace) {
+      await page.context().tracing.start({ screenshots: true, snapshots: true });
+      page.on('request', request => {
+        const url = new URL(request.url());
+        if (url.origin !== origin) return;
+        pending.set(request, url.pathname);
+        note('request', url.pathname);
+      });
+      page.on('requestfinished', request => { note('finished', pending.get(request)); pending.delete(request); });
+      page.on('requestfailed', request => { note('failed', pending.get(request)); pending.delete(request); });
+      page.on('pageerror', error => note('pageerror', '', { message: error.message.slice(0, 200) }));
+    }
     await page.routeWebSocket('**/*', socket => socket.close());
     const rows = new Map([[leadA.id, leadA], [leadB.id, leadB]]);
     const writes = [];
@@ -161,7 +196,7 @@ async function verify(browserType, viewport, device = {}) {
     await expect(south).toBeVisible();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
     if (process.env.PBK_LEADS_DESIGN_SCREENSHOTS === '1') {
-      await page.screenshot({ path: `.pbk-local/leads-${browserType.name()}-${viewport.width}.png` });
+      await page.screenshot({ path: join(artifactDir, `leads-${browserType.name()}-${viewport.width}.png`) });
     }
 
     await page.getByRole('button', { name: 'Add seller', exact: true }).click();
@@ -245,7 +280,7 @@ async function verify(browserType, viewport, device = {}) {
     await expect(differences.getByText('1,850 sq ft', { exact: true })).toBeVisible();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (process.env.PBK_LEADS_DESIGN_SCREENSHOTS === '1') {
-      await propertyPanel.screenshot({ path: `.pbk-local/property-workspace-${browserType.name()}-${viewport.width}.png` });
+      await propertyPanel.screenshot({ path: join(artifactDir, `property-workspace-${browserType.name()}-${viewport.width}.png`) });
     }
     assert.equal(writes.length, 1, 'Property refresh must not use a generic lead write');
     assert.deepEqual(previews, [
@@ -261,7 +296,7 @@ async function verify(browserType, viewport, device = {}) {
       document.querySelector('#lead-numbers').getBoundingClientRect().left
     ), viewport.width >= 981, 'Underwriting sits beside the timeline on desktop only');
     if (process.env.PBK_LEADS_DESIGN_SCREENSHOTS === '1') {
-      await page.screenshot({ path: `.pbk-local/lead-portal-${browserType.name()}-${viewport.width}.png` });
+      await page.screenshot({ path: join(artifactDir, `lead-portal-${browserType.name()}-${viewport.width}.png`) });
     }
     const timeline = page.getByRole('link', { name: 'Timeline', exact: true });
     await timeline.click();
@@ -281,9 +316,12 @@ async function verify(browserType, viewport, device = {}) {
     const backToLead = page.getByRole('link', { name: 'Back to lead', exact: true });
     const analyzerRecord = page.getByText('ATTOM public records · Saved record', { exact: true });
     const compAddress = page.getByRole('textbox', { name: 'Comp A address', exact: true });
+    phase = 'north-analyzer';
+    note('transition-start', '/deal/fixture-north');
     await openAnalyzer.click();
     await expect(page).toHaveURL(/\/deal\/fixture-north(?:#|$)/);
     await expect(analyzerRecord).toBeVisible({ timeout: 20_000 });
+    note('analyzer-ready', '/deal/fixture-north');
     await expect(page.locator('#deal-arv')).toHaveValue('250000');
     await expect(compAddress).toHaveValue('12 North Fixture Avenue');
     await analyzerRecord.click();
@@ -332,7 +370,7 @@ async function verify(browserType, viewport, device = {}) {
     await expect(page.getByText('002-03', { exact: true })).toBeVisible();
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (process.env.PBK_LEADS_DESIGN_SCREENSHOTS === '1') {
-      await page.screenshot({ path: `.pbk-local/lead-analyzer-${browserType.name()}-${viewport.width}.png` });
+      await page.screenshot({ path: join(artifactDir, `lead-analyzer-${browserType.name()}-${viewport.width}.png`) });
     }
     await backToLead.click();
     await expect(page).toHaveURL(/\/leads\/fixture-south$/);
@@ -355,16 +393,29 @@ async function verify(browserType, viewport, device = {}) {
       ['POST', '/api/leads'], ['PATCH', '/api/leads/fixture-north'], ['DELETE', '/api/leads/fixture-north'],
     ]);
     assert.deepEqual(unexpectedWrites, []);
+    if (trace) console.log(JSON.stringify({ diagnostic: 'lead-design-success', engine: browserType.name(), width: viewport.width,
+      transitions }));
     console.log(`${browserType.name()} ${viewport.width}px: exact Analyzer handoff, lead tab restoration, and explicit refresh checks passed.`);
+  } catch (error) {
+    if (trace && page) {
+      console.log(JSON.stringify({ diagnostic: 'lead-design-failure', engine: browserType.name(), width: viewport.width,
+        phase, path: new URL(page.url()).pathname, headings: await page.locator('h1,h2').allTextContents().catch(() => []),
+        pending: [...pending.values()], events: events.slice(-100) }));
+      await page.screenshot({ path: join(artifactDir, `failure-${browserType.name()}-${viewport.width}-${process.pid}.png`) }).catch(() => {});
+    }
+    throw error;
   } finally {
+    if (trace && page) await page.context().tracing.stop({ path: join(artifactDir, `trace-${browserType.name()}-${viewport.width}-${process.pid}.zip`) }).catch(() => {});
     await browser.close();
   }
 }
 
 try {
-  await verify(chromium, { width: 1440, height: 900 });
-  await verify(chromium, { width: 390, height: 844 }, devices['Pixel 7']);
-  await verify(webkit, { width: 390, height: 844 }, devices['iPhone 13']);
+  if (engine !== 'webkit') {
+    await verify(chromium, { width: 1440, height: 900 });
+    await verify(chromium, { width: 390, height: 844 }, devices['Pixel 7']);
+  }
+  if (engine !== 'chromium') await verify(webkit, { width: 390, height: 844 }, devices['iPhone 13']);
 } finally {
   await server.close();
 }

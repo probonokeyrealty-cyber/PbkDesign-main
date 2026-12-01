@@ -1,9 +1,21 @@
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { createServer as reservePort } from 'node:net';
 import { chromium, webkit, expect as playwrightExpect } from '@playwright/test';
 import { createTriagePreview, fixtureResponse, sampleApproval, sampleLeads } from './fixtures/faster-triage-fixture.mjs';
 
-const { server, origin } = await createTriagePreview();
+const qaRoot = process.env.PBK_LEAD_WORKFLOW_QA_DIR;
+if (qaRoot && !isAbsolute(qaRoot)) throw Error('PBK_LEAD_WORKFLOW_QA_DIR must be absolute');
+const artifactDir = qaRoot ? join(qaRoot, 'faster-triage') : 'output/faster-triage';
+let qaPort = 0;
+if (qaRoot) {
+  const reservation = reservePort();
+  await new Promise((done, reject) => { reservation.once('error', reject); reservation.listen(0, '127.0.0.1', done); });
+  qaPort = reservation.address().port;
+  await new Promise(done => reservation.close(done));
+}
+const { server, origin } = await createTriagePreview(qaPort, qaRoot ? { cacheDir: join(artifactDir, 'vite-cache') } : {});
 const expect = playwrightExpect.configure({ timeout: 20000 });
 const initialLeads = structuredClone(sampleLeads);
 
@@ -170,8 +182,8 @@ async function verify(type, width) {
       return result;
     });
     assert(loadedFonts.every(count => count > 0), 'PBK display, UI and mono fonts must load from local assets');
-    mkdirSync('output/faster-triage', { recursive: true });
-    await page.screenshot({ path: `output/faster-triage/today-${type.name()}-${width}.png` });
+    mkdirSync(artifactDir, { recursive: true });
+    await page.screenshot({ path: join(artifactDir, `today-${type.name()}-${width}.png`) });
     const sections = page.getByRole('navigation', { name: 'Today sections', exact: true });
     const approvalShortcut = sections.getByRole('link', { name: 'Approvals, 1 pending', exact: true });
     const inboxShortcut = sections.getByRole('link', { name: 'Open inbox', exact: true });
@@ -221,7 +233,7 @@ async function verify(type, width) {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.deepEqual(writes, []); assert.deepEqual(errors, []); assert.deepEqual(foreignTimelineReads, []);
     assert.deepEqual(sampleLeads, initialLeads, 'No saved manual fields, ARV or sold comps changed');
-    await page.screenshot({ path: `output/faster-triage/workspace-${type.name()}-${width}.png` });
+    await page.screenshot({ path: join(artifactDir, `workspace-${type.name()}-${width}.png`) });
     await page.goto(origin + '/inbox', { waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: 'Compose', exact: true }).click();
     const compose = page.getByRole('dialog', { name: 'Compose message', exact: true });

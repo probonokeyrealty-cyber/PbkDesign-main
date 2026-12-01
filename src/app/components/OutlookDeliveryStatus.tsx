@@ -1,33 +1,129 @@
 import { useState, type FormEvent } from 'react';
+import { ArrowUpRight, Check, Clock3, Mail, Search } from 'lucide-react';
+import { CompactPager, getPageSlice } from './CompactPager';
+import '../../styles/communication-activity.css';
 import { normalizeOutlookReceiptUrl, type OutlookDelivery } from '../utils/outlookDelivery.mjs';
 import { confirmOutlookDeliveryRequest, findOutlookDeliveryReceipt } from '../utils/runtimeBridge';
 
 const deliveryCopy: Record<string, [string, string]> = {
-  pending: ['Awaiting approval', 'Ava will send after approval.'],
-  approved: ['Approved', 'Waiting for a provider result.'],
-  dispatching: ['Sending via Outlook', 'Waiting for Outlook to respond.'],
-  accepted: ['Accepted by Outlook', 'Inbox delivery has not been confirmed here.'],
-  delivered: ['Delivered', 'Delivery was confirmed by the provider.'],
+  pending: ['Awaiting approval', 'Review this email before it can be sent.'],
+  approved: ['Approved to send', 'The email has been approved. Sending is still pending.'],
+  dispatching: ['Sending', 'Outlook is processing this email.'],
+  accepted: [
+    'Accepted by Outlook',
+    'Outlook accepted this email for sending. Inbox delivery is still unconfirmed.',
+  ],
+  delivered: ['Delivered', 'Outlook reported that the email was delivered.'],
   recovery: [
-    'Needs reconciliation',
-    'Outlook may have accepted this email. Check Sent Items or message trace before sending again. Ava will not retry automatically.',
+    'Delivery uncertain',
+    'Check the inbox or Outlook Sent Items before sending again. Ava won’t retry this email automatically.',
   ],
   failed: [
-    'Send failed',
-    'Check the Outlook connection and lead email before requesting a new approval.',
+    'Couldn’t send',
+    'Check the recipient’s email address and Outlook connection before trying again.',
   ],
-  unsent: ['Unsent', 'Reconciliation is complete. This email was never sent.'],
-  closed: ['Approval closed', 'This approval did not dispatch an email.'],
+  unsent: ['Unsent', 'The review confirmed this email was never sent.'],
+  closed: ['Approval closed', 'This approval was closed before any email was sent.'],
 };
+
+const EMAIL_PAGE_SIZE = 5;
+const emailFilters = [
+  { label: 'All emails', states: [] },
+  { label: 'Needs attention', states: ['recovery', 'failed'] },
+  { label: 'In progress', states: ['approved', 'dispatching', 'accepted'] },
+  { label: 'Finished', states: ['delivered', 'unsent', 'closed'] },
+];
+
+export function OutlookEmailHistory({ records }: { records: OutlookDelivery[] }) {
+  const [requestedPage, setPage] = useState(0);
+  const [filterIndex, setFilterIndex] = useState(0);
+  const [confirmations, setConfirmations] = useState<Record<string, OutlookDelivery>>({});
+  const history = records.map((record) =>
+    record.confirmation ? record : confirmations[record.id] || record
+  );
+  const filter = emailFilters[filterIndex];
+  const filtered = filter.states.length
+    ? history.filter((record) => filter.states.includes(record.state))
+    : history;
+  const page = Math.min(
+    requestedPage,
+    Math.max(0, Math.ceil(filtered.length / EMAIL_PAGE_SIZE) - 1)
+  );
+
+  return (
+    <section className="pbk-email-history" aria-label="Email history">
+      <header>
+        <Mail size={19} aria-hidden="true" />
+        <div>
+          <h3>Email history</h3>
+          <p>Follow approved emails from sending to delivery.</p>
+        </div>
+      </header>
+      {records.length > 0 && (
+        <div className="pbk-email-filters" role="group" aria-label="Filter email history">
+          {emailFilters.map(({ label }, index) => (
+            <button
+              key={label}
+              type="button"
+              aria-pressed={index === filterIndex}
+              onClick={() => {
+                setFilterIndex(index);
+                setPage(0);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {filtered.length ? (
+        <>
+          <ul className="pbk-email-history-list">
+            {getPageSlice(filtered, page, EMAIL_PAGE_SIZE).map((record) => (
+              <li key={record.id}>
+                <OutlookDeliveryStatus
+                  record={record}
+                  showSubject
+                  showLead
+                  onConfirmed={(result) =>
+                    setConfirmations((current) => ({ ...current, [result.id]: result }))
+                  }
+                />
+              </li>
+            ))}
+          </ul>
+          {filtered.length > EMAIL_PAGE_SIZE && (
+            <CompactPager
+              page={page}
+              total={filtered.length}
+              pageSize={EMAIL_PAGE_SIZE}
+              label="Email history pages"
+              itemLabel="emails"
+              onPageChange={setPage}
+            />
+          )}
+        </>
+      ) : (
+        <p className="pbk-communication-empty">
+          {records.length
+            ? 'No emails match this filter.'
+            : 'Email updates will appear here after a decision is made.'}
+        </p>
+      )}
+    </section>
+  );
+}
 
 export function OutlookDeliveryStatus({
   record,
   showSubject = false,
   showLead = false,
+  onConfirmed,
 }: {
   record: OutlookDelivery | null;
   showSubject?: boolean;
   showLead?: boolean;
+  onConfirmed?: (record: OutlookDelivery) => void;
 }) {
   if (!record) return null;
   return (
@@ -36,6 +132,7 @@ export function OutlookDeliveryStatus({
       record={record}
       showSubject={showSubject}
       showLead={showLead}
+      onConfirmed={onConfirmed}
     />
   );
 }
@@ -44,10 +141,12 @@ function OutlookDeliveryCard({
   record: initial,
   showSubject,
   showLead,
+  onConfirmed,
 }: {
   record: OutlookDelivery;
   showSubject: boolean;
   showLead: boolean;
+  onConfirmed?: (record: OutlookDelivery) => void;
 }) {
   const [confirmed, setConfirmed] = useState<OutlookDelivery | null>(null);
   const [editing, setEditing] = useState(false);
@@ -61,6 +160,14 @@ function OutlookDeliveryCard({
   const record = initial.confirmation ? initial : confirmed || initial;
   const [label, detail] = deliveryCopy[record.state] || deliveryCopy.approved;
   const at = new Date(record.at);
+  const confirmedAt = new Date(record.confirmation?.confirmedAt || '');
+  const tone =
+    record.confirmation || record.state === 'delivered'
+      ? 'success'
+      : ['pending', 'recovery', 'failed'].includes(record.state)
+        ? 'attention'
+        : 'neutral';
+  const StatusIcon = tone === 'success' ? Check : Clock3;
 
   async function lookupReceipt() {
     setSearching(true);
@@ -82,7 +189,11 @@ function OutlookDeliveryCard({
         setEditing(true);
       }
     } catch (cause) {
-      setLookupError(cause instanceof Error ? cause.message : 'Ava could not check the PBK inbox.');
+      setLookupError(
+        cause instanceof Error && /no matching|could not find/i.test(cause.message)
+          ? 'No matching email was found. Check the inbox or add a receipt link.'
+          : 'Couldn’t check the inbox. Try again or add a receipt link.'
+      );
     } finally {
       setSearching(false);
     }
@@ -99,105 +210,116 @@ function OutlookDeliveryCard({
     setSaving(true);
     setError('');
     try {
-      setConfirmed(await confirmOutlookDeliveryRequest(record.id, receiptUrl));
+      const result = await confirmOutlookDeliveryRequest(record.id, receiptUrl);
+      setConfirmed(result);
       setEditing(false);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not save delivery confirmation.');
+      onConfirmed?.(result);
+    } catch {
+      setError('Couldn’t save the confirmation. Check the link and try again.');
     } finally {
       setSaving(false);
     }
   }
 
   return (
-    <div
-      className="mt-2 min-w-0 rounded-md border border-slate-700/70 px-3 py-2 text-xs text-slate-400"
-      data-outlook-delivery={record.state}
-    >
-      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <strong
-          className={
-            record.state === 'recovery' || record.state === 'failed'
-              ? 'text-amber-300'
-              : 'text-slate-100'
-          }
-        >
+    <div className="pbk-outlook-card" data-outlook-delivery={record.state} data-tone={tone}>
+      <div className="pbk-outlook-card-heading">
+        {showSubject && (
+          <strong className="pbk-outlook-subject">{record.subject || 'Outlook email'}</strong>
+        )}
+        <span className="pbk-outlook-status">
+          <StatusIcon size={13} aria-hidden="true" />
           {record.confirmation ? 'Delivery confirmed' : label}
-        </strong>
-        {showSubject && Number.isFinite(at.getTime()) && (
-          <time dateTime={record.at}>
-            {at.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
-          </time>
-        )}
+        </span>
       </div>
-      {showSubject && record.subject && (
-        <p className="mt-1 break-words text-slate-200">{record.subject}</p>
-      )}
-      {showLead && record.leadName && <p className="mt-1 break-words">{record.leadName}</p>}
-      <p className="mt-1">
-        {record.confirmation ? (
-          <>
-            Inbox receipt checked by {record.confirmation.confirmedBy} on{' '}
-            <time dateTime={record.confirmation.confirmedAt}>
-              {new Date(record.confirmation.confirmedAt).toLocaleString()}
+      {((showLead && record.leadName) || (showSubject && Number.isFinite(at.getTime()))) && (
+        <div className="pbk-outlook-meta">
+          {showLead && record.leadName && <span>{record.leadName}</span>}
+          {showSubject && Number.isFinite(at.getTime()) && (
+            <time dateTime={record.at}>
+              {at.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
             </time>
-            .
-          </>
-        ) : (
-          detail
-        )}
+          )}
+        </div>
+      )}
+      <p className="pbk-outlook-description">
+        {record.confirmation ? 'A matching email was found in the receiving inbox.' : detail}
       </p>
       {record.confirmation && (
         <a
           href={record.confirmation.receiptUrl}
           target="_blank"
           rel="noreferrer"
-          className="mt-2 inline-block text-sky-400 underline"
+          className="pbk-outlook-link"
         >
-          Open inbox receipt
+          Open inbox receipt <ArrowUpRight size={14} aria-hidden="true" />
         </a>
       )}
-      {record.receiptId && (
-        <p className="mt-1 break-all font-mono">Outlook receipt {record.receiptId}</p>
+      {(record.confirmation || record.receiptId) && (
+        <details className="pbk-outlook-details">
+          <summary>Receipt details</summary>
+          <dl>
+            {record.confirmation && (
+              <>
+                <dt>Checked by</dt>
+                <dd>{record.confirmation.confirmedBy}</dd>
+                {Number.isFinite(confirmedAt.getTime()) && (
+                  <>
+                    <dt>Checked on</dt>
+                    <dd>
+                      <time dateTime={record.confirmation.confirmedAt}>
+                        {confirmedAt.toLocaleString()}
+                      </time>
+                    </dd>
+                  </>
+                )}
+              </>
+            )}
+            {record.receiptId && (
+              <>
+                <dt>Outlook reference</dt>
+                <dd className="pbk-outlook-reference">{record.receiptId}</dd>
+              </>
+            )}
+          </dl>
+        </details>
       )}
-      {(record.canConfirm || record.state === 'delivered') && !editing && (
-        <div className="mt-2 flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={searching}
-            className="rounded-md border border-slate-600 px-2 py-1 text-sky-400 disabled:opacity-50"
-            onClick={lookupReceipt}
-          >
-            {searching ? 'Checking PBK inbox…' : 'Find inbox receipt'}
-          </button>
-          {record.canConfirm && (
+      {(record.canConfirm || (record.state === 'delivered' && !record.confirmation)) &&
+        !editing && (
+          <div className="pbk-outlook-actions">
             <button
               type="button"
               disabled={searching}
-              className="rounded-md border border-slate-600 px-2 py-1 disabled:opacity-50"
-              onClick={() => setEditing(true)}
+              className="pbk-outlook-button is-primary"
+              onClick={lookupReceipt}
             >
-              Enter receipt link
+              <Search size={15} aria-hidden="true" />
+              {searching ? 'Checking the inbox…' : 'Find inbox receipt'}
             </button>
-          )}
-        </div>
-      )}
+            {record.canConfirm && (
+              <button
+                type="button"
+                disabled={searching}
+                className="pbk-outlook-button"
+                onClick={() => setEditing(true)}
+              >
+                Add receipt link
+              </button>
+            )}
+          </div>
+        )}
       {lookupError && (
-        <p role="alert" className="mt-2 text-amber-300">
+        <p role="alert" className="pbk-outlook-alert">
           {lookupError}
         </p>
       )}
       {foundReceipt && (
-        <p role="status" className="mt-2 text-slate-200">
-          Ava found the matching message in the PBK inbox.
+        <p role="status" className="pbk-outlook-description">
+          Found a matching email in the inbox.
           {!record.confirmation && (
             <>
               {' '}
-              <a
-                href={foundReceipt}
-                target="_blank"
-                rel="noreferrer"
-                className="text-sky-400 underline"
-              >
+              <a href={foundReceipt} target="_blank" rel="noreferrer" className="pbk-outlook-link">
                 Open matching receipt
               </a>
             </>
@@ -205,7 +327,7 @@ function OutlookDeliveryCard({
         </p>
       )}
       {record.canConfirm && editing && (
-        <form className="mt-3 grid gap-2" onSubmit={save}>
+        <form className="pbk-outlook-form" onSubmit={save}>
           <label className="grid gap-1">
             Inbox receipt link
             <input
@@ -224,25 +346,25 @@ function OutlookDeliveryCard({
               checked={matched}
               onChange={(event) => setMatched(event.target.checked)}
             />
-            I checked that the received message matches this email.
+            I checked that the inbox message matches this email.
           </label>
           {error && (
-            <p role="alert" className="text-amber-300">
+            <p role="alert" className="pbk-outlook-alert">
               {error}
             </p>
           )}
-          <div className="flex flex-wrap gap-2">
+          <div className="pbk-outlook-actions">
             <button
               type="submit"
               disabled={saving || !matched}
-              className="rounded-md border border-slate-600 px-2 py-1 text-sky-400 disabled:opacity-50"
+              className="pbk-outlook-button is-primary"
             >
               {saving ? 'Saving…' : 'Save confirmation'}
             </button>
             <button
               type="button"
               disabled={saving}
-              className="px-2 py-1"
+              className="pbk-outlook-button"
               onClick={() => {
                 setEditing(false);
                 setError('');

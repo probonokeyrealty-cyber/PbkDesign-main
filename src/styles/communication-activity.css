@@ -1,0 +1,325 @@
+.pbk-email-history,
+.pbk-outlook-card,
+.pbk-activity-timeline {
+  min-width: 0;
+}
+
+.pbk-email-history {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
+.pbk-email-history > header,
+.pbk-activity-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.pbk-email-history > header > svg,
+.pbk-activity-heading > svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+  color: var(--sky);
+}
+
+.pbk-email-history h3,
+.pbk-activity-heading h2 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 17px;
+  line-height: 1.3;
+}
+
+.pbk-email-history header p,
+.pbk-activity-heading p {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.pbk-email-history-list,
+.pbk-activity-timeline {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pbk-email-history-list > li {
+  min-width: 0;
+}
+
+.pbk-outlook-card {
+  --email-accent: var(--sky);
+  --email-surface: var(--sky-glow);
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-dim);
+  border-inline-start: 3px solid var(--email-accent);
+  border-radius: 9px;
+  background: var(--bg-console);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.pbk-email-history-list .pbk-outlook-card {
+  margin-top: 0;
+}
+
+.pbk-outlook-card[data-tone='attention'] {
+  --email-accent: var(--amber);
+  --email-surface: var(--amber-glow);
+}
+
+.pbk-outlook-card[data-tone='success'] {
+  --email-accent: var(--lime);
+  --email-surface: var(--lime-glow);
+}
+
+.pbk-outlook-card-heading,
+.pbk-outlook-meta,
+.pbk-outlook-actions,
+.pbk-activity-row-meta {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.pbk-outlook-card-heading {
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+.pbk-outlook-subject {
+  flex: 1 1 180px;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+.pbk-outlook-status {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 99px;
+  background: var(--email-surface);
+  color: var(--email-accent);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.pbk-outlook-status svg {
+  flex-shrink: 0;
+}
+
+.pbk-outlook-meta,
+.pbk-activity-row-meta,
+.pbk-outlook-details {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pbk-outlook-description,
+.pbk-outlook-alert,
+.pbk-activity-timeline p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.pbk-outlook-alert {
+  color: var(--amber);
+}
+
+.pbk-outlook-link {
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  align-items: center;
+  gap: 4px;
+  color: var(--sky);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.pbk-outlook-details > summary {
+  width: fit-content;
+  padding: 4px 0;
+  cursor: pointer;
+}
+
+.pbk-outlook-details dl {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 4px 0;
+}
+
+.pbk-outlook-details dd {
+  margin: 0;
+}
+
+.pbk-outlook-reference {
+  font-family: var(--font-mono);
+}
+
+.pbk-outlook-button {
+  display: inline-flex;
+  min-height: 40px;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pbk-outlook-button.is-primary {
+  border-color: var(--sky-dim);
+  background: var(--sky-glow);
+  color: var(--sky);
+}
+
+.pbk-outlook-button:hover:not(:disabled) {
+  border-color: var(--sky);
+}
+
+.pbk-outlook-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.pbk-outlook-button:focus-visible,
+.pbk-outlook-link:focus-visible,
+.pbk-outlook-form input:focus-visible,
+.pbk-outlook-details > summary:focus-visible {
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
+}
+
+.pbk-outlook-form {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.pbk-activity-timeline {
+  gap: 0;
+  padding-inline-start: 7px;
+}
+
+.pbk-activity-timeline .pbk-today-activity-row {
+  position: relative;
+  display: grid;
+  gap: 4px;
+  padding: 5px 0 14px 14px;
+  border-block-start: 0;
+  border-inline-start: 1px solid var(--border);
+}
+
+.pbk-activity-timeline .pbk-today-activity-row::before {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-start: -4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sky);
+  content: '';
+}
+
+.pbk-activity-timeline .pbk-today-activity-row:last-child {
+  padding-bottom: 4px;
+}
+
+.pbk-activity-row-meta {
+  justify-content: space-between;
+}
+
+.pbk-activity-row-meta > span,
+.pbk-today-activity-row > p {
+  color: var(--text-primary);
+}
+
+.pbk-activity-row-meta > span {
+  font-weight: 600;
+}
+
+.pbk-communication-empty {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+@media (max-width: 600px) {
+  .pbk-outlook-button {
+    min-height: 44px;
+  }
+}
+
+.pbk-email-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.pbk-email-filters button {
+  min-height: 40px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pbk-email-filters button:hover,
+.pbk-email-filters button[aria-pressed='true'] {
+  border-color: var(--sky-dim);
+  background: var(--sky-glow);
+  color: var(--sky);
+}
+
+.pbk-email-filters button:focus-visible {
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
+}
+
+.pbk-activity-timeline .pbk-activity-date {
+  margin-bottom: 3px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .pbk-email-filters button {
+    min-height: 44px;
+  }
+}

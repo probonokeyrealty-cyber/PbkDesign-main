@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
   ArrowUpRight,
   Bot,
@@ -13,7 +14,7 @@ import {
 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { DecisionRail, type DecisionProgress } from '../components/DecisionRail';
-import { OutlookDeliveryStatus } from '../components/OutlookDeliveryStatus';
+import { OutlookDeliveryStatus, OutlookEmailHistory } from '../components/OutlookDeliveryStatus';
 import { readOutlookDelivery, type OutlookDelivery } from '../utils/outlookDelivery.mjs';
 import '../../styles/decision-rail.css';
 import { readTodaySectionTarget } from '../utils/avaBrowserCommand.mjs';
@@ -871,7 +872,8 @@ function normalizeIntelligenceStreamItem(
 ): RuntimeRecord {
   return {
     id: item.id || `intelligence-${index}`,
-    actor: item.actor || item.title || 'PBK Agent',
+    actor: item.actor || 'PBK Agent',
+    title: friendlyRuntimeText(item.title),
     text: friendlyRuntimeText(item.text || item.title || 'Agent intelligence event'),
     category: item.category || item.kind || 'INTELLIGENCE',
     source: item.source || 'GET /api/intelligence/stream',
@@ -2057,14 +2059,13 @@ export function CommandCenter() {
         .map(readOutlookDelivery)
         .filter(
           (record): record is OutlookDelivery =>
-            record !== null && record.state !== 'pending' && record.state !== 'closed'
+            record !== null && record.state !== 'pending'
         )
         .sort(
           (left, right) =>
             Number(right.state === 'recovery') - Number(left.state === 'recovery') ||
             right.at.localeCompare(left.at)
-        )
-        .slice(0, 5),
+        ),
     [approvals]
   );
   const visibleAdminTasks = useMemo(
@@ -3351,21 +3352,7 @@ export function CommandCenter() {
                     itemLabel="reviews"
                     onPageChange={setApprovalPage}
                   />
-                  {outlookHistory.length > 0 && (
-                    <section className="mt-4" aria-label="Recent Outlook email approvals">
-                      <h3 className="text-sm font-semibold text-slate-200">
-                        Recent Outlook email approvals
-                      </h3>
-                      {outlookHistory.map((record) => (
-                        <OutlookDeliveryStatus
-                          key={record.id}
-                          record={record}
-                          showSubject
-                          showLead
-                        />
-                      ))}
-                    </section>
-                  )}
+                  <OutlookEmailHistory records={outlookHistory} />
                   <DataSourceCaption
                     endpoint="snapshot.approvals payload + PUT /api/approvals/:id"
                     note="preview uses message/body/text/content/payload/metadata fields"
@@ -3377,48 +3364,68 @@ export function CommandCenter() {
                   className="pbk-panel pbk-today-activity"
                   aria-labelledby="pbk-activity-heading"
                 >
-                  <h2 id="pbk-activity-heading">Recent activity</h2>
-                  <div className="mt-3 space-y-2">
-                    {visibleActivity.map((item, index) => (
-                      <div
-                        key={`${String(item.id || item.at || item.createdAt || 'activity')}-${index}`}
-                        className="pbk-today-activity-row"
-                      >
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="text-xs font-medium text-slate-100">
-                            {String(item.actor || 'System')}
-                          </div>
-                          <div
-                            className="text-[10px] text-slate-500"
-                            title={formatActivityTitle(String(item.at || item.createdAt || ''))}
+                  <header className="pbk-activity-heading">
+                    <Activity size={19} aria-hidden="true" />
+                    <div>
+                      <h2 id="pbk-activity-heading">Recent activity</h2>
+                      <p>See what’s been happening in your workspace.</p>
+                    </div>
+                  </header>
+                  {visibleActivity.length ? (
+                    <ol className="pbk-activity-timeline">
+                      {visibleActivity.map((item, index) => {
+                        const eventTime = String(item.at || item.createdAt || '');
+                        const date = new Date(eventTime);
+                        const category = friendlyRuntimeLabel(item.category || 'Activity');
+                        const rawText = String(item.text || '').trim();
+                        const title = String(item.title || '').trim();
+                        const actor = String(item.actor || '').trim();
+                        const hasDate = Number.isFinite(date.getTime());
+                        const isTechnical = /(?:\/(?:api|invoke|state)\/|\b[a-z0-9]+(?:_[a-z0-9]+){2,}\b|https?:\/\/)/i.test(rawText);
+                        const message = (!isTechnical && rawText !== 'Runtime event' && rawText) ||
+                          (title && title !== rawText ? title : category);
+                        const previous = visibleActivity[index - 1];
+                        const previousDate = new Date(String(previous?.at || previous?.createdAt || ''));
+                        const day = hasDate && date.toDateString() !== previousDate.toDateString()
+                          ? date.toLocaleDateString([], { dateStyle: 'long' })
+                          : '';
+                        return (
+                          <li
+                            key={`${String(item.id || eventTime || 'activity')}-${index}`}
+                            className="pbk-today-activity-row"
                           >
-                            {formatRelative(String(item.at || item.createdAt || ''))}
-                          </div>
-                        </div>
-                        <div
-                          className="mt-2 line-clamp-2 max-w-full text-xs text-slate-300"
-                          title={String(item.text || 'Runtime event')}
-                        >
-                          {String(item.text || 'Runtime event')}
-                        </div>
-                        <div className="mt-1 text-[11px] text-slate-500 uppercase tracking-[0.12em]">
-                          {friendlyRuntimeLabel(item.category || 'INFO')}
-                        </div>
-                      </div>
-                    ))}
-                    {!visibleActivity.length && (
-                      <div className="rounded-xl border border-dashed border-slate-800 px-3 py-4 text-xs text-slate-500">
-                        No activity is on this page yet.
-                      </div>
-                    )}
-                  </div>
-                  <CompactPager
-                    page={activityPage}
-                    total={activityItems.length}
-                    label="Activity feed pages"
-                    itemLabel="events"
-                    onPageChange={setActivityPage}
-                  />
+                            {day && <p className="pbk-activity-date">{day}</p>}
+                            <div className="pbk-activity-row-meta">
+                              <span>{actor || category}</span>
+                              {hasDate && (
+                                <time dateTime={eventTime}>
+                                  {date.toLocaleTimeString([], { timeStyle: 'short' })}
+                                </time>
+                              )}
+                            </div>
+                            <p>{message}</p>
+                            {isTechnical && rawText !== message && (
+                              <details className="pbk-outlook-details">
+                                <summary>Event details</summary>
+                                <p>{rawText}</p>
+                              </details>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  ) : (
+                    <p className="pbk-communication-empty">Updates from your workspace will appear here.</p>
+                  )}
+                  {activityItems.length > OPERATOR_LIST_PAGE_SIZE && (
+                    <CompactPager
+                      page={activityPage}
+                      total={activityItems.length}
+                      label="Activity feed pages"
+                      itemLabel="updates"
+                      onPageChange={setActivityPage}
+                    />
+                  )}
                   <DataSourceCaption
                     endpoint="GET /api/intelligence/stream"
                     note={`${intelligenceStreamSource}; snapshot.activity fallback`}

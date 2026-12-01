@@ -169,7 +169,8 @@ import {
 } from './conversation-projector.mjs';
 import { createLiveConversationProjector, projectTelnyxSmsReceipt } from './conversation-live-projector.mjs';
 import { ensureConversationSchema } from './conversation-schema.mjs';
-import { ensureSetterHandoffSchema, setterHandoffRequest } from './setter-handoffs.mjs';
+import { ensureSetterHandoffSchema, listCalendarHandoffs, setterHandoffRequest } from './setter-handoffs.mjs';
+import { buildCalendarProjection, calendarRange } from './calendar-projection.mjs';
 import { resolveLeadReviewEvidence } from './lead-review-evidence.mjs';
 import { leadEvidenceRequest } from './lead-evidence-capture.mjs';
 import { createConversationStore as createConversationStoreBase } from './conversation-store.mjs';
@@ -75702,6 +75703,41 @@ const server = createServer(async (request, response) => {
           json(response, 503, { ok: false, error: 'Saved lead evidence is temporarily unavailable.' });
         }
       }
+      return;
+    }
+
+    if (pathname === '/api/calendar') {
+      response.setHeader('Cache-Control', 'private, no-store');
+      if (!verifyTeamSessionToken(request.headers['x-pbk-team-token']).ok) {
+        json(response, 401, { ok: false, error: 'Sign in to view the staff Calendar.' });
+        return;
+      }
+      if (request.method !== 'GET') {
+        response.setHeader('Allow', 'GET');
+        json(response, 405, { ok: false, error: 'Calendar is read-only.' });
+        return;
+      }
+      const range = calendarRange(url.searchParams.get('from'), url.searchParams.get('to'));
+      if (!range) {
+        json(response, 400, { ok: false, error: 'Choose a date range of up to 62 days.' });
+        return;
+      }
+      const pool = getPgPool();
+      const practice = pool ? await listCalendarHandoffs(pool, range).catch(() => null) : null;
+      json(response, 200, {
+        ok: true,
+        zone: range.zone,
+        ...buildCalendarProjection({
+          range,
+          appointments: state.appointments,
+          leads: state.leadImports,
+          campaigns: state.campaigns,
+          messages: state.messages,
+          handoffs: practice?.rows.slice(0, 400),
+          practiceAvailable: Boolean(practice),
+          practiceLimited: Boolean(practice && practice.rows.length > 400),
+        }),
+      });
       return;
     }
 

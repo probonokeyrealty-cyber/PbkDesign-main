@@ -271,8 +271,11 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Committed call opt-outs save independently of speech. Staff voice rehearsals
   // require an approved dispatch and keep their receipts outside seller records and learning.
   // Staff price rehearsals assemble transcript fragments and verify recall against the saved turn without writing spoken text to shared diagnostics.
+  // Calendar requires a staff session and serves a range-bounded, read-only schedule.
+  // The split snapshot pilot commits the migration fence and outbox atomically.
+  // Committed DNC and intake reads keep their exact bindings, and approvals preserve optional foreign keys.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '824843513f209886672c56e201582659ac604f5c755be571b012da3f27a06a77');
+    'fe3da20e59b52e4025fc734bdb74a55da49a36b4433fdbfa41dcb912768a93df');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

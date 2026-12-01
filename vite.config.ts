@@ -82,6 +82,7 @@ const shellHistoryPaths = new Set([
   '/dialer/van-nuys-demo',
   '/prospecting',
   '/campaigns',
+  '/calendar',
   '/agent',
   '/agent-console',
   '/ava-chat',

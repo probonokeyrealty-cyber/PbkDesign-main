@@ -14,6 +14,7 @@ const PAGE_LABELS: Record<string, string> = {
   '/deals': 'Deals',
   '/analyzer': 'Analyzer',
   '/inbox': 'Inbox',
+  '/calendar': 'Calendar',
   '/fleet': 'Agent Fleet',
   '/agent-fleet': 'Agent Fleet',
   '/agent': 'Ava Agent',

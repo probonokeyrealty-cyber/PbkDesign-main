@@ -3421,7 +3421,7 @@ export function CommandCenter() {
                     <CompactPager
                       page={activityPage}
                       total={activityItems.length}
-                      label="Recent activity pages"
+                      label="Activity feed pages"
                       itemLabel="updates"
                       onPageChange={setActivityPage}
                     />

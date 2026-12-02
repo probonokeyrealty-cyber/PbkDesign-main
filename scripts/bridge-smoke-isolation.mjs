@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as nodeModule from 'node:module';
-import { getRetentionPostgresLease } from './fixtures/recording-retention-postgres.mjs';
+import { getRegistryPostgresLease, getRetentionPostgresLease } from './fixtures/recording-retention-postgres.mjs';
+import { registryFixturePort, registryPostgresFixtureFlag } from './fixtures/tool-registry-postgres-contract.mjs';
 import { isRetentionStorageRequest, retentionStorageFixtureFlag } from './fixtures/recording-retention-storage-contract.mjs';
 
 const defaultEntry = fileURLToPath(new URL('./openclaw-local-server.mjs', import.meta.url));
@@ -39,11 +40,17 @@ async function reservePortNumber() {
   return port;
 }
 
-export async function startIsolatedBridge({ entry = defaultEntry, args = [], retentionPostgres, retentionStorage,
+export async function startIsolatedBridge({ entry = defaultEntry, args = [], retentionPostgres, retentionStorage, registryPostgres,
   retentionFounderKeyMode, requireRecordingSchema = false, skillManagerSessionFixture = false, startupMs = 15000, lifetimeMs = 240000 } = {}) {
   if (typeof nodeModule.registerHooks !== 'function') throw new Error('Bridge smoke requires Node 22.15+ with synchronous module hooks and permissions');
   const retentionFixture = args.includes(retentionStorageFixtureFlag);
-  const pgTarget = getRetentionPostgresLease(retentionPostgres);
+  const registryFixture = registryPostgres !== undefined;
+  const registryTarget = getRegistryPostgresLease(registryPostgres);
+  if (args.includes(registryPostgresFixtureFlag) || (registryFixture &&
+      (!registryFixturePort(registryTarget) || entry !== defaultEntry || args.length || retentionPostgres !== undefined || retentionStorage !== undefined))) {
+    throw new Error('Tool registry verification requires an owned read-only Postgres fixture');
+  }
+  const pgTarget = registryFixture ? registryTarget : getRetentionPostgresLease(retentionPostgres);
   if ((retentionFixture || retentionPostgres !== undefined || retentionStorage !== undefined) &&
       (!pgTarget || entry !== defaultEntry || args.length !== 1 || args[0] !== retentionStorageFixtureFlag ||
         typeof retentionStorage !== 'function')) throw new Error('Recording retention requires an owned disposable fixture');
@@ -123,7 +130,7 @@ export async function startIsolatedBridge({ entry = defaultEntry, args = [], ret
     }
     child = spawn(process.execPath, [
       '--permission', '--no-experimental-sqlite', '--allow-fs-read=*', `--allow-fs-write=${stateDir}`,
-      '--import', guardEntry, entry, ...args,
+      '--import', guardEntry, entry, ...(registryFixture ? [registryPostgresFixtureFlag] : args),
     ], { cwd: stateDir, env, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
     closed = new Promise(resolve => { child.once('close', resolve); child.once('error', resolve); });
     child.once('exit', invalidate);
@@ -139,7 +146,7 @@ export async function startIsolatedBridge({ entry = defaultEntry, args = [], ret
       let sentPgTarget = false;
       child.on('message', message => {
         if (message?.nonce !== nonce) return;
-        if (message.type === 'smoke-request-postgres' && retentionFixture && !sentPgTarget && !requests.signal.aborted) {
+        if (message.type === 'smoke-request-postgres' && (retentionFixture || registryFixture) && !sentPgTarget && !requests.signal.aborted) {
           sentPgTarget = true;
           child.send({ type: 'smoke-postgres-target', nonce, url: pgTarget }, error => { if (error) reject(error); });
         }

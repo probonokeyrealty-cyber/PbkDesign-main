@@ -9,3 +9,5 @@ ops/browser-research/generated-jobs.json
 *.html
 docker-build.log
 src/app/data/public-zip-housing.json
+# Generated and checked byte-for-byte by scripts/tool-registry-seed.mjs.
+supabase/seeds/tool_registry.seed.json

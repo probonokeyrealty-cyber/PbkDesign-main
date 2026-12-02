@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { isRetentionStorageRequest, retentionStorageBucket, retentionStorageFixtureFlag, retentionStorageOrigin }
   from './fixtures/recording-retention-storage-contract.mjs';
+import { registryFixturePort, registryPostgresFixtureFlag } from './fixtures/tool-registry-postgres-contract.mjs';
 
 const root = process.env.PBK_OPENCLAW_STATE_DIR;
 const nonce = process.env.PBK_SMOKE_ISOLATION_NONCE;
@@ -108,10 +109,11 @@ nodeModule.registerHooks({
 
 const args = process.argv.slice(2);
 const retentionFixture = args.includes(retentionStorageFixtureFlag);
-if (retentionFixture) {
+const registryFixture = args.includes(registryPostgresFixtureFlag);
+if (retentionFixture || registryFixture) {
   const entry = fileURLToPath(new URL('./openclaw-local-server.mjs', import.meta.url));
-  if (process.argv[1] !== entry || args.length !== 1 || !process.env.PBK_TEAM_PASSCODE) {
-    throw new Error('Recording retention requires the isolated bridge entrypoint');
+  if (process.argv[1] !== entry || args.length !== 1 || (retentionFixture && !process.env.PBK_TEAM_PASSCODE)) {
+    throw new Error('Postgres fixtures require the isolated bridge entrypoint');
   }
   const pgTarget = await new Promise((resolve, reject) => {
     process.once('message', message => {
@@ -122,8 +124,8 @@ if (retentionFixture) {
     process.send({ type: 'smoke-request-postgres', nonce }, error => { if (error) reject(error); });
   });
   const match = /^postgresql:\/\/(pbk_retention_[a-f0-9]{32}):[a-f0-9]{64}@127\.0\.0\.1:([1-9][0-9]{0,4})\/\1$/.exec(pgTarget ?? '');
-  const port = Number(match?.[2]);
-  if (!match || match[0] !== pgTarget || port > 65535 || port === Number(process.env.PBK_OPENCLAW_PORT)) {
+  const port = registryFixture ? registryFixturePort(pgTarget) : match?.[0] === pgTarget ? Number(match?.[2]) : null;
+  if (!port || port > 65535 || port === Number(process.env.PBK_OPENCLAW_PORT)) {
     throw new Error('Invalid disposable Postgres smoke configuration');
   }
   // Only the real, non-TLS pg connection's synchronous connect call may use this socket.
@@ -146,6 +148,10 @@ if (retentionFixture) {
     }
   };
   process.env.DATABASE_URL = pgTarget;
+  if (registryFixture) {
+    process.env.PBK_AGENT_REGISTRY_HEALTH_ENABLED = 'false';
+    process.env.PBK_EMOTIONAL_LEARNING_AUTO_IMPROVE = 'false';
+  }
 }
 
 if (retentionFixture) {

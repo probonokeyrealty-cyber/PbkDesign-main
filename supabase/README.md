@@ -31,6 +31,49 @@ Apply migrations:
 - Applied files and SHA-256 checksums are tracked in `public.pbk_schema_migrations`.
 - The runner uses an advisory lock and bounded lock/statement timeouts.
 
+Advisory tool registry:
+
+- `20261201150000_pbk_advisory_tool_registry.sql` creates the private
+  `pbk_governance` schema for the registry and verified forwarding aliases.
+  The migration and separate seed are not part of bridge startup.
+- `seeds/pbk_advisory_tool_registry.sql` is an insert-only inventory snapshot.
+  Existing reviews are not overwritten on reruns. Updates to reviewed rows
+  require an explicit later change, not a seed replay.
+- `advertised` records the bridge's published list; `implemented` records a
+  same-name bridge handler or MCP registration. Neither is a permission check.
+  Proposed tiers are independent of any bridge-declared risk and approval
+  fields. A null tier needs review. MCP schema entries reference Zod source
+  and fingerprint the declaration; they are not compiled JSON Schema.
+- Run `node --test scripts/tool-registry-seed.node-test.mjs` for local-only
+  validation. To regenerate after source changes, run
+  `node scripts/tool-registry-seed.mjs --write` and review the SQL diff.
+  Neither command connects to a database service or modifies approvals.
+- The bridge compares its advertised list against the database only on
+  `GET /api/tools/registry-parity` with the direct bridge bearer. It returns
+  `match` or `drift` (HTTP 200), or `unavailable` (HTTP 503) when Postgres or
+  the private registry cannot be read. `GET /api/tools` never reads this
+  registry and is still the catalog of record.
+- No runtime grants are added automatically. For a non-owner bridge DB role,
+  the diagnostic requires schema `USAGE`, column `SELECT` on
+  `surface, name, advertised, implemented` in `pbk_governance.tool_registry`,
+  and a SELECT RLS policy limited to `surface = 'bridge' AND advertised`.
+  Do not grant access to browser/Data API roles. The diagnostic does not read
+  approval metadata or alter dispatch, approvals, or startup.
+- `seeds/tool_registry.seed.json` is the checked-in advisory contract snapshot,
+  including the exact unadvertised tool list and verified alias targets.
+  Regenerating the SQL seed also regenerates this file. An exclusion means
+  the catalog does not advertise it; it does not imply deprecation or denial.
+- Run `node --test scripts/bridge-tool-registry-postgres.node-test.mjs` with
+  Docker running and `pgvector/pgvector:0.8.7-pg17` cached. The test compares
+  order-independent hashes of the seed snapshot, source declarations, and
+  persisted metadata, then checks HTTP parity using an isolated read-only
+  login. It does not prove live policy enforcement or infer missing bridge
+  input schemas. The existing MCP Zod descriptors remain source fingerprints.
+- PR verification uploads run-scoped, hash-linked `registry.parity_checked`
+  evidence, including both hashes, actor, timestamp, and exact exclusions.
+  It does not write a production audit ledger or add rights to the parity
+  endpoint. The test-only login and its database are destroyed after the run.
+
 Recording retention rollout:
 
 - Before releasing the updated bridge, apply `20261120016000_pbk_recording_retention_approvals.sql` to the canonical Render Postgres with the migration runner. The Render bridge verifies the schema and runtime-role access before opening its listener; it does not apply migrations on startup.

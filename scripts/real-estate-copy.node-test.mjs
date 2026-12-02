@@ -9,6 +9,7 @@ const compiled = await build({
   stdin: {
     contents: `export { PbkDataSource } from './src/components/pbk/index.tsx';
       export { Sidebar, SHELL_NAV_ITEMS } from './src/app/shell/Sidebar.tsx';
+      export { leadSmartLists, readLeadSmartList, matchesLeadSmartList } from './src/app/utils/leadSmartLists.ts';
       export { createElement } from 'react';
       export { renderToStaticMarkup } from 'react-dom/server';
       export { StaticRouter } from 'react-router';`,
@@ -21,7 +22,8 @@ const compiled = await build({
 const require = createRequire(import.meta.url);
 const module = { exports: {} };
 new Function('require', 'module', 'exports', compiled.outputFiles[0].text)(require, module, module.exports);
-const { PbkDataSource, SHELL_NAV_ITEMS, Sidebar, createElement: h, renderToStaticMarkup: render, StaticRouter } = module.exports;
+const { PbkDataSource, SHELL_NAV_ITEMS, Sidebar, leadSmartLists, readLeadSmartList, matchesLeadSmartList,
+  createElement: h, renderToStaticMarkup: render, StaticRouter } = module.exports;
 
 test('business navigation keeps existing destinations and allows AI agents', () => {
   for (const [to, label] of [['/fleet', 'AI agents'], ['/memory', 'Team knowledge'], ['/skills', 'Playbooks']]) {
@@ -46,6 +48,32 @@ test('source evidence is available in a closed native disclosure, not a success 
   const inline = render(h(PbkDataSource, { endpoint: 'GET /fixture', status: 'ships', disclosure: false }));
   assert.match(inline, /^<div/);
   assert.doesNotMatch(inline, /<details/);
+});
+
+test('plain-language restoration retains audience and Ava filters without rewriting lead records', () => {
+  const realtor = {
+    id: 'fixture-row', leadId: 'fixture-canonical', participantRole: 'real_estate_agent',
+    seller: { relationshipToProperty: 'Owner' }, assignment: { assignedAgent: 'Ava' },
+  };
+  const investor = {
+    id: 'fixture-other', leadId: 'fixture-other', participantRole: 'investor', tags: ['JV partner'],
+    assignment: { assignedAgent: 'Fixture Team' },
+  };
+  const before = structuredClone([realtor, investor]);
+  assert.deepEqual(leadSmartLists.map(([id]) => id), ['all', 'realtors', 'investors', 'ava', 'jv-partners', 'homeowners']);
+  for (const [list, match] of [['realtors', realtor], ['investors', investor], ['ava', realtor],
+    ['jv-partners', investor], ['homeowners', realtor]]) {
+    assert.equal(readLeadSmartList(list), list);
+    assert.equal(matchesLeadSmartList(match, list), true, list);
+    assert.equal(matchesLeadSmartList(match === realtor ? investor : realtor, list), false, list);
+  }
+  assert.equal(readLeadSmartList('unknown'), 'all');
+  assert.equal(matchesLeadSmartList(realtor, 'all'), true);
+  assert.deepEqual([realtor, investor], before);
+  const leads = read('src/app/routes/Leads.tsx');
+  assert.match(leads, /aria-labelledby="pbk-leads-smart-lists-label"/);
+  assert.match(leads, /aria-label="Lead readiness"/);
+  assert.match(leads, /\['all', 'Any status'\]/);
 });
 
 test('lead and Inbox wording speaks to the team without changing identity or call evidence', () => {

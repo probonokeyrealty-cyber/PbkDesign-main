@@ -155,7 +155,7 @@ try {
       await expect(pager).toContainText('Page 1 of 2');
       await roster.getByRole('button', { name: 'Hot 80+', exact: true }).click();
       await expect(pager).toContainText('Page 1 of 1');
-      await roster.getByRole('button', { name: 'All', exact: true }).click();
+      await roster.getByRole('button', { name: 'Any status', exact: true }).click();
       await previewButton('Sample Partial').click();
       await expect(group('sample-partial', true)).toContainText('Saved Setter');
       await expect(group('sample-partial')).toContainText('Saved Setter');

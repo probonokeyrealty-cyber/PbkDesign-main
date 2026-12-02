@@ -9,6 +9,7 @@ on:
       - 'index.shell.html'
       - 'vite.config.ts'
       - 'scripts/command-center-polish*'
+      - 'scripts/real-estate-copy*'
       - 'scripts/fixtures/command-center-polish-preview.mjs'
       - 'scripts/fixtures/faster-triage-fixture.mjs'
       - '.github/workflows/command-center-polish-verify.yml'
@@ -46,5 +47,7 @@ jobs:
         run: npx playwright install --with-deps chromium webkit
       - name: Run sample-only desktop and mobile regressions
         run: node --test scripts/command-center-polish-browser.node-test.mjs
+      - name: Verify business wording and Smart Lists together on desktop and mobile
+        run: node scripts/real-estate-copy-browser-smoke.mjs --build=dist
       - name: Verify isolated Inbox draft recovery on desktop and mobile
         run: node scripts/conversation-draft-recovery-browser-smoke.mjs --build=dist

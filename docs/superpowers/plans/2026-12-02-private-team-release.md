@@ -34,3 +34,25 @@ or external records. Plain labels do not make third-party services PBK-owned.
   fields/storage. Leave the earlier encrypted backup unchanged.
 - [ ] Rerun the completed checks after the final presentation fixes. The fresh
   backup is ignored local data, not a PR artifact or permission to send drafts.
+
+## Forward Integration After The Smart Lists Release
+
+The live main release `fcaa9fe9` includes Smart Lists but not this branch's
+business wording. Integrate that main revision into the release branch rather
+than replacing main's newer Leads implementation with an older snapshot.
+
+- [x] Retain the Smart Lists implementation, exact-record routing, saved next
+  steps, and existing approval boundaries. No bridge or function edits.
+- [x] Add a regression covering audience/Ava filters alongside business wording,
+  and run the combined check in the existing desktop/mobile CI workflow.
+- [x] Verify the old main navigation fails the wording contract; the integrated
+  version passes 36 focused tests, typecheck, lint, and a separate local build.
+- [x] Verify compiled Chromium desktop and WebKit 390px/320px wording/Smart List
+  checks, plus isolated exact-record workflow checks, without business writes.
+- [ ] Finish the unchanged full unit suite and independent final review.
+- [x] Founder approved publishing the combined release after verification,
+  including the release-branch commit/push. PR #188 remains draft and unmerged;
+  keep the staff site private and locked. Publication still waits for checks.
+
+The local preview uses synthetic records and blocks business writes. Draft
+backups, original browser tabs, live cache, and saved lead records are untouched.

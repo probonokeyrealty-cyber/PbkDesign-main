@@ -2,6 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { readLeadQueueReturn, type LeadQueueReturn } from '../utils/leadQueueReturn';
 import { formatLeadReference, resolveLeadWorkflowDisplay } from '../utils/leadTriage';
+import {
+  leadSmartLists,
+  matchesLeadSmartList,
+  readLeadSmartList,
+  type LeadSmartList,
+} from '../utils/leadSmartLists';
 import { readAvaLeadSearch } from '../utils/avaBrowserCommand.mjs';
 import {
   AlertCircle,
@@ -1233,6 +1239,7 @@ export function Leads() {
   const rosterListRef = useRef<HTMLDivElement>(null);
   const initialFilters = useRef(true);
   const [searchParams, setSearchParams] = useSearchParams();
+  const smartList = readLeadSmartList(searchParams.get('smartList'));
   const previousUrlSearch = useRef(searchParams.get('search'));
   const snapshotLeads = useMemo(
     () => (Array.isArray(snapshot?.leadImports) ? (snapshot.leadImports as BridgeRecord[]) : []),
@@ -1326,9 +1333,25 @@ export function Leads() {
   const isLeadActionBusy = saving || Boolean(leadActionPending);
   const leads = useMemo(() => leadRoster ?? snapshotLeads, [leadRoster, snapshotLeads]);
 
+  const selectSmartList = (list: LeadSmartList) => {
+    if (list === smartList) return;
+    setSearchParams(
+      (params) => {
+        const next = new URLSearchParams(params);
+        if (list === 'all') next.delete('smartList');
+        else next.set('smartList', list);
+        return next;
+      },
+      { replace: true, preventScrollReset: true }
+    );
+  };
+
   const selectedLead = useMemo(
-    () => leads.find((lead) => getLeadId(lead) === selectedLeadId) || null,
-    [leads, selectedLeadId]
+    () =>
+      leads.find(
+        (lead) => getLeadId(lead) === selectedLeadId && matchesLeadSmartList(lead, smartList)
+      ) || null,
+    [leads, selectedLeadId, smartList]
   );
   useEffect(() => {
     selectedLeadRef.current = selectedLead || null;
@@ -1351,13 +1374,13 @@ export function Leads() {
           .join(' ')
           .toLowerCase()
           .includes(needle);
-      if (!matchesQuery) return false;
+      if (!matchesQuery || !matchesLeadSmartList(lead, smartList)) return false;
       if (leadFilter === 'hot') return getLeadScore(lead) >= 80;
       if (leadFilter === 'callable') return isCallablePhone(getLeadPhone(lead));
       if (leadFilter === 'contract') return isValidEmail(getLeadEmail(lead));
       return true;
     });
-  }, [leadFilter, leadQuery, leads]);
+  }, [leadFilter, leadQuery, leads, smartList]);
   const visibleLeads = useMemo(
     () => getPageSlice(filteredLeads, leadPage, OPERATOR_LIST_PAGE_SIZE),
     [filteredLeads, leadPage]
@@ -1404,11 +1427,13 @@ export function Leads() {
     } else if (requestedSearch && leads.length && !restoredQueue?.queue) {
       if (leadQuery !== requestedSearch) return;
       const needle = requestedSearch.toLowerCase();
-      const match = leads.find((lead) =>
-        [getSellerName(lead), getLeadAddress(lead), getLeadPhone(lead), getLeadEmail(lead)]
-          .join(' ')
-          .toLowerCase()
-          .includes(needle)
+      const match = leads.find(
+        (lead) =>
+          matchesLeadSmartList(lead, smartList) &&
+          [getSellerName(lead), getLeadAddress(lead), getLeadPhone(lead), getLeadEmail(lead)]
+            .join(' ')
+            .toLowerCase()
+            .includes(needle)
       );
       if (match) setSelectedLeadId(getLeadId(match));
     }
@@ -1429,7 +1454,16 @@ export function Leads() {
         { replace: true }
       );
     }
-  }, [leads, navigate, searchParams, setSearchParams, location.state, restoredQueue, leadQuery]);
+  }, [
+    leads,
+    navigate,
+    searchParams,
+    setSearchParams,
+    location.state,
+    restoredQueue,
+    leadQuery,
+    smartList,
+  ]);
 
   useEffect(() => {
     if (initialFilters.current) {
@@ -1437,7 +1471,7 @@ export function Leads() {
       return;
     }
     setLeadPage(0);
-  }, [leadFilter, leadQuery]);
+  }, [leadFilter, leadQuery, smartList]);
 
   useEffect(() => {
     if (restorePending.current && leadRosterStatus !== 'ready' && leadRosterStatus !== 'error')
@@ -2140,6 +2174,26 @@ export function Leads() {
           onPageChange={setLeadPage}
         >
           <div className="pbk-leads-roster-tools">
+            <div className="pbk-leads-audience-picker">
+              <span id="pbk-leads-smart-lists-label">Smart Lists</span>
+              <div
+                className="pbk-leads-smart-filters pbk-leads-audiences"
+                role="group"
+                aria-labelledby="pbk-leads-smart-lists-label"
+              >
+                {leadSmartLists.map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={smartList === value ? 'active' : ''}
+                    aria-pressed={smartList === value}
+                    onClick={() => selectSmartList(value)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <label className="pbk-leads-search">
               <Search size={15} aria-hidden="true" />
               <span className="sr-only">Search leads</span>
@@ -2159,9 +2213,9 @@ export function Leads() {
                 </button>
               )}
             </label>
-            <div className="pbk-leads-smart-filters" aria-label="Lead filters">
+            <div className="pbk-leads-smart-filters" role="group" aria-label="Lead readiness">
               {[
-                ['all', 'All'],
+                ['all', 'Any status'],
                 ['hot', 'Hot 80+'],
                 ['callable', 'Callable'],
                 ['contract', 'Contract ready'],

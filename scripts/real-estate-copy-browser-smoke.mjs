@@ -9,10 +9,11 @@ mkdirSync(artifacts, { recursive: true });
 const expect = baseExpect.configure({ timeout: 20_000 });
 const selectedEngine = process.argv.find(arg => arg.startsWith('--engine='))?.split('=')[1] || 'all';
 assert(['all', 'chromium', 'webkit'].includes(selectedEngine), 'Unknown browser engine');
-const built = process.argv.includes('--built');
+const buildArgument = process.argv.find(arg => arg.startsWith('--build='));
+const built = process.argv.includes('--built') || Boolean(buildArgument);
 const server = built ? await preview({
   envDir: artifacts,
-  build: { outDir: resolve('.pbk-local/real-estate-copy-build') },
+  build: { outDir: resolve(buildArgument?.slice('--build='.length) || '.pbk-local/real-estate-copy-build') },
   preview: { host: '127.0.0.1', port: 0 },
 }) : await createServer({
   envDir: artifacts,
@@ -33,7 +34,8 @@ const lead = {
   id: 'wording-fixture', leadId: 'wording-fixture',
   seller: { name: 'Fixture Seller', email: 'seller@example.invalid' },
   property: { address: '123 Fixture Avenue', city: 'Example City', state: 'CA', zip: '90210' },
-  assignment: { stage: 'new' }, compliance: { dncStatus: 'blocked', tcpaConsent: 'unknown' },
+  participantRole: 'investor',
+  assignment: { stage: 'new', assignedAgent: 'Ava' }, compliance: { dncStatus: 'blocked', tcpaConsent: 'unknown' },
   bant: { nextStep: 'Confirm the closing date' },
 };
 const protectedValues = {
@@ -78,6 +80,23 @@ async function verify(engine, viewport, device = {}) {
       }
       return route.continue();
     });
+    await page.goto(`${origin}/leads`, { waitUntil: 'domcontentloaded' });
+    const roster = page.getByRole('region', { name: 'Seller roster', exact: true });
+    const smartLists = roster.getByRole('group', { name: 'Smart Lists', exact: true });
+    const seller = roster.getByRole('button', { name: /^Preview lead Fixture Seller/ });
+    await expect(seller).toBeVisible();
+    for (const [label, matches] of [['Realtors', false], ['Investors', true], ['Ava', true],
+      ['JV Partners', false], ['Homeowners', false], ['All', true]]) {
+      const toggle = smartLists.getByRole('button', { name: label, exact: true });
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+      if (matches) await expect(seller).toBeVisible();
+      else await expect(seller).toHaveCount(0);
+    }
+    await expect(page).not.toHaveURL(/smartList=/);
+    await expect(roster.getByRole('group', { name: 'Lead readiness', exact: true })
+      .getByRole('button', { name: 'Any status', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'No Smart List overflow');
     await page.goto(`${origin}/leads/wording-fixture`, { waitUntil: 'domcontentloaded' });
     await expect(page.getByRole('heading', { name: 'Fixture Seller', exact: true })).toBeVisible();
     await expect(page.locator('.pbk-shell-release details > span')).toBeHidden();

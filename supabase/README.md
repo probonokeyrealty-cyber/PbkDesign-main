@@ -48,6 +48,17 @@ Advisory tool registry:
   validation. To regenerate after source changes, run
   `node scripts/tool-registry-seed.mjs --write` and review the SQL diff.
   Neither command connects to a database service or modifies approvals.
+- The bridge compares its advertised list against the database only on
+  `GET /api/tools/registry-parity` with the direct bridge bearer. It returns
+  `match` or `drift` (HTTP 200), or `unavailable` (HTTP 503) when Postgres or
+  the private registry cannot be read. `GET /api/tools` never reads this
+  registry and is still the catalog of record.
+- No runtime grants are added automatically. For a non-owner bridge DB role,
+  the diagnostic requires schema `USAGE`, column `SELECT` on
+  `surface, name, advertised, implemented` in `pbk_governance.tool_registry`,
+  and a SELECT RLS policy limited to `surface = 'bridge' AND advertised`.
+  Do not grant access to browser/Data API roles. The diagnostic does not read
+  approval metadata or alter dispatch, approvals, or startup.
 
 Recording retention rollout:
 

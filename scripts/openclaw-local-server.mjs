@@ -48,6 +48,7 @@ import { isRetryablePostgresSnapshotError, writePostgresStateSnapshot } from './
 import { buildRexLeadImportEvent, drainRexLeadImportEvent, ensureRexLeadImportEventSchema, getRexLeadImportHour } from './rex-lead-import-events.mjs';
 import { createProviderActionBinding, hashProviderActionContext, validateProviderActionAuthorization, validateNegotiationApproval } from './provider-action-authorization.mjs';
 import { authorizeQualificationRequest, executeReleaseQualification, isDirectQualificationFounder, readReleaseQualification } from './release-qualification.mjs';
+import { readToolRegistryParity } from './bridge-tool-registry.mjs';
 import {
   checkRecordingRetentionDecision, claimRecordingRetentionFounderDecision, eligibleDurableRecording,
   handleRecordingRetentionRequest, hasUntypedRecordingPointer, isRecordingRetentionApproval,
@@ -76036,6 +76037,17 @@ const server = createServer(async (request, response) => {
         200,
         buildFounderWorkQueueSnapshot({ limit: url.searchParams.get('limit') || 8 })
       );
+      return;
+    }
+
+    if (request.method === 'GET' && pathname === '/api/tools/registry-parity') {
+      response.setHeader('Cache-Control', 'no-store');
+      if (!isDirectQualificationFounder(request.headers, BRIDGE_API_KEY)) {
+        json(response, 403, { ok: false, result: 'registry_parity_direct_auth_required' });
+        return;
+      }
+      const parity = await readToolRegistryParity(getPgPool(), TOOL_NAMES);
+      json(response, parity.status === 'unavailable' ? 503 : 200, parity);
       return;
     }
 

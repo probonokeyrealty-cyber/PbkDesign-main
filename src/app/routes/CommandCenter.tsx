@@ -20,7 +20,7 @@ import { readOutlookDelivery, type OutlookDelivery } from '../utils/outlookDeliv
 import '../../styles/decision-rail.css';
 import { readTodaySectionTarget } from '../utils/avaBrowserCommand.mjs';
 import { readLeadQueueReturn } from '../utils/leadQueueReturn';
-import { resolveTriageLead } from '../utils/leadTriage';
+import { formatLeadReference, resolveTriageLead } from '../utils/leadTriage';
 import '../../styles/faster-triage.css';
 import '../../styles/today-desk-lanes.css';
 import { CallFloorPanel } from '../components/CallFloorPanel';
@@ -35,6 +35,7 @@ import { PbkDataSource, PbkPanel, PbkPulseDot } from '../../components/pbk/index
 import {
   controlRuntimeCall,
   fetchBridgeConnectionRequest,
+  fetchConversationsRequest,
   fetchLiveCallStatusRequest,
   fetchLeadsRequest,
   fetchFounderWorkQueueRequest,
@@ -502,7 +503,7 @@ type TodayQueueRow = {
 type MissionQuickAction = {
   label: string;
   description: string;
-  count: string;
+  count?: string;
   tone: 'sky' | 'lime' | 'amber';
   targetPath: string;
   icon: typeof AlertCircle;
@@ -1834,7 +1835,7 @@ function FounderBattlefield({
             const reason = item.reason !== lead?.nextStep.text ? item.reason : '';
             const action = destination
               ? lead
-                ? 'Open workspace'
+                ? 'Open lead'
                 : item.cta
               : item.recordKind === 'lead'
                 ? 'Lead unavailable'
@@ -1867,8 +1868,8 @@ function FounderBattlefield({
                     <span className="pbk-bf-chip-body">{item.body}</span>
                   </span>
                   {lead && (
-                    <code className="pbk-triage-lead-id" data-triage-lead-id={lead.leadId}>
-                      {lead.leadId}
+                    <code className="pbk-triage-lead-id" data-triage-lead-id={lead.leadId} title={lead.leadId}>
+                      {formatLeadReference(lead.leadId)}
                     </code>
                   )}
                   {reason && <span className="pbk-bf-reason">{reason}</span>}
@@ -1931,6 +1932,28 @@ export function CommandCenter() {
   const { snapshot, tooling, loading, error, refresh } = useRuntimeSnapshot(5000, true, {
     includeDiagnostics: true,
   });
+  const [unreadReplies, setUnreadReplies] = useState<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const readUnreadReplies = async () => {
+      setUnreadReplies(null);
+      try {
+        const page = await fetchConversationsRequest({ unread: true, archived: false, limit: 100 });
+        // A single complete page can verify the total without walking a changing cursor.
+        if (!active || page.ok !== true || page.nextCursor !== null || !Array.isArray(page.items)) return;
+        const counts = page.items.map((thread) => thread.unreadCount);
+        if (!counts.every((count): count is number => typeof count === 'number' && Number.isSafeInteger(count) && count > 0)) return;
+        const total = counts.reduce((sum, count) => sum + count, 0);
+        if (Number.isSafeInteger(total)) setUnreadReplies(total);
+      } catch {
+        // The Inbox link remains useful while its unread count is unavailable.
+      }
+    };
+    void readUnreadReplies();
+    const interval = window.setInterval(() => void readUnreadReplies(), 60_000);
+    return () => { active = false; window.clearInterval(interval); };
+  }, []);
   const [actionStatus, setActionStatus] = useState<ActionStatus | null>(null);
   const [pendingAction, setPendingAction] = useState('');
   const [webSearchProbeFailed, setWebSearchProbeFailed] = useState(false);
@@ -2638,12 +2661,6 @@ export function CommandCenter() {
   }
   const isLoadingStart = queueIsLoading && !reviewableApprovalCount && !hasAvailableWork;
   const pendingAdminCount = adminTasks.filter((item) => item.status === 'pending').length;
-  const unreadMessageCount = messages.filter((message) => {
-    const status = String(message.status || '').toLowerCase();
-    return (
-      Boolean(message.unread || message.isUnread) || /unread|received|inbound|reply/.test(status)
-    );
-  }).length;
   const missionQuickActions: MissionQuickAction[] = [
     {
       label: 'Ask Ava',
@@ -2670,15 +2687,15 @@ export function CommandCenter() {
       icon: MapPin,
     },
     {
-      label: 'Reply inbox',
+      label: 'Open Inbox',
       description: 'Handle seller replies, scheduled sends, and conversations.',
-      count: `${unreadMessageCount || messages.length}`,
-      tone: unreadMessageCount ? 'amber' : 'sky',
+      count: unreadReplies ? String(unreadReplies) : undefined,
+      tone: unreadReplies ? 'amber' : 'sky',
       targetPath: '/inbox',
       icon: InboxIcon,
     },
     {
-      label: 'Review decisions',
+      label: 'Review approvals',
       description: 'Messages, contracts, and other requests.',
       count: approvalsAvailable ? `${pendingApprovalCount}` : '—',
       tone: pendingApprovalCount + pendingAdminCount ? 'amber' : 'sky',
@@ -2762,15 +2779,24 @@ export function CommandCenter() {
     )
       return;
     const frame = requestAnimationFrame(() => {
-      const target = Array.from(
-        document.querySelectorAll<HTMLButtonElement>('[data-today-queue-id]')
-      ).find((node) => node.dataset.todayQueueId === returnContext.leadId);
-      target?.focus({ preventScroll: true });
-      window.scrollTo(0, returnContext.scrollY);
+      const target = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-today-queue-id]'))
+        .find(node => node.dataset.todayQueueId === returnContext.leadId && !node.disabled);
+      const scrollPanel = document.querySelector<HTMLElement>('.pbk-shell-content');
+      if (scrollPanel) scrollPanel.scrollTop = returnContext.scrollY;
+      else window.scrollTo(0, returnContext.scrollY);
       if (target) {
+        target.focus({ preventScroll: true });
         const bounds = target.getBoundingClientRect();
-        if (bounds.top < 80 || bounds.bottom > window.innerHeight - 80)
-          target.scrollIntoView({ block: 'center' });
+        const top = scrollPanel?.getBoundingClientRect().top ?? 0;
+        const bottom = document.querySelector<HTMLElement>('.pbk-mobile-shell-nav:not([hidden])');
+        const visibleBottom = bottom?.getClientRects().length ? bottom.getBoundingClientRect().top : window.innerHeight;
+        if (bounds.top < top || bounds.bottom > visibleBottom) target.scrollIntoView({ block: 'center' });
+      } else {
+        const heading = document.getElementById('battlefield-title');
+        if (heading) {
+          heading.tabIndex = -1;
+          heading.focus();
+        }
       }
       restoredReturn.current = true;
     });
@@ -2803,6 +2829,7 @@ export function CommandCenter() {
       focusTodaySection(item.targetPath.slice(1));
       return;
     }
+    const scrollY = document.querySelector('.pbk-shell-content')?.scrollTop ?? window.scrollY;
     navigate(
       item.targetPath,
       /^\/leads(?:\/|\?)/.test(item.targetPath)
@@ -2811,7 +2838,7 @@ export function CommandCenter() {
               leadReturn: {
                 path: location.pathname,
                 search: location.search,
-                scrollY: window.scrollY,
+                scrollY,
                 leadId: item.id,
               },
             },
@@ -3092,11 +3119,14 @@ export function CommandCenter() {
                   Today.
                 </h1>
                 <p>
-                  {approvalsAvailable
-                    ? `${pendingApprovalCount} awaiting approval · ${unreadMessageCount} replies waiting`
-                    : loading
-                      ? 'Updating the workspace'
-                      : 'Approval status unavailable'}
+                  {[
+                    approvalsAvailable
+                      ? `${pendingApprovalCount} awaiting approval`
+                      : loading
+                        ? 'Updating the workspace'
+                        : 'Approval status unavailable',
+                    unreadReplies !== null && `${unreadReplies} ${unreadReplies === 1 ? 'reply' : 'replies'} waiting`,
+                  ].filter(Boolean).join(' · ')}
                 </p>
               </div>
               <div className="pbk-hero-sync" aria-live="polite">
@@ -3528,7 +3558,14 @@ export function CommandCenter() {
                   <strong>{action.label}</strong>
                   <small>{action.description}</small>
                 </span>
-                <span className="pbk-mission-action-count">{action.count}</span>
+                {action.count && (
+                  <span
+                    className="pbk-mission-action-count"
+                    aria-label={action.targetPath === '/inbox' ? `${action.count} unread` : undefined}
+                  >
+                    {action.count}
+                  </span>
+                )}
               </button>
             );
           })}

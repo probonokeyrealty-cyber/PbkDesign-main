@@ -6,6 +6,10 @@ export type StoredNextStep = {
   text: string;
 };
 
+export function formatLeadReference(id: string) {
+  return id.length > 24 ? `${id.slice(0, 10)}…${id.slice(-10)}` : id;
+}
+
 function record(value: unknown): RecordValue {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as RecordValue : {};

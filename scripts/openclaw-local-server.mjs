@@ -84225,7 +84225,9 @@ const server = createServer(async (request, response) => {
           return;
         }
         if (highLevelTasksOnly && !reviewOnly && consultationId === null) {
-          json(response, 200, { ok: true, taskReview: await readHighLevelLeadTasks(leadId) });
+          json(response, 200, { ok: true, taskReview: await readHighLevelLeadTasks(leadId, {
+            opportunityLink: exactLead.ghlPipeline,
+          }) });
           return;
         }
         const [consultationEvidence, priceObjectionHistory] = await Promise.all([
@@ -84391,6 +84393,45 @@ const server = createServer(async (request, response) => {
 
     if (leadPatchMatch && request.method === 'PATCH') {
       const body = await readBody(request);
+      if (Object.hasOwn(body, 'leadRelationship')) {
+        let leadId;
+        try { leadId = decodeURIComponent(leadPatchMatch.groups.id); } catch { leadId = ''; }
+        if (!leadId || leadId !== leadId.trim() || typeof body.leadRelationship !== 'string') {
+          json(response, 400, { ok: false, error: 'Choose an exact lead and enter its contact relationship.' });
+          return;
+        }
+        const relationship = body.leadRelationship.trim() || 'unknown';
+        const durable = IS_HOSTED || getPgPool();
+        if (durable) {
+          const saved = await queryPgRows(
+            `UPDATE public.lead_profiles
+                SET raw = (CASE WHEN jsonb_typeof(raw) = 'object' THEN raw ELSE '{}'::jsonb END)
+                          || jsonb_build_object('relationship', $2::text, 'seller',
+                               (CASE WHEN jsonb_typeof(raw->'seller') = 'object' THEN raw->'seller' ELSE '{}'::jsonb END)
+                               || jsonb_build_object('relationshipToProperty', $2::text)),
+                    updated_at = NOW()
+              WHERE COALESCE(workspace_id, 'pbk') = 'pbk' AND id = $1 RETURNING id`,
+            [leadId, relationship]
+          );
+          if (!saved.ok || !saved.rows.length) {
+            const pending = saved.ok && (state.leadImports || []).some(item => (item.leadId || item.id) === leadId);
+            json(response, pending ? 409 : saved.ok ? 404 : 503, {
+              ok: false,
+              error: pending ? 'Reload the lead before saving its contact relationship.'
+                : saved.ok ? 'Lead not found.' : 'The relationship could not be saved. Retry shortly.',
+            });
+            return;
+          }
+        }
+        const hot = patchLeadImport(state, { leadId }, { relationship, seller: { relationshipToProperty: relationship } });
+        if (!durable && !hot) {
+          json(response, 404, { ok: false, error: 'Lead not found.' });
+          return;
+        }
+        if (hot) await persistState(state);
+        json(response, 200, { ok: true, leadId, relationship });
+        return;
+      }
       if (Object.hasOwn(body, 'ghlNextStageId')) {
         const config = readGhlPipelineConfig(process.env.PBK_GHL_PIPELINE_CONFIG);
         const stage = config?.stages.find((item) => item.id === body.ghlNextStageId);

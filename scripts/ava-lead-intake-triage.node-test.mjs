@@ -305,6 +305,20 @@ test('new intake records a reviewable Ava handoff without any outreach', async (
       assert.ok(legacyReview.evidence.qualification.questions.some(question => question.field === field), field);
     }
     assert.ok(!legacyReview.evidence.qualification.questions.some(question => question.field === 'asking_price'));
+    const alias = await request('/api/leads', {
+      leadId: 'qa-ava-role-alias', address: '707 Fictional Way, Denver CO',
+      seller: { name: legacy.leadId, relationshipToProperty: 'owner' }, compliance: readyContact,
+    });
+    const editUrl = bridge.origin + '/api/leads/' + encodeURIComponent(legacy.leadId);
+    const edit = await bridge.fetch(editUrl, {
+      method: 'PATCH', headers: { Authorization: `Bearer ${bridge.apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ leadRelationship: 'agent', tcpaConsent: 'no' }),
+    });
+    assert.equal(edit.status, 200);
+    assert.deepEqual(await edit.json(), { ok: true, leadId: legacy.leadId, relationship: 'agent' });
+    const editedReview = (await readReview(legacy.leadId)).review;
+    assert.equal(editedReview.nextStep.code, 'review_agent');
+    assert.deepEqual((await readReview(alias.leadId)).review.evidence.contact.role.roles, ['seller']);
     const afterPilot = await request('/state');
     for (const key of ['calls', 'messages', 'contracts', 'approvals']) {
       assert.deepEqual(afterPilot[key], before[key], 'Intake pilot writes no ' + key);

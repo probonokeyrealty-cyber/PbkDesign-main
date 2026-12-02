@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
-import { chromium, webkit, expect } from '@playwright/test';
-import { createServer } from 'vite';
+import { chromium, webkit, expect as baseExpect } from '@playwright/test';
+import { createServer, preview } from 'vite';
+
+const expect = baseExpect.configure({ timeout: 15_000 });
 
 process.env.PBK_DEV_BRIDGE_URL = 'http://127.0.0.1:1';
-const server = await createServer({ server: { host: '127.0.0.1', port: 0 } });
-await server.listen();
+const address = { host: '127.0.0.1', port: 0 };
+const usePreview = process.argv.includes('--preview');
+const server = usePreview ? await preview({ preview: address }) : await createServer({ server: address });
+if (!usePreview) await server.listen();
 const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 const leadId = 'pbk-qa-ava-specialist-links-mwu2qwk1';
 const leadPath = `/leads/${leadId}`;
@@ -28,8 +32,10 @@ async function verify(browserType, width) {
   const page = await context.newPage();
   const writes = [], lookups = [], errors = [];
   const pipelineWrites = [];
+  const profileWrites = [];
   let ghlPipeline = null;
   let consent = 'no consent', dnc = 'blocked', zip = '';
+  let relationship = 'owner / agent';
   let reviewMode = 'mismatched';
   let taskReviewStatus = 'unmatched';
   let nextStep = { code: 'hold_contact', title: 'Hold outreach', detail: 'Review the saved contact restriction.' };
@@ -40,7 +46,7 @@ async function verify(browserType, width) {
     { id: `${consultationId}-hermes`, specialist: 'Hermes', status: 'complete', summary: 'Verify decision-making authority and any estate constraints during internal review.', createdAt: '2026-11-24T02:27:28.516Z' },
   ];
   const lead = () => ({
-    id: leadId, leadId, seller: { name: 'Guidance Sample' },
+    id: leadId, leadId, seller: { name: 'Guidance Sample', relationshipToProperty: relationship, relationship: 'owner' },
     property: { address: '14 Demo Oak Way', city: 'Example City', state: 'CA', zip, sqft: 1480 },
     compliance: { tcpaConsent: consent, dncStatus: dnc },
   });
@@ -52,6 +58,12 @@ async function verify(browserType, width) {
     if (!/^\/(?:api(?:\/|$)|\.netlify\/functions\/|state$|status$|health$|events$|invoke$|metrics$)/.test(path)) return route.continue();
     if (path === '/api/property-data/attom-preview') lookups.push(path);
     if (path === '/api/state/stream/session') return route.fulfill({ json: { ok: false } });
+    if (path === leadApiPath && request.method() === 'PATCH' && Object.hasOwn(request.postDataJSON(), 'leadRelationship')) {
+      const body = request.postDataJSON();
+      profileWrites.push(body);
+      relationship = body.leadRelationship;
+      return route.fulfill({ json: { ok: true, leadId, relationship } });
+    }
     if (ghlPipeline && path === leadApiPath && request.method() === 'PATCH') {
       const body = request.postDataJSON();
       pipelineWrites.push(body);
@@ -81,6 +93,7 @@ async function verify(browserType, width) {
     if (url.searchParams.get('review') === 'ava') {
       assert.equal(path, `${leadApiPath}/full`);
       reviewReads += 1;
+      const savedAgentRole = reviewMode === 'role-correction' && relationship === 'agent';
       return route.fulfill({ json: { ok: true, review: {
         leadId: reviewMode === 'mismatched' ? 'different-fixture' : leadId,
         writeMode: 'read_only', reviewedAt: '2026-11-23T12:00:00Z',
@@ -101,12 +114,18 @@ async function verify(browserType, width) {
             action: 'skill_reply_sent',
           }] : [],
         },
-        nextStep,
+        nextStep: savedAgentRole
+          ? { code: 'review_agent', title: 'Review the agent’s role', detail: 'Confirm who the agent represents.' }
+          : nextStep,
         ...(reviewMode === 'fresh-reasons' && { intakeReceipt: { id: consultationId, createdAt: '2026-11-24T02:27:28.514Z' } }),
         evidence: {
           property: { recorded: true },
           contact: { status: nextStep.code === 'hold_contact' ? 'restricted' : 'recorded', ...(reviewMode === 'fresh-reasons' && {
             role: { status: 'recorded', roles: ['seller'], source: 'saved_relationship' },
+          }), ...(reviewMode === 'role-correction' && {
+            role: savedAgentRole
+              ? { status: 'recorded', roles: ['agent'], source: 'saved_relationship' }
+              : { status: 'ambiguous', roles: ['seller', 'agent'], source: 'saved_relationship' },
           }) },
           qualification: { missing: ['authority'], ...(reviewMode === 'fresh-reasons' && {
             questions: [{ field: 'authority', text: 'Who has authority to make the sale decision?' }],
@@ -225,9 +244,36 @@ async function verify(browserType, width) {
         await expect(page.getByRole('heading', { name: heading, exact: true })).toBeFocused();
       }
     }
+    reviewMode = 'role-correction';
+    nextStep = { code: 'clarify_contact_role', title: 'Confirm the contact’s role', detail: 'Check the saved relationship.' };
+    await review.getByRole('button', { name: 'Run review again' }).click();
+    const editRelationship = review.getByRole('button', { name: 'Edit contact relationship' });
+    await expect(editRelationship).toBeVisible();
+    if (process.env.PBK_GUIDANCE_SHOTS === '1') {
+      await review.screenshot({ path: `.pbk-local/ava-contact-role-${browserType.name()}-${width}.png` });
+    }
+    await editRelationship.press('Enter');
+    const relationshipEditor = page.getByRole('dialog', { name: 'Edit contact relationship' });
+    const relationshipField = relationshipEditor.getByLabel('Relationship', { exact: true });
+    await expect(relationshipField).toBeFocused();
+    await expect(relationshipField).toHaveValue('owner / agent');
+    await relationshipField.fill('agent');
+    assert.equal(profileWrites.length, 0, 'Opening and editing the profile does not save it');
+    await relationshipEditor.getByRole('button', { name: 'Save relationship', exact: true }).click();
+    await expect(relationshipEditor).toHaveCount(0);
+    assert.equal(profileWrites.length, 1);
+    assert.deepEqual(profileWrites[0], { leadRelationship: 'agent' });
+    await expect(page.locator('.pbk-lead-portal-overview').getByText('Agent', { exact: true })).toBeVisible();
+    await review.getByRole('button', { name: 'Run read-only review', exact: true }).click();
+    await expect(review).toHaveCount(1);
+    await expect(review.getByText('Review the agent’s role', { exact: true })).toBeVisible();
+    await expect(review.getByText('Agent · Saved relationship', { exact: true })).toBeVisible();
+    await expect(editRelationship).toHaveCount(0);
+    await expect(review.getByText('Seller qualification', { exact: true })).toHaveCount(0);
+
     nextStep = { code: 'future_review_step', title: 'Review additional evidence', detail: 'Check the saved evidence.' };
     reviewMode = 'exact';
-    await review.getByRole('button', { name: 'Run review again' }).click();
+    await review.getByRole('button', { name: 'Run review again', exact: true }).click();
     await expect(review.getByText(nextStep.title, { exact: true })).toBeVisible();
     await expect(review.getByRole('link')).toHaveCount(0);
     const property = page.getByRole('region', { name: 'Property', exact: true });
@@ -300,7 +346,7 @@ async function verify(browserType, width) {
     }
     const tasks = page.getByRole('region', { name: 'GoHighLevel tasks', exact: true });
     await tasks.getByRole('button', { name: 'Check open tasks' }).click();
-    await expect(tasks.getByText('This lead has no verified GoHighLevel contact match.')).toBeVisible();
+    await expect(tasks.getByText('This lead has no verified GoHighLevel opportunity match.')).toBeVisible();
     await expect(tasks.getByRole('link')).toHaveCount(0);
     taskReviewStatus = 'ready';
     await tasks.getByRole('button', { name: 'Refresh tasks' }).click();
@@ -316,11 +362,14 @@ async function verify(browserType, width) {
     assert.deepEqual(lookups, []);
     assert.deepEqual(errors, []);
     const browserName = verifyClipboard && process.env.PBK_GUIDANCE_CHROME === '1' ? 'Chrome' : browserType.name();
-    console.log(`${browserName} ${width}px: lead review, consultation links, address guidance, consent, CRM task handoff, and pipeline selections passed`);
+    console.log(`${browserName} ${width}px: lead review, contact-role correction, consultations, address, consent, CRM tasks, and pipeline selections passed`);
   } finally { await browser.close(); }
 }
 try {
   await verify(chromium, 1440);
   await verify(chromium, 390);
   await verify(webkit, 390);
-} finally { await server.close(); }
+} finally {
+  if (usePreview) await new Promise(resolve => server.httpServer.close(resolve));
+  else await server.close();
+}

@@ -20,7 +20,7 @@ import { PbkDataSource } from '../../components/pbk/index';
 import { CompactPager, getPageSlice, OPERATOR_LIST_PAGE_SIZE } from '../components/CompactPager';
 import { InboxSignalLanes, type InboxSignalLane } from '../components/inbox/InboxSignalLanes';
 import { SetterHandoffInbox } from '../components/inbox/SetterHandoffInbox';
-import { beginInboxSubmission, isInboxSubmissionHeld } from '../components/inbox/inboxSubmission';
+import { useInboxSubmission } from '../components/inbox/inboxSubmission';
 import { useRuntimeSnapshot } from '../hooks/useRuntimeSnapshot';
 import {
   archiveMessageRequest,
@@ -873,9 +873,12 @@ function ComposeModal({
     request.body.message,
     request.body.scheduledFor,
   ]);
-  const submissionHeld = isInboxSubmissionHeld(submissionKey);
+  const submission = useInboxSubmission(submissionKey);
+  const submissionHeld = submission.held;
+  const submissionUnavailable = !submission.checking && !submission.available;
   const sendDisabled =
     sending ||
+    !submission.available ||
     submissionHeld ||
     !draft.recipient.trim() ||
     !draft.message.trim() ||
@@ -900,7 +903,15 @@ function ComposeModal({
       setSendError(recipientValidation);
       return;
     }
-    const finish = beginInboxSubmission(submissionKey);
+    let finish;
+    try {
+      finish = submission.begin();
+    } catch {
+      setSendError(
+        'Inbox could not save send protection in this tab. Check browser storage before submitting.'
+      );
+      return;
+    }
     if (!finish) return;
     sendingRef.current = true;
     setSending(true);
@@ -1143,7 +1154,7 @@ function ComposeModal({
           </div>
         )}
 
-        {(sendError || (!sending && submissionHeld)) && (
+        {(sendError || (!sending && (submissionHeld || submissionUnavailable))) && (
           <div
             role="status"
             className="flex items-start gap-2 rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-100"
@@ -1151,6 +1162,8 @@ function ComposeModal({
             <AlertCircle size={14} className="mt-0.5 shrink-0" />
             <span>
               {sendError ||
+                (submissionUnavailable &&
+                  'Inbox could not save send protection in this tab. Check browser storage before submitting.') ||
                 'This draft was already submitted. Check the conversation before sending another message.'}
             </span>
           </div>

@@ -76,12 +76,14 @@ export function AvaLeadReviewCard({
   leadId,
   analyzerLink,
   onJumpToSection,
+  onEditRelationship,
   pipelineStages,
   onSuggestPipelineStage,
 }: {
   leadId: string;
   analyzerLink: Pick<LinkProps, 'to' | 'state'>;
   onJumpToSection: (event: MouseEvent<HTMLAnchorElement>, sectionId: string) => void;
+  onEditRelationship: () => void;
   pipelineStages?: { id: string; label: string; avaNextStepCode?: string }[];
   onSuggestPipelineStage?: (stageId: string) => void;
 }) {
@@ -198,6 +200,16 @@ export function AvaLeadReviewCard({
                 {reviewSection.label}
                 <ArrowRight size={15} aria-hidden="true" />
               </a>
+            )}
+            {nextStepCode === 'clarify_contact_role' && (
+              <button
+                type="button"
+                className="pbk-btn pbk-btn-ghost mt-2 min-h-11"
+                onClick={onEditRelationship}
+              >
+                Edit contact relationship
+                <ArrowRight size={15} aria-hidden="true" />
+              </button>
             )}
             {pipelineStage && onSuggestPipelineStage && (
               <a

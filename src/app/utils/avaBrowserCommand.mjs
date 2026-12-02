@@ -6,6 +6,7 @@ const pages = new Map([
   ['work queue', '/command-center#battlefield-title'],
   ['approvals', '/command-center#approvals'],
   ['review decisions', '/command-center#approvals'],
+  ['review approvals', '/command-center#approvals'],
   ['recent activity', '/command-center#pbk-activity-heading'],
   ['live call', '/command-center#live-call'],
   ['live calls', '/command-center#live-call'],

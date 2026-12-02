@@ -134,6 +134,8 @@ test('Ava opens existing work controls without selecting, submitting, or saving 
   const paths = {
     'Open Work queue': '/command-center#battlefield-title',
     'Open Approvals': '/command-center#approvals',
+    'Open Review approvals': '/command-center#approvals',
+    'Open Review decisions': '/command-center#approvals',
     'Open Recent activity': '/command-center#pbk-activity-heading',
     'Open Live call': '/command-center#live-call',
     'Open Admin tasks': '/command-center#admin-activity',

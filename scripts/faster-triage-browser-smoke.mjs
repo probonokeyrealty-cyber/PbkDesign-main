@@ -29,6 +29,7 @@ async function verifyStartingPoint() {
     let approvals = [sampleApproval];
     let queue = 'ranked';
     let snapshotOffline = false;
+    let unreadPage = { ok: true, items: [{ id: 'unread-thread', unreadCount: 2 }], nextCursor: null };
     let finishQueueRead;
     const holdQueueRead = new Promise(resolve => { finishQueueRead = resolve; });
     await page.clock.install();
@@ -48,6 +49,9 @@ async function verifyStartingPoint() {
       if (path === '/api/debug/live-call-status') {
         return route.fulfill({ json: { ok: true, mediaStreamsOpen: 1, activeMediaSessions: [{ callId: call.id }] } });
       }
+      if (path === '/api/conversations' && url.searchParams.get('unread') === 'true') {
+        return route.fulfill({ json: unreadPage });
+      }
       if (path === '/api/founder/work-queue') {
         if (queue === 'holding') await holdQueueRead;
         if (queue === 'offline') return route.fulfill({ status: 503, json: { error: 'Queue unavailable' } });
@@ -63,8 +67,29 @@ async function verifyStartingPoint() {
     const today = page.getByRole('region', { name: 'Start here', exact: true });
     const primary = today.locator('[data-today-primary]');
     const workQueue = page.getByRole('region', { name: 'Work queue', exact: true });
-    const load = () => page.goto(`${origin}/command-center?queue=sample`, { waitUntil: 'domcontentloaded' });
+    const load = () => page.goto(`${origin}/command-center?queue=sample`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    const inboxAction = page.getByRole('button', { name: /Open Inbox/ });
+    const unreadBadge = inboxAction.locator('.pbk-mission-action-count');
+    const readUnreadResponse = () => page.waitForResponse(response =>
+      new URL(response.url()).searchParams.get('unread') === 'true'
+    );
     await load();
+    await expect(unreadBadge).toHaveText('2');
+
+    unreadPage = { ok: false, items: [] };
+    await Promise.all([readUnreadResponse(), page.clock.fastForward(65_000)]);
+    await expect(inboxAction).toBeVisible();
+    await expect(unreadBadge).toHaveCount(0);
+
+    unreadPage = { ok: true, items: [], nextCursor: null };
+    await load();
+    await expect(page.locator('.pbk-today-header')).toContainText('0 replies waiting');
+    await expect(unreadBadge).toHaveCount(0);
+
+    unreadPage = { ok: true, items: [{ id: 'partial-thread', unreadCount: 9 }], nextCursor: 'more' };
+    await Promise.all([readUnreadResponse(), load()]);
+    await expect(inboxAction).toBeVisible();
+    await expect(unreadBadge).toHaveCount(0);
     await expect(primary).toHaveText('Review approvals', { timeout: 6000 });
     await expect(primary).toHaveCount(1);
     assert.equal(await primary.evaluate(node => node.getBoundingClientRect().height >= 44), true);
@@ -153,7 +178,11 @@ async function verify(type, width) {
     await page.route('**/*', route => {
       const request = route.request(), url = new URL(request.url());
       const path = url.searchParams.get('path') || url.pathname;
-      if (url.pathname.includes('/wrong-thread/timeline')) foreignTimelineReads.push(url.pathname);
+      const currentLeadPath = new URL(page.url()).pathname;
+      if ((path.endsWith('/wrong-thread/timeline') && currentLeadPath === '/leads/SYN-L-2291') ||
+          (path.endsWith('/sample-thread/timeline') && currentLeadPath === '/leads/SYN-L-22910')) {
+        foreignTimelineReads.push(path);
+      }
       if (path.includes('/property-data') || /(^|\.)attom(?:data)?\.com$/i.test(url.hostname)) {
         writes.push(path);
         return route.abort();
@@ -165,6 +194,7 @@ async function verify(type, width) {
     await page.goto(origin + '/command-center', { waitUntil: 'domcontentloaded', timeout: 60000 });
     console.log(`${type.name()} ${width}px: checking queue subtitle`);
     const row = page.locator('[data-today-queue-id="sample-queue-0"]');
+    await expect(row.getByText('Open lead', { exact: true })).toBeVisible();
     await expect(row.getByText('Existing queue reason')).toBeVisible();
     await expect(row).toContainText(sampleLeads[0].bant.nextStep);
     await expect(row.locator('[data-triage-lead-id]')).toHaveText('SYN-L-2291');
@@ -204,6 +234,17 @@ async function verify(type, width) {
     await page.evaluate(value => localStorage.setItem('pbk:compose:draft', value), composeDraft);
     await row.click();
     await expect(page).toHaveURL(/\/leads\/SYN-L-2291$/);
+    await expect(page.locator('.pbk-lead-portal-header [data-triage-lead-id="SYN-L-2291"]')).toBeVisible();
+    if (width < 768) {
+      await expect.poll(() => page.evaluate(() =>
+        document.querySelector('.pbk-shell-content').getBoundingClientRect().bottom <=
+        document.querySelector('.pbk-mobile-shell-nav').getBoundingClientRect().top
+      )).toBe(true);
+      const evidence = page.getByRole('group', { name: 'Saved property evidence', exact: true });
+      for (const label of ['Property record', 'Saved comps', 'Property photos']) {
+        await evidence.getByRole('link', { name: label, exact: true }).click({ trial: true });
+      }
+    }
     await expect(page.getByText('Exact seller sample history', { exact: true })).toBeVisible();
     await expect(page.getByText('FOREIGN SELLER HISTORY MUST NOT APPEAR')).toHaveCount(0);
     const jump = page.getByRole('link', { name: 'Next step', exact: true });
@@ -225,6 +266,14 @@ async function verify(type, width) {
     await expect(row).toBeInViewport();
     assert.equal(await page.evaluate(() => localStorage.getItem('pbk:compose:draft')), composeDraft);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    const otherRow = page.locator('[data-today-queue-id="sample-queue-1"]');
+    await otherRow.press('Enter');
+    await expect(page).toHaveURL(/\/leads\/SYN-L-22910$/);
+    await expect(page.locator('.pbk-lead-portal-header [data-triage-lead-id="SYN-L-22910"]')).toBeVisible();
+    await expect(page.getByText('FOREIGN SELLER HISTORY MUST NOT APPEAR')).toBeVisible();
+    await expect(page.getByText('Exact seller sample history', { exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: /^Back to today$/i }).click();
+    await expect(otherRow).toBeFocused();
     await row.click();
     await expect(page).toHaveURL(/\/leads\/SYN-L-2291$/);
     await expect(page.getByText('Exact seller sample history', { exact: true })).toBeVisible();

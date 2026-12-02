@@ -8,6 +8,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "test:channel-setup": "node --test scripts/channel-setup.node-test.mjs",
+    "test:channel-setup-ui": "node scripts/channel-setup-ui-smoke.mjs",
     "prebuild": "node ./scripts/sync-master-template.mjs",
     "build": "vite build",
     "build:netlify-production": "node scripts/staff-netlify-build.mjs",

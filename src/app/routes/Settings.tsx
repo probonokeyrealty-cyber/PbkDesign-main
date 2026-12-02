@@ -16,6 +16,8 @@ import { PhoneNumbersPanel } from '../components/PhoneNumbersPanel';
 import { useRuntimeSnapshot } from '../hooks/useRuntimeSnapshot';
 import { lastCompletedPublicMarketRun, readSavedRaleighReceipt } from '../utils/publicMarketStatus';
 import type { SavedRaleighReceipt } from '../utils/publicMarketStatus';
+import { providerReadiness } from '../utils/providerReadiness.js';
+import { ChannelSetupPanel } from '../components/settings/ChannelSetupPanel';
 import {
   fetchObservabilityStatusRequest,
   fetchReleaseStatusRequest,
@@ -45,16 +47,14 @@ function readinessFor(meta: Record<string, unknown> | undefined): ReadinessState
 }
 
 function readinessForProvider(meta: Record<string, unknown> | undefined): ReadinessState {
-  if (!meta) return 'unknown';
-  if (meta.ready || meta.configured || meta.deliveredToday !== undefined) return 'ready';
-  return readinessFor(meta);
+  return providerReadiness(meta);
 }
 
 function describeProvider(meta: Record<string, unknown> | undefined) {
   const state = readinessForProvider(meta);
   if (state === 'unknown') return 'Status unavailable';
   if (state === 'ready') return 'Ready';
-  if (state === 'partial') return 'Connected, not tested';
+  if (state === 'partial') return 'Configured; verification needed';
   return 'Needs setup';
 }
 
@@ -1026,6 +1026,7 @@ export function Settings() {
       )}
 
       <div className="pbk-settings-workspace">
+        <ChannelSetupPanel />
         <section className="pbk-settings-band" aria-labelledby="settings-provider-title">
           <h2 id="settings-provider-title">Provider connections</h2>
           <div className="pbk-settings-provider-strip">

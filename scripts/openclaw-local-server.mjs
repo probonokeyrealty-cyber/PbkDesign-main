@@ -18,6 +18,9 @@ import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { createChannelSetupService, diagnoseSender, isReadOnlyAdvice, setupApprovalPresentation } from './lib/channel-setup.mjs';
+import { createChannelSetupStore, findSetupApproval, resolveSetupDispatchHold } from './lib/channel-setup-store.mjs';
+import { handleChannelSetupHttp } from './lib/channel-setup-http.mjs';
 import chromium from '@sparticuz/chromium';
 import { WebSocket, WebSocketServer } from 'ws';
 import puppeteer from 'puppeteer-core';
@@ -38409,6 +38412,7 @@ function normalizeInstantlySenderRecord(record = {}) {
     warmup_status: warmupStatus,
     setupPending,
     setup_pending: setupPending,
+    diagnostic: diagnoseSender(record),
   };
 }
 
@@ -38449,6 +38453,22 @@ async function getInstantlySenderOptions() {
   }
   const body = instantlyResult.body || {};
   const rawSenders = Array.isArray(body) ? body : Array.isArray(body.data) ? body.data : Array.isArray(body.inboxes) ? body.inboxes : Array.isArray(body.items) ? body.items : [];
+  let cursor = body.next_starting_after || body.nextStartingAfter || '';
+  let inventoryComplete = !cursor;
+  const seenCursors = new Set();
+  for (let page = 0; cursor && page < 19; page += 1) {
+    if (typeof cursor !== 'string' || cursor.length > 1000 || seenCursors.has(cursor)) break;
+    seenCursors.add(cursor);
+    const separator = INSTANTLY_SENDERS_ENDPOINT.includes('?') ? '&' : '?';
+    const params = new URLSearchParams({ starting_after: cursor, limit: '100' });
+    const next = await fireInstantlyRequest(`${INSTANTLY_SENDERS_ENDPOINT}${separator}${params}`, undefined, { method: 'GET' });
+    if (!next.ok) break;
+    const nextBody = next.body || {};
+    const rows = Array.isArray(nextBody.items) ? nextBody.items : Array.isArray(nextBody.data) ? nextBody.data : Array.isArray(nextBody.inboxes) ? nextBody.inboxes : Array.isArray(nextBody) ? nextBody : [];
+    rawSenders.push(...rows);
+    cursor = nextBody.next_starting_after || nextBody.nextStartingAfter || '';
+    inventoryComplete = !cursor;
+  }
   const senders = rawSenders.map(normalizeInstantlySenderRecord).filter((sender) => sender.email);
   if (defaultEmail && !senders.some((sender) => sender.email.toLowerCase() === defaultEmail.toLowerCase())) {
     senders.unshift(fallbackSenders[0]);
@@ -38457,6 +38477,7 @@ async function getInstantlySenderOptions() {
     ok: true,
     result: 'live',
     verbiage: senders.length ? 'Instantly senders loaded' : 'Instantly is configured but no sender inboxes were returned.',
+    inventoryComplete,
     senders,
     defaultEmail,
   };
@@ -53544,7 +53565,8 @@ function getCrmSyncProviderMeta() {
 function getInstantlyProviderMeta() {
   return {
     configured: Boolean(INSTANTLY_API_KEY),
-    ready: Boolean(INSTANTLY_API_KEY),
+    ready: false,
+    note: INSTANTLY_API_KEY ? 'Credentials configured; sender authentication and delivery need verification.' : 'Instantly credentials are not configured.',
     baseUrl: INSTANTLY_BASE_URL,
     sendersEndpoint: INSTANTLY_SENDERS_ENDPOINT,
     defaultFromEmail: INSTANTLY_DEFAULT_FROM_EMAIL,
@@ -59319,11 +59341,12 @@ const toolHandlers = {
     const query = getLastUserMessage(messages, params.query || params.q || '');
     // Controlled handoff data is retrieval input, never an operator intent command.
     if (controlledExecution.getStore()) return answerBrainQuery(state, query, { storedEvidenceOnly: true });
+    const readOnlyAdvice = isReadOnlyAdvice(params);
     const isReadableSummaryIntent = looksLikeReadableSummaryQuery(query);
-    const isBrowserResearchIntent = looksLikeBrowserResearchIntent(query);
+    const isBrowserResearchIntent = !readOnlyAdvice && looksLikeBrowserResearchIntent(query);
     const isTroubleshootingIntent = !isReadableSummaryIntent && !isBrowserResearchIntent && looksLikeRexTroubleshootingQuery(query);
     const isOpenAiWebSearchIntent = !isReadableSummaryIntent && !isBrowserResearchIntent && !isTroubleshootingIntent && looksLikeOpenAiWebSearchIntent(query);
-    const isAdminIntent = !isReadableSummaryIntent && !isBrowserResearchIntent && !isOpenAiWebSearchIntent && !isTroubleshootingIntent && looksLikeAdminIntent(query);
+    const isAdminIntent = !readOnlyAdvice && !isReadableSummaryIntent && !isBrowserResearchIntent && !isOpenAiWebSearchIntent && !isTroubleshootingIntent && looksLikeAdminIntent(query);
     const baseResponse = isAdminIntent || isBrowserResearchIntent || isReadableSummaryIntent || isOpenAiWebSearchIntent || isTroubleshootingIntent ? null : answerBrainQuery(state, query);
     const isReadOnlyBrainQuery =
       isReadableSummaryIntent ||
@@ -79016,6 +79039,48 @@ const server = createServer(async (request, response) => {
       const body = await readBody(request);
       const result = await updateBrowserResearchJobFromPayload(body);
       json(response, result.ok ? 200 : 400, result);
+      return;
+    }
+
+    if (pathname.startsWith('/api/channel-setup/')) {
+      const pool = getPgPool();
+      const store = createChannelSetupStore(pool);
+      const team = getTeamAuthMeta(request);
+      const bridgeAdmin = Boolean(BRIDGE_API_KEY && String(request.headers.authorization || '').trim() === `Bearer ${BRIDGE_API_KEY}`);
+      const principal = team.ok ? { workspaceId: 'pbk', actor: team.actor || 'PBK team', role: 'team' }
+        : bridgeAdmin && !hasTeamAuthCredentials(request) ? { workspaceId: 'pbk', actor: 'PBK administrator', role: 'admin' } : null;
+      const service = createChannelSetupService({
+        store,
+        // No provider effect adapter is enabled in this release. Handoffs are explicit.
+        adapters: {},
+        inspect: async () => {
+          const [email, phone] = await Promise.allSettled([getInstantlySenderOptions(), getTelnyxNumberOptions()]);
+          const emailResult = email.status === 'fulfilled' ? email.value : null;
+          const phoneResult = phone.status === 'fulfilled' ? phone.value : null;
+          return {
+            email: { state: emailResult?.ok ? 'inspected' : 'unavailable', deliveryVerified: false,
+              senders: (emailResult?.senders || []).filter(s => s.id !== 'env-default').map(s => ({ target: s.email, ...s.diagnostic })),
+              inventoryComplete: emailResult?.inventoryComplete === true },
+            phone: { state: phoneResult?.ok ? 'inspected' : 'unavailable', messagingVerified: false,
+              numbers: (phoneResult?.ok ? phoneResult.numbers || [] : []).filter(n => n.id !== 'env-default').map(n => ({ target: n.phoneNumber || n.phone_number, state: n.status || 'unknown' })) },
+            registrar: { state: 'handoff_required', reason: 'Runtime registrar credentials and purchase/DNS capabilities have not been verified.' },
+            website: { state: 'verification_required', smsPermission: 'not_granted', reason: 'Signed automatic consent mapping is not qualified. Native CRM writes remain blocked.' },
+          };
+        },
+        createApproval: async binding => (await toolHandlers.createApproval({ ...setupApprovalPresentation(binding), metadata: { channelSetup: binding } })).approval,
+        findApproval: binding => findSetupApproval(pool, binding, normalizePgApprovalRecord),
+        resolveDispatch: (job, verification) => resolveSetupDispatchHold(pool, job, verification),
+        getApproval: async id => {
+          if (!pool) return null;
+          const result = await pool.query("SELECT * FROM public.approvals WHERE id=$1 AND workspace_id='pbk'", [id]);
+          return result.rows[0] ? normalizePgApprovalRecord(result.rows[0]) : null;
+        },
+        dispatch: options => executeProviderActionWithSharedLease({ ...options, pool, isHosted: true }),
+      });
+      const storageAvailable = await store.available().catch(() => false);
+      const body = request.method === 'GET' ? {} : await readBody(request);
+      const handled = await handleChannelSetupHttp({ method: request.method, path: pathname, body, principal, service, storageAvailable });
+      json(response, handled.status, handled.body);
       return;
     }
 

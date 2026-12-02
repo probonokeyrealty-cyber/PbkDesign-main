@@ -66544,16 +66544,19 @@ function buildInternalAssistantSummaryAnswer() {
   return [`Snapshot: ${pendingApprovals} pending approval${pendingApprovals === 1 ? '' : 's'}`, `${recentCalls.length} recent call${recentCalls.length === 1 ? '' : 's'}`, `${hotLeads.length} recent lead import${hotLeads.length === 1 ? '' : 's'}.`].join(', ');
 }
 
-function findInternalAssistantLead(query = '') {
+function findInternalAssistantLead(query = '', linkedLeadId = '') {
   const cleanQuery = String(query || '')
     .trim()
     .toLowerCase();
   if (!cleanQuery) return null;
-  const exactLead = (state.leadImports || []).find((lead) => {
-    const haystack = [lead.leadName, lead.name, lead.sellerName, lead.address, lead.phone, lead.email, lead.leadId, lead.id].filter(Boolean).join(' ').toLowerCase();
-    return haystack.includes(cleanQuery);
-  });
+  const linkedLead = linkedLeadId ? findInternalAssistantLeadById(linkedLeadId) : null;
+  const candidates = linkedLeadId ? (linkedLead ? [linkedLead] : []) : (state.leadImports || []);
+  const exactLead = candidates.find(lead =>
+    [lead.leadName, lead.name, lead.sellerName, lead.seller?.name, lead.address, lead.property?.address,
+      lead.phone, lead.email, lead.leadId, lead.id, linkedLeadId].some(value =>
+      String(value || '').toLowerCase().includes(cleanQuery)));
   if (exactLead) return exactLead;
+  if (linkedLeadId) return null;
   const fuzzyLeadMatch = findAssistantLeadMatch(query, state.leadImports || [], { threshold: 0.3 });
   if (!fuzzyLeadMatch) return null;
   return (
@@ -66593,17 +66596,9 @@ function buildInternalAssistantCurrentLeadAnswer(lead = {}, requestText = '') {
   const displayName = leadName && !/^unknown\s+seller$/i.test(leadName) ? leadName : 'this seller';
   const address = String(lead.address || lead.propertyAddress || lead.property?.address || '').trim();
   const status = String(lead.status || lead.stage || lead.pipelineStage || '').trim();
-  const recentCalls = sortNewest(state.calls || []).filter((call) =>
-    (leadId && call.leadId === leadId) ||
-    (address && String(call.address || '').toLowerCase() === address.toLowerCase()) ||
-    (lead.phone && normalizePhone(call.phone || call.from || '') === normalizePhone(lead.phone))
-  ).slice(0, 2);
-  const recentMessages = sortNewest(state.messages || []).filter((message) =>
-    (leadId && message.leadId === leadId) ||
-    (address && String(message.address || '').toLowerCase() === address.toLowerCase()) ||
-    (lead.phone && normalizePhone(message.phone || message.toPhone || message.fromPhone || '') === normalizePhone(lead.phone)) ||
-    (lead.email && String(message.email || message.toEmail || message.fromEmail || '').toLowerCase().includes(String(lead.email).toLowerCase()))
-  ).slice(0, 2);
+  const matchesLead = (record) => Boolean(leadId && String(record.leadId || record.lead_id || '').trim() === leadId);
+  const recentCalls = sortNewest(state.calls || []).filter(matchesLead).slice(0, 2);
+  const recentMessages = sortNewest(state.messages || []).filter(matchesLead).slice(0, 2);
   const rbpRequested = /\b(rbp|retail buyer program|novation)\b/i.test(requestText);
   const facts = [
     address ? `property: ${address}` : '',
@@ -67299,6 +67294,19 @@ async function handleInternalAvaAssistantChatRequest(request) {
     };
   }
 
+  const camelLeadId = String(body.leadId || '').trim();
+  const snakeLeadId = String(body.lead_id || '').trim();
+  if (camelLeadId && snakeLeadId && camelLeadId !== snakeLeadId) {
+    return {
+      statusCode: 400,
+      body: {
+        ok: false,
+        code: 'ava_conflicting_lead_ids',
+        error: 'The selected lead identifiers disagree. Reopen the exact lead and try again.',
+      },
+    };
+  }
+
   const assistantIntent = detectAssistantIntent(text);
   if (assistantIntent.intent === 'saved_analyzer_review') {
     return handleSavedAnalyzerReview(request, body, requestTiming, timingTurn);
@@ -67576,14 +67584,13 @@ async function handleInternalAvaAssistantChatRequest(request) {
       }))
       : null;
     const ambiguousStreet = (streetLookup?.count ?? 0) > 1;
-    const scopedStreetMiss = Boolean(linkedLeadId && streetLookup?.count === 0);
     const lead = streetLookup
       ? (streetLookup.count === 1 ? streetLookup.leads[0] : null)
-      : requestTiming.measureSync('lead_lookup', () =>
-        linkedLeadId ? findInternalAssistantLeadById(linkedLeadId) : findInternalAssistantLead(query));
+      : requestTiming.measureSync('lead_lookup', () => findInternalAssistantLead(query, linkedLeadId));
+    const scopedLookupMiss = Boolean(linkedLeadId && !lead);
     const leadName = String(lead?.leadName || lead?.name || '').trim();
     const displayName = leadName && !/^unknown\s+seller$/i.test(leadName) ? leadName : 'a matching lead';
-    const foundLeadId = getInternalAssistantLeadId(lead);
+    const foundLeadId = lead ? linkedLeadId || getInternalAssistantLeadId(lead) : '';
     const nextToolName = String(assistantPlan.toolPlan.params?.nextToolName || '').trim();
     if (foundLeadId) {
       activeAssistantLeadId = foundLeadId;
@@ -67613,14 +67620,14 @@ async function handleInternalAvaAssistantChatRequest(request) {
         : pendingAssistantAction
           ? `I found ${displayName}${lead.address ? ` at ${lead.address}` : ''}. Confirm this is the right seller and I will continue the request.`
           : `I found ${displayName}${lead.address ? ` at ${lead.address}` : ''}. I can open the profile, summarize the latest timeline, or prepare the next seller step.`
-      : scopedStreetMiss
-        ? 'That street address does not match the lead linked to this chat. Open general Ava Chat to search other leads.'
+      : scopedLookupMiss
+        ? 'That search does not match the lead linked to this chat. Open general Ava Chat to search other leads.'
         : ambiguousStreet
           ? `I found multiple leads at the street address "${query}" in the current Command Center snapshot. Open Leads to choose the right record.`
           : `I could not find a lead matching "${query}" in the current Command Center snapshot.`;
     let lookupResult = 'lead_not_found';
     if (lead) lookupResult = 'lead_found';
-    else if (scopedStreetMiss) lookupResult = 'lead_outside_chat_scope';
+    else if (scopedLookupMiss) lookupResult = 'lead_outside_chat_scope';
     else if (ambiguousStreet) lookupResult = 'lead_ambiguous';
     toolResult = {
       ok: Boolean(lead),

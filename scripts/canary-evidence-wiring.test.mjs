@@ -272,8 +272,10 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // require an approved dispatch and keep their receipts outside seller records and learning.
   // Staff price rehearsals assemble transcript fragments and verify recall against the saved turn without writing spoken text to shared diagnostics.
   // Calendar requires a staff session and serves a range-bounded, read-only schedule.
+  // Ava resolves linked leads and their outreach destinations before preparing approvals.
+  // Ambiguous lead context stays blocked and unmeasured intelligence coverage stays unknown.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '8e01fe6e34b94bf3671086c4881c48864ac107747c71f9ad6749f95d4e608095');
+    '10cc80f09da26db238cac20186d9d53f1c63fb544fd924dd75a0646d2be64e1d');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

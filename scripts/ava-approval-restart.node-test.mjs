@@ -40,6 +40,8 @@ test('Ava approval survives a lost client response and restart, with one matched
     origin = `http://127.0.0.1:${port}`;
     nonce = randomUUID();
     const preload = `
+      // Keep the calling-hours validator active without depending on the runner's wall clock.
+      Date.prototype.getHours = () => 13;
       const denied = globalThis.fetch;
       globalThis.fetch = async (url, options) => {
         if (String(url) !== 'https://api.telnyx.com/v2/calls' || options?.method !== 'POST') return denied();
@@ -133,11 +135,22 @@ test('Ava approval survives a lost client response and restart, with one matched
     const received = await request('/events', intake);
     assert.equal(received.body.ok, true);
     assert.equal((await request('/events', intake)).body.replayed, true);
-    const saved = (await request('/state')).body.leadImports.filter(row => row.leadId === leadId || row.id === leadId);
+    const initialState = (await request('/state')).body;
+    const saved = initialState.leadImports.filter(row => row.leadId === leadId || row.id === leadId);
     assert.equal(saved.length, 1);
     const missing = await request('/api/assistant/chat', { text: 'call this lead', leadId: 'fixture-missing' });
     assert.equal(missing.body.mission?.status, 'blocked');
     assert.equal(missing.body.toolResult?.result, 'ava_control_lead_unresolved');
+    const conflicting = await request('/api/assistant/chat', { text: 'call this lead', leadId, lead_id: 'fixture-other-lead' });
+    assert.equal(conflicting.status, 400);
+    assert.equal(conflicting.body.code, 'ava_conflicting_lead_ids');
+    const wrongPhone = await request('/api/assistant/chat', { text: 'call +12025550109', leadId });
+    assert.equal(wrongPhone.body.mission?.status, 'blocked');
+    assert.equal(wrongPhone.body.toolResult?.result, 'ava_control_lead_unresolved');
+    const unrelatedSearch = await request('/api/assistant/chat', { text: 'find lead for unrelated fixture seller', leadId });
+    assert.equal(unrelatedSearch.body.toolResult?.result, 'lead_outside_chat_scope');
+    assert.deepEqual((await request('/state')).body.approvals.map(row => row.id), initialState.approvals.map(row => row.id),
+      'Unbound targets must not create approvals');
     const plan = await request('/api/assistant/chat', { text: 'call this lead', leadId });
     assert.equal(plan.status, 200);
     assert.equal(plan.body.mission?.leadId, leadId);

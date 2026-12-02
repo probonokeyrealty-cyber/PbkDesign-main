@@ -16,16 +16,25 @@ function lower(value = '') {
   return cleanString(value).toLowerCase();
 }
 
+function leadIdentities(lead) {
+  return [lead.leadId, lead.lead_id, lead.id, lead.importId, lead.externalId, lead.external_id].map(cleanString).filter(Boolean);
+}
+
 export function resolveAvaLeadContext(leads, leadId = '', toolParams = {}) {
   const candidates = Array.isArray(leads) ? leads.filter(Boolean) : [];
   const ids = [...new Set([leadId, toolParams.leadId, toolParams.lead_id].map(cleanString).filter(Boolean))];
   if (ids.length) {
-    const matches = ids.map(id => candidates.filter(lead =>
-      [lead.id, lead.leadId, lead.lead_id].map(cleanString).includes(id)));
+    const matches = ids.map(id => candidates.filter(lead => leadIdentities(lead).includes(id)));
     if (matches.some(group => group.length > 1)) return { lead: null, status: 'ambiguous_id' };
     if (matches.some(group => !group.length)) return { lead: null, status: 'missing_id' };
     if (matches.some(([lead]) => lead !== matches[0][0])) return { lead: null, status: 'conflicting_ids' };
-    return { lead: matches[0][0], status: 'exact_id' };
+    const lead = matches[0][0];
+    const [canonicalId] = leadIdentities(lead);
+    // The bridge binds the canonical ID, which must also resolve uniquely.
+    if (candidates.some(candidate => candidate !== lead && leadIdentities(candidate).includes(canonicalId))) {
+      return { lead: null, status: 'ambiguous_id' };
+    }
+    return { lead, status: 'exact_id' };
   }
   const address = lower(toolParams.address || toolParams.propertyAddress);
   const query = lower(toolParams.query);
@@ -48,6 +57,27 @@ const LEAD_CONTEXT_ERRORS = {
   ambiguous_id: 'More than one record uses that lead ID. No action was taken.',
   conflicting_ids: 'The selected lead and the requested lead do not agree. Choose the exact record before continuing.',
 };
+
+function getContactMismatch(lead, toolName, params = {}) {
+  if (!lead) return '';
+  if (toolName === 'telnyx_call' || toolName === 'telnyx_sms') {
+    const normalizePhone = (value) => cleanString(value).replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
+    const requested = [params.phone, params.to, params.number].map(cleanString).filter(Boolean);
+    const saved = normalizePhone(lead.seller?.phone || lead.phone);
+    if (!saved) return 'The selected lead has no verified saved phone. No call or text request was prepared.';
+    if (requested.some(value => normalizePhone(value) !== saved)) {
+      return 'The requested phone does not match the selected lead. Reopen the lead and verify its saved phone first.';
+    }
+  }
+  if (toolName === 'sendColdEmail') {
+    const saved = lower(lead.seller?.email || lead.email);
+    if (!saved) return 'The selected lead has no verified saved email. No email request was prepared.';
+    if ([params.email, params.to].map(lower).filter(Boolean).some(value => value !== saved)) {
+      return 'The requested email does not match the selected lead. Reopen the lead and verify its saved email first.';
+    }
+  }
+  return '';
+}
 
 export function formatAvaIntelligenceCoverage(coverage) {
   const { used, total } = coverage || {};
@@ -76,13 +106,17 @@ function inferMissionStatus({ assistantPlan = {}, toolResult = null, orchestrati
     return 'needs_reconciliation';
   }
   if (toolResult?.ok === false) return 'needs_review';
-  if (toolResult?.approvalRequired === true ||
-      ['approval_required', 'queued_for_approval', 'waiting_on_approval', 'approval_pending'].includes(result) ||
-      (!toolResult && (action === 'approval_required' || providerWrite || assistantPlan.toolPlan?.approvalRequired === true))) {
+  if (toolResult?.pendingAction) return 'needs_input';
+  if (!toolResult && action === 'draft_message' && assistantPlan.toolPlan?.toolName === 'draftSellerMessage') {
+    return cleanString(assistantPlan.toolPlan.params?.body) ? 'completed' : 'needs_input';
+  }
+  if (action === 'approval_required' || providerWrite || assistantPlan.toolPlan?.approvalRequired === true ||
+      toolResult?.approvalRequired === true ||
+      ['approval_required', 'queued_for_approval', 'waiting_on_approval', 'approval_pending', 'pending_approval'].includes(result)) {
     return 'waiting_on_approval';
   }
   // A provider attempt or accepted request is not a matched delivery receipt.
-  if (providerWrite || /^(queued|pending|accepted|processing|scheduled|running|in_progress|dispatching)(_|$)/.test(result) ||
+  if (/^(queued|pending|accepted|processing|scheduled|running|in_progress|dispatching)(_|$)/.test(result) ||
       (assistantPlan.toolPlan?.toolName && toolResult?.ok !== true)) return 'pending_execution';
   return 'completed';
 }
@@ -287,8 +321,9 @@ export async function runAvaMissionController(input = {}) {
     ? (input.toolResult?.ok === true && !readMatched ? 'The saved review did not match the selected lead.' : '')
     : (assistantPlan.action === 'mission_intake' ? ''
       : LEAD_CONTEXT_ERRORS[resolution] ||
+        (providerWrite ? getContactMismatch(lead, toolName, toolPlan.params) : '') ||
         (providerWrite && resolution === 'ambiguous_query' ? 'More than one lead matches. Select the exact record first.' : ''));
-  const resolvedLeadId = cleanString(lead?.leadId || lead?.lead_id || lead?.id || (readMatched ? selectedId : ''));
+  const resolvedLeadId = lead ? leadIdentities(lead)[0] || '' : (readMatched ? selectedId : '');
   const orchestration = orchestrateAvaTurn({
     sessionId: input.sessionId,
     query: input.text,

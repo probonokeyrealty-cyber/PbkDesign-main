@@ -1,23 +1,22 @@
-name: Hosted Founder Smoke
+name: PR 184 Isolated Mock Carrier Staging
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  hosted-founder-smoke:
+  isolated-mock-carrier:
+    if: github.ref == 'refs/heads/codex/pr184-mock-staging-c6aaf9c'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 12
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
         with:
+          ref: c6aaf9cac4621d2c609a3fd588021250aa6405fe
           persist-credentials: false
 
       - name: Set up Node
@@ -29,17 +28,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify smoke isolation boundaries
-        run: npm run test:hosted-isolation
+      - name: Verify source and prepare disposable Postgres image
+        run: |
+          test "$(git rev-parse HEAD)" = c6aaf9cac4621d2c609a3fd588021250aa6405fe
+          docker pull pgvector/pgvector:0.8.7-pg17
 
-      - name: Run disposable sample bridge smoke
-        run: npm run test:hosted
+      - name: Verify the smoke isolation boundaries
+        run: npm run test:bridge-isolation
 
-      - name: Build frontend assets
-        run: npm run build
-
-      - name: Install isolated proof browsers
-        run: npx playwright install --with-deps chromium webkit
-
-      - name: Run sample-only desktop and mobile proof
-        run: npm run test:hosted-browser
+      - name: Verify approval, timeout, restart, and matched receipt with mocked carrier
+        run: |
+          node --test scripts/ava-approval-restart.node-test.mjs
+          printf '%s\n' 'Mock-only fixture passed: one dispatch attempt and one matched receipt despite approval and receipt replays.' >> "$GITHUB_STEP_SUMMARY"

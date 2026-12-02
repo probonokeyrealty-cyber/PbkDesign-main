@@ -182,7 +182,7 @@ async function verify(browserType, viewport, device = {}) {
     const northRow = north.locator('xpath=ancestor::*[contains(@class,"lead-mobile-card") or contains(@class,"pbk-lead-ledger-row")][1]');
     const southRow = south.locator('xpath=ancestor::*[contains(@class,"lead-mobile-card") or contains(@class,"pbk-lead-ledger-row")][1]');
     await expect(northRow.locator('[data-stage-source="ghl"]')).toContainText('Setter');
-    await expect(northRow.locator('time[title="GoHighLevel stage change"]')).toHaveAttribute('datetime', savedAt);
+    await expect(northRow.locator('time[title="CRM stage change"]')).toHaveAttribute('datetime', savedAt);
     await expect(northRow.getByText('Consent on file', { exact: true })).toBeVisible();
     await expect(northRow.getByText('Confirm the closing date', { exact: true })).toBeVisible();
     await expect(southRow.getByText('Contact blocked', { exact: true })).toBeVisible();

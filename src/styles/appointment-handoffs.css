@@ -1,0 +1,219 @@
+.pbk-handoffs {
+  background: var(--bg-panel);
+  color: var(--text-primary);
+}
+
+.pbk-handoffs-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  padding: var(--s-4);
+  border-bottom: 1px solid var(--border-dim);
+}
+
+.pbk-handoffs-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+.pbk-handoffs-icon {
+  display: grid;
+  flex: 0 0 2.75rem;
+  width: 2.75rem;
+  height: 2.75rem;
+  place-items: center;
+  border: 1px solid var(--sky-dim);
+  border-radius: var(--radius);
+  color: var(--sky);
+  background: var(--sky-glow);
+}
+
+.pbk-handoffs-heading h2 {
+  font: 600 clamp(1.22rem, 2vw, 1.6rem) / 1.15 var(--font-display);
+}
+
+.pbk-handoffs-heading p,
+.pbk-handoffs-results {
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+}
+
+.pbk-handoffs-heading p {
+  margin-top: 0.25rem;
+}
+
+.pbk-handoffs-body {
+  display: grid;
+  gap: var(--s-3);
+  min-width: 0;
+  padding: var(--s-4);
+}
+
+.pbk-handoffs-filters,
+.pbk-handoff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
+.pbk-handoffs .pbk-btn,
+.pbk-handoff-details summary {
+  min-height: 44px;
+}
+
+.pbk-handoffs .pbk-btn {
+  min-width: 0;
+  white-space: normal;
+  text-align: center;
+}
+
+.pbk-handoffs .pbk-btn:focus-visible,
+.pbk-handoff-details summary:focus-visible {
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
+}
+
+.pbk-handoffs-count {
+  font-family: var(--font-mono);
+}
+
+.pbk-handoff-card {
+  --handoff-tone: var(--amber);
+  display: grid;
+  gap: var(--s-4);
+  min-width: 0;
+  padding: clamp(0.75rem, 2vw, 1.25rem);
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--handoff-tone);
+  border-radius: var(--radius);
+  background: var(--bg-console);
+}
+
+.pbk-handoff-card[data-status='reviewed'] {
+  --handoff-tone: var(--sky);
+}
+
+.pbk-handoff-card[data-status='accepted'] {
+  --handoff-tone: var(--lime);
+}
+
+.pbk-handoff-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pbk-handoff-practice,
+.pbk-handoff-next-label,
+.pbk-handoff-facts dt {
+  color: var(--text-secondary);
+  font: 600 0.6875rem / 1.4 var(--font-mono);
+  letter-spacing: 0.035em;
+  text-transform: uppercase;
+}
+
+.pbk-handoff-status {
+  border: 1px solid color-mix(in srgb, var(--handoff-tone) 44%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--handoff-tone) 9%, var(--bg-console));
+  padding: 0.25rem 0.65rem;
+  color: var(--text-primary);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.pbk-handoff-summary,
+.pbk-handoff-facts {
+  display: grid;
+  gap: var(--s-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+}
+
+.pbk-handoff-when h3 {
+  font: 600 1.1rem / 1.3 var(--font-display);
+}
+
+.pbk-handoff-when time {
+  display: block;
+  margin-top: 0.25rem;
+  color: var(--text-primary);
+  font: 650 clamp(0.98rem, 1.5vw, 1.2rem) / 1.5 var(--font-mono);
+}
+
+.pbk-handoff-facts dd {
+  margin-top: 0.2rem;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.pbk-handoff-facts dd + dd {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.pbk-handoff-next {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  border: 1px solid var(--border-dim);
+  border-radius: var(--radius);
+  background: var(--bg-panel-elevated);
+  padding: var(--s-3);
+  font-size: 0.8125rem;
+}
+
+.pbk-handoff-next strong {
+  display: block;
+  margin-top: 0.15rem;
+}
+
+.pbk-handoff-details {
+  border-top: 1px solid var(--border-dim);
+}
+
+.pbk-handoff-details > summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--s-2);
+  padding-inline: 0.25rem;
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.pbk-handoff-details > summary:hover {
+  color: var(--text-primary);
+}
+
+.pbk-handoff-details[open] > summary svg {
+  transform: rotate(180deg);
+}
+
+.pbk-handoff-details > dl {
+  margin-top: var(--s-3);
+}
+
+@media (max-width: 540px) {
+  .pbk-handoffs-filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pbk-handoff-actions {
+    width: 100%;
+  }
+
+  .pbk-handoff-actions .pbk-btn {
+    flex: 1 1 auto;
+  }
+}

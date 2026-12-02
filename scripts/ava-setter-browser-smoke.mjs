@@ -183,6 +183,18 @@ try {
       ).toBeVisible();
       await expect(handoffs.getByText('PBK closer calls seller', { exact: true })).toBeVisible();
       await expect(handoffs.getByText('Awaiting staff review', { exact: true })).toBeVisible();
+      await expect(handoffs.getByText('Practice only · No booking', { exact: true })).toBeVisible();
+      const card = handoffs.getByRole('article');
+      const details = card.locator('details');
+      const disclosure = details.locator('summary');
+      await expect(details).not.toHaveAttribute('open');
+      await expect(handoffs.getByText('$165,000', { exact: true })).toBeHidden();
+      const review = handoffs.getByRole('button', { name: 'Mark reviewed' });
+      await review.click({ trial: true });
+      assert.ok(await review.evaluate((button) => button.getBoundingClientRect().height >= 44));
+      await disclosure.focus();
+      await disclosure.press('Enter');
+      await expect(details).toHaveAttribute('open');
       const handoffProgress = handoffs.getByRole('list', { name: 'Handoff progress' });
       await expect(handoffProgress.locator('[aria-current=step]')).toContainText('Staff review');
       await expect(handoffs.getByRole('button', { name: 'Accept as closer' })).toHaveCount(0);
@@ -190,23 +202,32 @@ try {
       await expect(handoffs.getByText(/Revision qa-asking-price-v2/)).toBeVisible();
       await expect(handoffs.getByText('Still to confirm', { exact: true })).toBeVisible();
       await expect(handoffs.getByText(/Revision qa-authority-v1/)).toBeVisible();
-      await handoffs.getByRole('button', { name: 'Mark reviewed' }).click();
+      await disclosure.press('Space');
+      await expect(details).not.toHaveAttribute('open');
+      await review.focus();
+      await review.press('Enter');
       await expect(handoffs.getByRole('alert')).toContainText('couldn’t confirm your update');
+      await expect(handoffs.getByText('Last known: Awaiting staff review', { exact: true })).toBeVisible();
       await expect(handoffs.getByRole('button', { name: 'Mark reviewed' })).toHaveCount(0);
       await expect(handoffs.getByRole('button', { name: 'Accept as closer' })).toHaveCount(0);
-      await handoffs.getByRole('button', { name: 'Check current status' }).click();
+      const recovery = handoffs.getByRole('button', { name: 'Check current status' });
+      await expect(recovery).toBeFocused();
+      await recovery.press('Enter');
       await expect(
         handoffs.getByText('Ready for closer acceptance', { exact: true })
       ).toBeVisible();
+      await expect(handoffs.getByRole('button', { name: 'Accept as closer' })).toBeFocused();
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 90_000 });
       await expect(
         handoffs.getByText('Ready for closer acceptance', { exact: true })
       ).toBeVisible();
+      await disclosure.click();
       await expect(handoffProgress.locator('[aria-current=step]')).toContainText('Closer acceptance');
       const accept = handoffs.getByRole('button', { name: 'Accept as closer' });
       await accept.focus();
       await accept.press('Enter');
       await expect(handoffs.getByRole('link', { name: 'Open lead' })).toBeFocused();
+      await expect(handoffs.getByText('Accepted by closer', { exact: true })).toBeVisible();
       await expect(handoffs.getByText('Closer owns the next step', { exact: true })).toBeVisible();
       await expect(handoffs.getByText('Synthetic Closer', { exact: true })).toBeVisible();
       await expect(handoffProgress.locator('[data-complete]')).toHaveCount(3);

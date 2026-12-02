@@ -438,16 +438,24 @@ interface PbkDataSourceProps {
   endpoint: string;
   status: 'ships' | 'needs-wiring';
   note?: string;
+  disclosure?: boolean;
 }
 
-export function PbkDataSource({ endpoint, status, note }: PbkDataSourceProps) {
-  return (
+export function PbkDataSource({ endpoint, status, note, disclosure = true }: PbkDataSourceProps) {
+  const caption = (
     <div className="pbk-data-source">
       <span className="ds-tag">source</span> <code>{endpoint}</code>
       <span className={`ds-status ${status === 'needs-wiring' ? 'needs' : ''}`.trim()}>
-        {status === 'ships' ? 'ships' : 'needs wiring'}
+        {status === 'ships' ? 'Implemented' : 'Setup needed'}
       </span>
       {note && <span className="ds-note">{note}</span>}
     </div>
+  );
+  if (!disclosure) return caption;
+  return (
+    <details className="pbk-tech-details pbk-source-details">
+      <summary>{status === 'needs-wiring' ? 'Source details: setup needed' : 'Source details'}</summary>
+      {caption}
+    </details>
   );
 }

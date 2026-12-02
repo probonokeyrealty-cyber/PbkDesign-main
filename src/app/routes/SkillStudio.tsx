@@ -1291,7 +1291,7 @@ export function SkillStudio() {
                     rollbackSkillActivationRequest(selected.activationId as string, {
                       reason: 'Operator rollback from PBK Skill Studio.',
                     }),
-                  `${selected.name} was removed from new runtime selections.`
+                  `${selected.name} will no longer be selected for new work.`
                 ),
             }
           : null;
@@ -1300,7 +1300,7 @@ export function SkillStudio() {
     <div className="pbk-skill-studio">
       <header className="pbk-skill-studio-header">
         <div>
-          <h1 className="pbk-display">Skill Studio</h1>
+          <h1 className="pbk-display">Playbooks</h1>
           <p className="pbk-workspace-purpose">
             Draft and test seller talking points and deal procedures. Review the results before
             putting a skill into use.

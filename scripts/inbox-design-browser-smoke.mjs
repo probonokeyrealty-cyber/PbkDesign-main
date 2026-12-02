@@ -245,8 +245,8 @@ async function verify(engine, viewport, device = {}) {
     await composer.locator('textarea').fill('Fixture confirmed draft');
     await expect(sendConversation).toBeEnabled();
     await doubleClick(sendConversation);
-    await expect(composer.getByText('SMS accepted by provider')).toBeVisible();
-    await expect(composer.getByText(/does not confirm delivery/i)).toBeVisible();
+    await expect(composer.getByText('SMS accepted for sending')).toBeVisible();
+    await expect(composer.getByText('The sending service accepted the message. Delivery is not confirmed.')).toBeVisible();
     await expect(composer.locator('textarea')).toHaveValue('');
     assert.equal(sends.length, 4);
     const profile = page.getByRole('button', { name: 'Open seller profile', exact: true }).first();

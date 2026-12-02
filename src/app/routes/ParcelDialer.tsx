@@ -782,14 +782,14 @@ function RegularParcelDialer() {
               </li>
             ))}
           </ol>
-          <label>Outbound Twilio line
+          <label>Outbound calling line
             <select className="pbk-input" value={lineId} disabled={Boolean(busy) || Boolean(request && !call)} onChange={(e) => { setLineId(e.target.value); void reselect(e.target.value); }}>
               <option value="">Choose a line</option>
               {lines.map((l) => <option key={l.id} value={l.id} disabled={!l.commissioned || !l.callerIdEnabled}>{l.display}{!l.commissioned ? ' · not commissioned' : !l.callerIdEnabled ? ' · caller ID off' : ''}</option>)}
             </select>
           </label>
           {!lines.some((l) => l.commissioned && l.callerIdEnabled) && (
-            <p className="pbk-phone-note">No commissioned Twilio line yet. Commission one in <Link to="/settings">Settings → Phone numbers</Link>.</p>
+            <p className="pbk-phone-note">No calling line is ready yet. Complete setup in <Link to="/settings">Settings → Phone numbers</Link>.</p>
           )}
 
           {selection && (

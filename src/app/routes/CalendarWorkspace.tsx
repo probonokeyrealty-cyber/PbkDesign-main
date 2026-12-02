@@ -327,7 +327,7 @@ export default function CalendarWorkspace() {
             </label>
           </div>
           <details className="pbk-calendar-sources">
-            <summary>Sources</summary>
+            <summary>Source details</summary>
             {sources.map((source) => <div key={source.id}>
               {['pbk', 'ava'].includes(source.id) && source.status !== 'unavailable' ?
                 <label><input type="checkbox" checked={!hiddenSources.includes(source.id)}
@@ -353,7 +353,7 @@ export default function CalendarWorkspace() {
           <p role="status" className="pbk-calendar-result">{loading ? 'Loading calendar…' :
             failed ? 'Calendar could not load. Use Refresh calendar to retry.' :
             results.length + (results.length === 1 ? ' item' : ' items')}</p>
-          {partial && !failed && <p className="pbk-calendar-coverage">Conflict coverage is limited. See Sources.</p>}
+          {partial && !failed && <p className="pbk-calendar-coverage">Some scheduling information is missing. Check Source details before relying on overlap checks.</p>}
 
           {view === 'agenda' && <div className="pbk-calendar-date-strip">
             {days.map((day) => <button key={key(day)} type="button"

@@ -234,7 +234,7 @@ export function UnifiedInbox() {
         }
         setLeadThreadError({
           leadId: requestedLeadId,
-          message: 'This seller has no canonical conversation thread yet.',
+          message: 'This seller has no conversation yet.',
         });
       })
       .catch((error) => {
@@ -585,7 +585,7 @@ export function UnifiedInbox() {
       );
       if (!canonical) {
         throw new Error(
-          'This lead has no canonical conversation thread yet. Open the lead portal and start the first message before merging.'
+          'This lead has no conversation yet. Open the lead workspace and start the first message before combining conversations.'
         );
       }
       await mergeConversationThreadsRequest(canonical.id, matchThread.id);
@@ -844,7 +844,7 @@ export function UnifiedInbox() {
                   <strong>Merge into {getLeadResultName(selectedLeadMatch)}?</strong>
                   <span>
                     This preserves provider history and moves this provisional thread into the
-                    lead's canonical timeline.
+                    lead's timeline.
                   </span>
                 </div>
                 <button

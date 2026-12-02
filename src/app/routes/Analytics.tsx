@@ -336,21 +336,25 @@ function AnalyticsSourceRail() {
     <div className="pbk-analytics-source-rail" aria-label="Analytics data sources">
       <PbkDataSource
         endpoint="GET /api/leads/stages"
+        disclosure={false}
         status="ships"
         note="funnel totals and lead drill-down rows"
       />
       <PbkDataSource
         endpoint="GET /api/deals/timeline"
+        disclosure={false}
         status="ships"
         note="daily closed deals and revenue"
       />
       <PbkDataSource
         endpoint="GET /api/observability/ai-metrics"
+        disclosure={false}
         status="ships"
         note="AI spend, latency, retries, and safety metrics"
       />
       <PbkDataSource
         endpoint="GET /api/analytics/campaign-drilldown"
+        disclosure={false}
         status="ships"
         note="campaign attribution by source and channel"
       />
@@ -725,10 +729,10 @@ export function Analytics() {
         range.id === 'ytd' &&
         (timelineResponse.range !== 'ytd' || aiMetricsResponse.range !== 'ytd')
       ) {
-        throw new Error('The bridge did not confirm the year-to-date range.');
+        throw new Error('The year-to-date reporting period was not confirmed.');
       }
       if (!confirmAnalyticsPeriod(timelineResponse, aiMetricsResponse, period)) {
-        throw new Error('The bridge did not confirm the selected reporting period.');
+        throw new Error('The selected reporting period was not confirmed.');
       }
       setSnapshot({
         range: range.id,
@@ -899,7 +903,7 @@ export function Analytics() {
               ) : (
                 <div className="pbk-analytics-empty">
                   {status === 'loading'
-                    ? 'Loading lead stages from the bridge...'
+                    ? 'Loading lead stages...'
                     : 'No lead stage data returned yet.'}
                 </div>
               )}
@@ -934,7 +938,7 @@ export function Analytics() {
               ) : (
                 <div className="pbk-analytics-empty">
                   {status === 'loading'
-                    ? 'Loading deal timeline from the bridge...'
+                    ? 'Loading deal timeline...'
                     : 'No closed deal timeline returned yet.'}
                 </div>
               )}

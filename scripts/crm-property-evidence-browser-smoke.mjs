@@ -169,10 +169,10 @@ async function verify(engine, config, label) {
     const overview = workspace.getByRole('tabpanel', { name: 'Overview' });
     const brief = workspace.getByRole('region', { name: 'Evidence brief.' });
     await expect(brief).toBeVisible();
-    await expect(brief.getByText('3 populated datasets', { exact: true })).toBeVisible();
-    await expect(brief.getByText('0 reviewed selections', { exact: true })).toBeVisible();
+    await expect(brief.getByText('3 available record sections', { exact: true })).toBeVisible();
+    await expect(brief.getByText('0 reviewed comps', { exact: true })).toBeVisible();
     await expect(brief.getByText('3 saved photos', { exact: true })).toBeVisible();
-    await expect(brief.getByText('1 retained after a later refresh', { exact: true })).toBeVisible();
+    await expect(brief.getByText('1 kept from an earlier lookup', { exact: true })).toBeVisible();
     await brief.getByRole('button', { name: 'Compare saved comps', exact: true }).press('Enter');
     await expect(workspace.getByRole('tab', { name: 'Comps', exact: true })).toBeFocused();
     await expect(workspace.getByRole('tabpanel', { name: 'Comps', exact: true })).toBeVisible();
@@ -302,7 +302,7 @@ async function verify(engine, config, label) {
     await expect(workspace.getByRole('checkbox', { name: 'Select comp ' + sale.address })).toBeChecked();
     await expect(workspace.getByRole('region', { name: 'Selected comp comparison' }).getByRole('img')).toHaveAttribute('src', sale.photoEvidence.photoUrls[0]);
     await tab('Overview');
-    await expect(brief.getByText('1 reviewed selection', { exact: true })).toBeVisible();
+    await expect(brief.getByText('1 reviewed comp', { exact: true })).toBeVisible();
     await expect(brief.getByText('1 saved photo', { exact: true })).toBeVisible();
     assert.equal(mutations.length, 2, 'Viewing updated brief must not save or refresh');
     await page.getByRole('link', { name: 'Investor analysis', exact: true }).click();
@@ -431,9 +431,9 @@ async function verify(engine, config, label) {
     await expect(decision.getByText('$174,800', { exact: true })).toBeVisible();
     const beforeSwitch = mutations.length;
     await page.goto(origin + '/leads/' + other.id); await expect(workspace).toBeVisible();
-    await expect(brief.getByText('2 populated datasets', { exact: true })).toBeVisible();
-    await expect(brief.getByText('1 saved sale candidate', { exact: true })).toBeVisible();
-    await expect(brief.getByText('1 reviewed selection', { exact: true })).toBeVisible();
+    await expect(brief.getByText('2 available record sections', { exact: true })).toBeVisible();
+    await expect(brief.getByText('1 saved sale to compare', { exact: true })).toBeVisible();
+    await expect(brief.getByText('1 reviewed comp', { exact: true })).toBeVisible();
     await tab('Property record');
     await expect(workspace.getByRole('tabpanel', {name:'Property record',exact:true}).locator('dd').filter({hasText:/^OTHER-LEAD-SAME-ADDRESS$/})).toBeVisible();
     await expect(workspace.locator('.pbk-attom-rows').getByText('2,100 sq ft', { exact: true })).toBeVisible();

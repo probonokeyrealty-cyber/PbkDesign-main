@@ -42,8 +42,9 @@ assert(
 );
 
 assert(
-  /Bridge search|Local fallback|Searching bridge/.test(topbar),
-  'ShellTopbar must render honest bridge/fallback search status text.'
+  /Workspace results/.test(topbar) && /Available on this device/.test(topbar) &&
+    /These results may be incomplete/.test(topbar),
+  'ShellTopbar must distinguish full search from potentially incomplete device results.'
 );
 
 assert(

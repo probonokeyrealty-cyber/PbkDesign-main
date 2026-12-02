@@ -51,7 +51,7 @@ export function GhlLeadPipeline({
   return (
     <div className="mt-3 grid gap-2" id="lead-ghl-pipeline">
       <p><strong>{pipeline.name}</strong> · {pipeline.currentStageLabel}</p>
-      <label htmlFor="ghl-next-stage">Next GoHighLevel stage for review</label>
+      <label htmlFor="ghl-next-stage">Next CRM stage for review</label>
       <select
         id="ghl-next-stage"
         className="pbk-input min-h-11 w-full"

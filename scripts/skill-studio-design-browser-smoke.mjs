@@ -84,7 +84,7 @@ async function verify(engine, viewport, device = {}) {
     });
 
     await page.goto(`${origin}/skills`, { waitUntil: 'domcontentloaded', timeout: 90_000 });
-    await expect(page.getByRole('heading', { name: 'Skill Studio', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Playbooks', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Teach Ava', exact: true }).click();
     const wizard = page.getByRole('dialog', { name: 'Teach Ava a new skill' });
     await wizard.getByLabel('Skill name').fill(name);

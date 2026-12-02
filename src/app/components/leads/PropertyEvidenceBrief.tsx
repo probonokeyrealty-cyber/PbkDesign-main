@@ -37,7 +37,7 @@ export function PropertyEvidenceBrief({ records, listing, sales, onOpen }: Evide
   } else if (!photoCount) {
     next = { tab: 'photos', action: 'Check photo sources', detail: 'There are no saved photos to verify property condition.' };
   } else if (retained || unavailable) {
-    next = { tab: 'record', action: 'Check record coverage', detail: 'Review datasets kept from an earlier snapshot or marked unavailable.' };
+    next = { tab: 'record', action: 'Check record coverage', detail: 'Review record sections kept from an earlier lookup or marked unavailable.' };
   } else if (sales?.partial) {
     next = { tab: 'comps', action: 'Check comp coverage', detail: 'Saved search coverage is limited.' };
   }
@@ -61,11 +61,11 @@ export function PropertyEvidenceBrief({ records, listing, sales, onOpen }: Evide
         <FileText className="pbk-evidence-brief-icon" size={18} aria-hidden />
         <div>
           <h4>Property record</h4>
-          <p>{records ? (sections.length ? counted(populated, 'populated dataset') : 'Saved property record') : 'No saved property record'}</p>
-          {retained > 0 && <p className="pbk-evidence-brief-caution">{retained} retained after a later refresh</p>}
-          {unavailable > 0 && <p className="pbk-evidence-brief-caution">{counted(unavailable, 'dataset')} unavailable</p>}
-          {records && capture(records.retrievedAt, 'Snapshot captured')}
-          {retained > 0 && (retainedCapture ? capture(retainedCapture, 'Oldest retained dataset captured') : <p className="pbk-evidence-brief-time">Retained dataset capture time unavailable.</p>)}
+          <p>{records ? (sections.length ? counted(populated, 'available record section') : 'Saved property record') : 'No saved property record'}</p>
+          {retained > 0 && <p className="pbk-evidence-brief-caution">{retained} kept from an earlier lookup</p>}
+          {unavailable > 0 && <p className="pbk-evidence-brief-caution">{counted(unavailable, 'record section')} unavailable</p>}
+          {records && capture(records.retrievedAt, 'Record captured')}
+          {retained > 0 && (retainedCapture ? capture(retainedCapture, 'Oldest kept section captured') : <p className="pbk-evidence-brief-time">Capture time for kept sections unavailable.</p>)}
         </div>
         <button type="button" className="pbk-btn pbk-btn-ghost pbk-btn-sm" onClick={() => onOpen('record')}>Review records <ArrowUpRight size={14} aria-hidden /></button>
       </article>
@@ -83,9 +83,9 @@ export function PropertyEvidenceBrief({ records, listing, sales, onOpen }: Evide
         <div>
           <h4>Comparable sales</h4>
           <div className="pbk-evidence-brief-counts">
-            <p>{candidates.length ? counted(candidates.length, 'saved sale candidate') : 'No saved recorded sales'}</p>
+            <p>{candidates.length ? `${candidates.length} saved sale${candidates.length === 1 ? '' : 's'} to compare` : 'No saved recorded sales'}</p>
             <p className={candidates.length > 0 && reviewed === 0 ? 'pbk-evidence-brief-caution' : undefined}>
-              {counted(reviewed, 'reviewed selection')}
+              {counted(reviewed, 'reviewed comp')}
             </p>
           </div>
           {sales?.partial && <p className="pbk-evidence-brief-caution">Saved search coverage is limited.</p>}

@@ -706,7 +706,7 @@ function buildBattlefieldItems(params: {
         score: clampBattlefieldScore((isContract ? 91 : 84) + (toNumber(amount, 0) ? 4 : 0)),
         source: 'snapshot.approvals',
         reason: isContract
-          ? 'Review this before Ava sends the DocuSign packet.'
+          ? 'Review this before Ava sends the contract packet.'
           : 'Ava needs a quick yes or no before this step continues.',
         cta: 'Review approval',
         pulse: isContract ? 'lime' : undefined,
@@ -994,8 +994,8 @@ function DataSourceCaption({
 }) {
   return (
     <details className="pbk-tech-details">
-      <summary>Technical details</summary>
-      <PbkDataSource endpoint={endpoint} status={status} note={friendlyRuntimeText(note)} />
+      <summary>{status === 'needs-wiring' ? 'Source details: setup needed' : 'Source details'}</summary>
+      <PbkDataSource disclosure={false} endpoint={endpoint} status={status} note={friendlyRuntimeText(note)} />
     </details>
   );
 }
@@ -1487,39 +1487,39 @@ function buildCommandCenterHealthInput({
 
 function buildCommandCenterHealthSummary(input: RuntimeRecord): OperatorHealthItem[] {
   return [
-    buildOperatorHealthItem('render', 'Render', input.render, {
+    buildOperatorHealthItem('render', 'Hosted workspace', input.render, {
       ready: 'Hosted bridge is reachable.',
       needs_attention: 'Hosted bridge needs a connection check.',
       checking: 'Checking the hosted bridge.',
     }),
-    buildOperatorHealthItem('openclaw', 'OpenClaw', input.openclaw, {
+    buildOperatorHealthItem('openclaw', 'Desktop connection', input.openclaw, {
       ready: 'Local command bridge is connected.',
       needs_attention: 'Local command bridge needs setup.',
       checking: 'Checking the local command bridge.',
     }),
-    buildOperatorHealthItem('redis', 'Redis', input.redis, {
+    buildOperatorHealthItem('redis', 'Work queue', input.redis, {
       ready: 'Fast queue and cache are ready.',
       needs_attention: 'Queue or cache needs attention.',
       checking: 'Checking queue and cache.',
     }),
-    buildOperatorHealthItem('postgres', 'Postgres', input.postgres, {
+    buildOperatorHealthItem('postgres', 'Saved records', input.postgres, {
       ready: 'Lead and workflow data are saved.',
       needs_attention: 'Saved workspace data needs attention.',
       checking: 'Checking saved workspace data.',
     }),
-    buildOperatorHealthItem('netlify', 'Netlify', input.netlify, {
+    buildOperatorHealthItem('netlify', 'Command Center', input.netlify, {
       ready: 'Agent dashboard is available.',
       needs_attention: 'Agent dashboard deploy needs attention.',
       checking: 'Checking the agent dashboard.',
     }),
-    buildOperatorHealthItem('slack', 'Slack', input.slack, {
+    buildOperatorHealthItem('slack', 'Team alerts', input.slack, {
       ready: 'Team alerts can be sent.',
       needs_attention: 'Team alerts need setup.',
       checking: 'Checking team alerts.',
     }),
-    buildOperatorHealthItem('docusign', 'DocuSign', input.docusign, {
+    buildOperatorHealthItem('docusign', 'Contracts', input.docusign, {
       ready: 'Contracts can be prepared for signature.',
-      needs_attention: 'Contracts need a DocuSign check before sending.',
+      needs_attention: 'Check the signature service before sending contracts.',
       checking: 'Checking contract sending.',
     }),
     buildOperatorHealthItem('sms', 'SMS', input.sms, {
@@ -2527,7 +2527,7 @@ export function CommandCenter() {
     toNumber(toolingSummary.requiredCount, toNumber(toolingSummary.totalCount, 0)) || 0;
   const toolingHighlights = [
     { label: 'Meta-Agent', meta: tooling?.metaAgent as Record<string, unknown> | undefined },
-    { label: 'BrowserOS Agent', meta: tooling?.browserOs as Record<string, unknown> | undefined },
+    { label: 'Research assistant', meta: tooling?.browserOs as Record<string, unknown> | undefined },
     {
       label: 'Browser Research',
       meta: tooling?.browserResearch as Record<string, unknown> | undefined,

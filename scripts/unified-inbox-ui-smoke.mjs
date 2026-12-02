@@ -221,7 +221,7 @@ assert(
 );
 assert(
   composer.includes('Awaiting approval') &&
-    composer.includes('accepted by provider') &&
+    composer.includes('accepted for sending') &&
     composer.includes('Send unconfirmed') &&
     composer.includes('beginInboxSubmission(sendFingerprint)') &&
     !composer.includes('Ava/Rex approval is required before the provider sends this message.'),
@@ -242,7 +242,7 @@ assert(
 assert(
   timeline.includes('pbk-conversation-event-delete') &&
     timeline.includes('confirmDelete') &&
-    timeline.includes('soft-delete the event') &&
+    timeline.includes('The original record will stay with your connected account.') &&
     timeline.includes('toastUndo'),
   'Timeline must expose a confirmed, reversible soft-delete action beside each event.'
 );
@@ -357,7 +357,8 @@ assert(
 assert(
   /bodyRef\.current === requestedBody/.test(composer) &&
     /channelRef\.current === requestedChannel/.test(composer) &&
-    /bodyRef\.current\.trim\(\) === submittedBody/.test(composer),
+    composer.includes('draftStore.beginSubmission()') &&
+    composer.includes('submission.finish(hold, clearAcceptedRevision)'),
   'Late Ava and provider responses must preserve newer operator edits.'
 );
 assert(

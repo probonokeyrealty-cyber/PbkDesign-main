@@ -378,9 +378,9 @@ function validateLeadForCall(lead: BridgeRecord) {
 }
 
 function validateContractBeforeSend(form: ContractFormState, lead: BridgeRecord) {
-  if (!text(form.seller1Name)) return 'Seller 1 name is required before DocuSign can be queued.';
+  if (!text(form.seller1Name)) return 'Seller 1 name is required before requesting signatures.';
   if (!isValidEmail(form.seller1Email)) {
-    return 'A valid Seller 1 email is required before DocuSign can be queued.';
+    return 'A valid Seller 1 email is required before requesting signatures.';
   }
   if (!isCallablePhone(getLeadPhone(lead))) {
     return 'A valid lead phone is required before sending this contract packet.';
@@ -928,16 +928,16 @@ function buildLeadsStats(leads: BridgeRecord[]): LeadsStats {
 function LeadsSourceRail() {
   return (
     <details className="pbk-tech-details" aria-label="Leads technical details">
-      <summary>Technical details</summary>
+      <summary>Source details</summary>
       <div className="pbk-leads-source-rail">
-        <PbkDataSource endpoint="GET /api/leads" status="ships" note="full lead roster" />
-        <PbkDataSource endpoint="POST /api/leads" status="ships" note="canonical seller portal" />
-        <PbkDataSource endpoint="GET /state" status="ships" note="snapshot fallback" />
-        <PbkDataSource endpoint="GET /api/leads/:id/full" status="ships" note="lead detail" />
-        <PbkDataSource endpoint="GET /api/leads/:id/last-call" status="ships" note="call memory" />
-        <PbkDataSource endpoint="PATCH /api/leads/:id" status="ships" note="CRM corrections" />
-        <PbkDataSource endpoint="POST /invoke: telnyx_call" status="ships" note="call lane" />
-        <PbkDataSource endpoint="POST /api/contract/send" status="ships" note="contract packet" />
+        <PbkDataSource disclosure={false} endpoint="GET /api/leads" status="ships" note="full lead roster" />
+        <PbkDataSource disclosure={false} endpoint="POST /api/leads" status="ships" note="canonical seller portal" />
+        <PbkDataSource disclosure={false} endpoint="GET /state" status="ships" note="snapshot fallback" />
+        <PbkDataSource disclosure={false} endpoint="GET /api/leads/:id/full" status="ships" note="lead detail" />
+        <PbkDataSource disclosure={false} endpoint="GET /api/leads/:id/last-call" status="ships" note="call memory" />
+        <PbkDataSource disclosure={false} endpoint="PATCH /api/leads/:id" status="ships" note="CRM corrections" />
+        <PbkDataSource disclosure={false} endpoint="POST /invoke: telnyx_call" status="ships" note="call lane" />
+        <PbkDataSource disclosure={false} endpoint="POST /api/contract/send" status="ships" note="contract packet" />
       </div>
     </details>
   );
@@ -946,7 +946,7 @@ function LeadsSourceRail() {
 function LeadsDataSourceDetails({ children }: { children: ReactNode }) {
   return (
     <details className="pbk-tech-details">
-      <summary>Technical details</summary>
+      <summary>Source details</summary>
       {children}
     </details>
   );
@@ -1077,7 +1077,7 @@ function LeadsPipelineRail({
           <h2 id="seller-roster-heading">Seller roster</h2>
         </div>
         <LeadsDataSourceDetails>
-          <PbkDataSource endpoint="GET /api/leads" status="ships" note={sourceNote} />
+          <PbkDataSource disclosure={false} endpoint="GET /api/leads" status="ships" note={sourceNote} />
         </LeadsDataSourceDetails>
       </div>
       {children}
@@ -1130,11 +1130,11 @@ function LeadWorkflowContext({ lead, preview = false }: { lead: BridgeRecord; pr
       )}
       <div className="pbk-lead-workflow-line">
         <span className="pbk-lead-workflow-stage" data-stage-source={currentStage.source ?? undefined}>
-          {currentStage.source && <span className="pbk-lead-workflow-origin">{currentStage.source === 'ghl' ? 'GHL' : 'PBK'}</span>}
+          {currentStage.source && <span className="pbk-lead-workflow-origin">{currentStage.source === 'ghl' ? 'CRM' : 'PBK'}</span>}
           {currentStage.text}
         </span>
         {currentStage.occurredAt && (
-          <time className="pbk-lead-workflow-time" dateTime={currentStage.occurredAt} title="GoHighLevel stage change">
+          <time className="pbk-lead-workflow-time" dateTime={currentStage.occurredAt} title="CRM stage change">
             {new Date(currentStage.occurredAt).toLocaleString(undefined, {
               month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
             })}
@@ -1553,7 +1553,7 @@ export function Leads() {
             : current
         );
         setLastCall(callResponse as BridgeRecord | null);
-        setDetailStatus({ tone: 'success', text: 'Lead synced from bridge.' });
+        setDetailStatus({ tone: 'success', text: 'Lead details updated.' });
       } catch (nextError) {
         if (cancelled || requestId !== requestTracker.current) return;
         const fallbackLead = selectedLeadRef.current;
@@ -1563,10 +1563,7 @@ export function Leads() {
         setLastCall(null);
         setDetailStatus({
           tone: 'error',
-          text:
-            nextError instanceof Error
-              ? `Bridge detail unavailable: ${nextError.message}`
-              : 'Bridge detail unavailable.',
+          text: 'Current lead details could not be loaded. Try again to check the latest details.',
           retry: 'detail',
         });
       } finally {
@@ -1779,7 +1776,7 @@ export function Leads() {
       showUiToast({
         tone: 'error',
         title: 'SMS unavailable',
-        desc: 'Add a canonical phone number before texting this seller.',
+        desc: 'Add a phone number to this lead before texting this seller.',
       });
       return;
     }
@@ -2690,17 +2687,17 @@ export function Leads() {
               <div className="mb-4">
                 <LeadsDataSourceDetails>
                   <div className="flex flex-wrap gap-2">
-                    <PbkDataSource
+                    <PbkDataSource disclosure={false}
                       endpoint="POST /api/leads"
                       status="ships"
                       note="create canonical seller portal"
                     />
-                    <PbkDataSource
+                    <PbkDataSource disclosure={false}
                       endpoint="localStorage:PBKAnalyzer"
                       status="ships"
                       note="deal/path seed only"
                     />
-                    <PbkDataSource
+                    <PbkDataSource disclosure={false}
                       endpoint="GET /api/leads/:id/full"
                       status="ships"
                       note="portal readback"
@@ -3417,7 +3414,7 @@ export function Leads() {
               <div>
                 <h3 className="text-lg font-semibold text-slate-100">Send Contract</h3>
                 <p className="text-xs text-slate-500">
-                  Path-aware DocuSign routing with fixed signer order.
+                  Contract details and signer order.
                 </p>
               </div>
               <button
@@ -3608,7 +3605,7 @@ export function Leads() {
                 ) : (
                   <Send size={15} />
                 )}
-                Send via DocuSign
+                Send for signature
               </button>
             </div>
           </div>
@@ -3745,13 +3742,13 @@ export function Leads() {
             className={`${softPanelClass} w-full max-w-md p-5`}
           >
             <div className="text-[11px] uppercase tracking-[0.16em] text-amber-300">
-              Final DocuSign check
+              Final signature review
             </div>
             <h3 id="contract-confirm-title" className="mt-2 text-lg font-semibold text-slate-100">
               Confirm contract send
             </h3>
             <p className="mt-2 text-sm text-slate-400">
-              Once DocuSign accepts this send, PBK cannot undo it. Confirm the signer email and lead
+              Once the signature service accepts this send, PBK cannot undo it. Confirm the signer email and lead
               phone before continuing.
             </p>
             <div className="mt-4 rounded-xl border border-slate-800 bg-slate-900 px-3 py-3 text-sm text-slate-300">

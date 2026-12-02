@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { build } from 'esbuild';
+import { createRequire } from 'node:module';
+
+const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+const compiled = await build({
+  stdin: {
+    contents: `export { PbkDataSource } from './src/components/pbk/index.tsx';
+      export { Sidebar, SHELL_NAV_ITEMS } from './src/app/shell/Sidebar.tsx';
+      export { createElement } from 'react';
+      export { renderToStaticMarkup } from 'react-dom/server';
+      export { StaticRouter } from 'react-router';`,
+    resolveDir: process.cwd(), loader: 'tsx',
+  },
+  bundle: true, write: false, platform: 'node', format: 'cjs',
+  packages: 'external', define: { 'import.meta.env': '{}' }, jsx: 'automatic',
+});
+// Keep package resolution rooted in the repository, without writing a bundle.
+const require = createRequire(import.meta.url);
+const module = { exports: {} };
+new Function('require', 'module', 'exports', compiled.outputFiles[0].text)(require, module, module.exports);
+const { PbkDataSource, SHELL_NAV_ITEMS, Sidebar, createElement: h, renderToStaticMarkup: render, StaticRouter } = module.exports;
+
+test('business navigation keeps existing destinations and allows AI agents', () => {
+  for (const [to, label] of [['/fleet', 'AI agents'], ['/memory', 'Team knowledge'], ['/skills', 'Playbooks']]) {
+    assert.equal(SHELL_NAV_ITEMS.find(item => item.to === to)?.label, label);
+    assert.ok(read('src/app/shell/FavoritesBar.tsx').includes(`'${to}': '${label}'`));
+  }
+  const html = render(h(StaticRouter, { location: '/' }, h(Sidebar, { collapsed: false, onToggleRail() {} })));
+  assert.match(html, /Team knowledge/);
+  assert.match(html, /<summary>Source details<\/summary>/);
+  assert.doesNotMatch(html, />Agent Fleet<|>Skill Studio<|>Memory</);
+});
+
+test('source evidence is available in a closed native disclosure, not a success claim', () => {
+  const html = render(h(PbkDataSource, { endpoint: 'GET /api/leads', status: 'ships', note: 'fixture source' }));
+  assert.match(html, /^<details[^>]*>/);
+  assert.doesNotMatch(html, /<details[^>]*\sopen(?:=|\s|>)/);
+  assert.match(html, /<summary>Source details<\/summary>/);
+  assert.match(html, /GET \/api\/leads/);
+  assert.doesNotMatch(html, />ships<|>Connected<|>Saved<|>Delivered</);
+  const pending = render(h(PbkDataSource, { endpoint: 'POST /fixture', status: 'needs-wiring' }));
+  assert.match(pending, /<summary>Source details: setup needed<\/summary>/);
+  const inline = render(h(PbkDataSource, { endpoint: 'GET /fixture', status: 'ships', disclosure: false }));
+  assert.match(inline, /^<div/);
+  assert.doesNotMatch(inline, /<details/);
+});
+
+test('lead and Inbox wording speaks to the team without changing identity or call evidence', () => {
+  const portal = read('src/app/routes/LeadPortal.tsx');
+  for (const old of ['Loading canonical seller record', 'This PATCH updates the shared bridge record', 'Editable human fields that save into the bridge BANT object']) {
+    assert.ok(!portal.includes(old), old);
+  }
+  assert.match(portal, /Opening seller details/);
+  assert.match(portal, /canonicalId !== savedLeadId/);
+  assert.match(portal, /telnyx\.live === true/);
+  assert.match(portal, /Simulation only; no live call was confirmed/);
+  assert.match(portal, /This action cannot be undone/);
+  const inbox = read('src/app/routes/UnifiedInbox.tsx');
+  assert.ok(!inbox.includes('canonical conversation thread'));
+  assert.match(inbox, /candidate\.leadId === requestedLeadId/);
+  assert.match(read('src/app/routes/Leads.tsx'), /Lead details updated\./);
+});
+
+test('mobile navigation stays behind the open seller form', () => {
+  assert.ok(/body:has\(\.pbk-lead-portal-edit\[data-state='open'\]\) \.pbk-mobile-shell-nav\s*\{\s*visibility: hidden;/.test(read('src/styles/pbk-components.css')));
+});

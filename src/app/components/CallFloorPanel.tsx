@@ -244,7 +244,7 @@ export function CallFloorPanel({
       showUiToast({
         tone: 'info',
         title: 'Requesting call...',
-        desc: `${getLeadName(lead)} is being sent to the bridge.`,
+        desc: `Preparing the call request for ${getLeadName(lead)}.`,
       });
       try {
         const response = await startLeadCallRequest({
@@ -267,8 +267,8 @@ export function CallFloorPanel({
           tone: approvalQueued ? 'info' : 'success',
           title: approvalQueued ? 'Call queued for approval' : 'Call request sent',
           desc: approvalQueued
-            ? `${getLeadName(lead)} needs operator approval before Telnyx dials.`
-            : `${getLeadName(lead)} was handed to the Telnyx call lane.`,
+            ? `${getLeadName(lead)} needs your approval before calling can begin.`
+            : `Check live call status for ${getLeadName(lead)} before assuming the call connected.`,
         });
       } catch (nextError) {
         showUiToast({
@@ -277,7 +277,7 @@ export function CallFloorPanel({
           desc:
             nextError instanceof Error
               ? nextError.message
-              : 'The bridge did not accept the call request.',
+              : 'The call request was not accepted.',
         });
       } finally {
         setDialingId((current) => (current === leadId ? '' : current));
@@ -390,14 +390,14 @@ export function CallFloorPanel({
       );
       showUiToast({
         tone: 'success',
-        title: 'Scheduled call added',
-        desc: `${item.leadName} was synced to the bridge appointment queue.`,
+        title: 'Callback added to PBK',
+        desc: `${item.leadName} is on your PBK callback list. A calendar booking has not been confirmed.`,
       });
     } catch (error) {
       showUiToast({
         tone: 'error',
         title: 'Scheduling failed',
-        desc: error instanceof Error ? error.message : 'The bridge did not schedule the callback.',
+        desc: error instanceof Error ? error.message : 'The callback could not be added to PBK.',
       });
     } finally {
       setScheduleActionPending('');
@@ -434,7 +434,7 @@ export function CallFloorPanel({
       showUiToast({
         tone: 'success',
         title: 'Callback restored',
-        desc: `${item.leadName} is back on the bridge appointment queue.`,
+        desc: `${item.leadName} is back on your PBK callback list. A calendar booking has not been confirmed.`,
       });
     } catch (error) {
       showUiToast({
@@ -443,7 +443,7 @@ export function CallFloorPanel({
         desc:
           error instanceof Error
             ? error.message
-            : 'The bridge did not restore the scheduled callback.',
+            : 'The callback could not be restored to PBK.',
         critical: true,
       });
     } finally {
@@ -469,8 +469,8 @@ export function CallFloorPanel({
         saveScheduledCalls(current.filter((nextItem) => nextItem.id !== id))
       );
       toastUndo({
-        title: 'Scheduled call canceled',
-        desc: 'Cancellation was synced to the bridge appointment queue.',
+        title: 'Callback removed from PBK',
+        desc: 'The callback was removed from your PBK call list.',
         undo: () => restoreScheduledCall(item),
       });
     } catch (error) {
@@ -480,7 +480,7 @@ export function CallFloorPanel({
         desc:
           error instanceof Error
             ? error.message
-            : 'The bridge did not cancel the scheduled callback.',
+            : 'The callback could not be removed from PBK.',
       });
     } finally {
       setScheduleActionPending('');
@@ -492,7 +492,7 @@ export function CallFloorPanel({
       showUiToast({
         tone: 'error',
         title: 'Notifications unavailable',
-        desc: 'This browser does not expose notifications.',
+        desc: 'This browser does not support call notifications. In-app alerts remain available.',
       });
       return;
     }
@@ -503,7 +503,7 @@ export function CallFloorPanel({
       title: permission === 'granted' ? 'Call alerts enabled' : 'Call alerts not enabled',
       desc:
         permission === 'granted'
-          ? 'Inbound call notifications can now appear in this browser.'
+          ? 'Incoming call notifications can now appear in this browser.'
           : 'You can still use in-app call floor alerts.',
     });
   };
@@ -514,7 +514,7 @@ export function CallFloorPanel({
         <div>
           <h2 className="text-sm font-semibold text-slate-100">Call Floor</h2>
           <p className="text-xs text-slate-500">
-            Search, call, and schedule from the existing lead snapshot.
+            Find a lead, request a call, or plan a callback.
           </p>
         </div>
         <button type="button" className="chip-btn" onClick={enableAlerts}>
@@ -703,8 +703,7 @@ export function CallFloorPanel({
           ))}
           {!visibleScheduledCalls.length && (
             <div className="rounded-xl border border-dashed border-slate-800 px-3 py-3 text-xs text-slate-500">
-              No scheduled calls yet. Pick a lead, choose a time, and it will sync to the bridge
-              queue.
+              No callbacks planned yet. Choose a lead and a time to add a callback to your PBK list.
             </div>
           )}
         </div>
@@ -745,7 +744,7 @@ export function CallFloorPanel({
               <span className="font-semibold text-slate-200">
                 {cancelScheduledCallDraft.leadName}
               </span>{' '}
-              from the bridge appointment queue.
+              from your PBK callback list.
             </p>
             <div className="mt-4 rounded-xl border border-slate-800 bg-slate-900 px-3 py-3 text-sm text-slate-300">
               {new Date(cancelScheduledCallDraft.scheduledAt).toLocaleString()} -{' '}

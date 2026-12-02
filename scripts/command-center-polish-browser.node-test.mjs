@@ -90,7 +90,7 @@ for (const [engine, width, theme, collapsed] of [
       await expect(page.locator('#pbk-workspace-main')).toBeFocused();
       if (width > 767) {
         const nav = page.getByRole('navigation', { name: 'Workspace pages', exact: true });
-        await expect(nav.getByRole('link', { name: 'Agent Fleet', exact: true })).toBeVisible();
+        await expect(nav.getByRole('link', { name: 'AI agents', exact: true })).toBeVisible();
         const toggle = page.getByRole('button', { name: collapsed ? 'Expand navigation rail' : 'Collapse navigation rail' });
         await expect(toggle.locator('svg')).toHaveCount(1);
         assert.ok((await toggle.boundingBox()).height >= 44);

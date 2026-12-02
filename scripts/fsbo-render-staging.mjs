@@ -18,6 +18,7 @@ async function run() {
   const databaseUrl = env.PBK_FSBO_STAGING_DATABASE_URL;
   const databaseHost = env.PBK_FSBO_STAGING_DATABASE_HOST;
   const revision = env.RENDER_GIT_COMMIT;
+  const instance = env.RENDER_INSTANCE_ID;
   const healthPort = Number(env.PORT || 10000);
   assert.ok(env.RENDER === 'true' && env.RENDER_SERVICE_NAME === 'pbk-fsbo-mock-staging' &&
     env.RENDER_SERVICE_TYPE === 'pserv' && env.RENDER_GIT_BRANCH === 'codex/fsbo-render-staging-20261202', 'wrong Render service');
@@ -76,15 +77,30 @@ async function run() {
     catch (error) { if (Date.now() >= deadline) throw error; await delay(250); }
   }
   const pool = new pg.Pool({ connectionString: databaseUrl, max: 1, ssl: { rejectUnauthorized: false } });
+  const listen = () => createServer((request, response) => {
+    const ready = request.method === 'GET' && request.url === '/healthz';
+    response.writeHead(ready ? 200 : 404, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(ready ? { ok: true, mode: 'mock-only' } : { ok: false }));
+  }).listen(healthPort, '0.0.0.0');
+  const audit = async () => {
+    const { rows } = await pool.query(`SELECT id, event, previous_hash, event_hash, phase,
+      EXTRACT(EPOCH FROM (statement_timestamp() - created_at))::double precision * 1000 AS age_ms
+      FROM pbk_governance.fsbo_audit ORDER BY id`);
+    let tip = null;
+    for (const row of rows) {
+      assert.equal(row.previous_hash, tip);
+      assert.equal(hashFsboAuditEntry(tip, row.event), row.event_hash);
+      assert.ok(![testToken, apiKey, teamPasscode].some(secret => JSON.stringify(row).includes(secret)), 'secret in audit');
+      tip = row.event_hash;
+    }
+    const active = rows.filter(row => row.phase === 'started' && row.age_ms < 60_000);
+    return { rows, tip, active, oldestAgeMs: active[0]?.age_ms ?? null };
+  };
   try {
-    const { rows: [window] } = await pool.query(`SELECT COALESCE(GREATEST(0, EXTRACT(EPOCH FROM
-      (max(created_at) + interval '1 minute' - clock_timestamp())))::double precision, 0) AS seconds,
-      COALESCE(max(id),0) AS last_id FROM pbk_governance.fsbo_audit`);
-    if (window.seconds > 0) await delay(Math.ceil(window.seconds * 1000) + 250);
-    const payload = Buffer.from(JSON.stringify({ role: 'team', actor: 'FSBO mock verifier',
-      expiresAt: Date.now() + 120_000, nonce: randomUUID() })).toString('base64url');
-    const signature = createHmac('sha256', apiKey + ':' + teamPasscode).update(payload).digest('base64url');
     const ask = async () => {
+      const payload = Buffer.from(JSON.stringify({ role: 'team', actor: 'FSBO mock verifier',
+        expiresAt: Date.now() + 120_000, nonce: randomUUID() })).toString('base64url');
+      const signature = createHmac('sha256', apiKey + ':' + teamPasscode).update(payload).digest('base64url');
       const response = await call('/api/assistant/chat', { method: 'POST',
         headers: { 'x-pbk-team-token': `${payload}.${signature}`, 'content-type': 'application/json' },
         body: JSON.stringify({ message: 'Find FSBO in ZIP 90221' }) });
@@ -93,6 +109,30 @@ async function run() {
       assert.ok(![testToken, apiKey, teamPasscode].some(secret => JSON.stringify(result).includes(secret)), 'secret in response');
       return result.toolResult;
     };
+    const direct = () => call('/api/tools/fsbo_search', { method: 'POST',
+      headers: { ...founder, 'content-type': 'application/json' }, body: '{"zip":"90221"}' });
+    const inherited = await audit();
+    if (inherited.active.length === 6 && inherited.oldestAgeMs < 57_000) {
+      assert.equal((await ask())?.result, 'fsbo_search_quota_exceeded');
+      const result = await direct();
+      assert.equal(result.status, 429);
+      assert.equal(result.headers.get('retry-after'), '60');
+      assert.equal(attempts, 0, 'inherited quota must block requests before the mock feed');
+      const unchanged = await audit();
+      assert.deepEqual(unchanged.active.map(row => row.id), inherited.active.map(row => row.id));
+      assert.equal(unchanged.rows.length, inherited.rows.length);
+      assert.equal(unchanged.tip, inherited.tip);
+      console.log('FSBO_RESTART_WINDOW_VERIFIED ' + JSON.stringify({ revision, instance,
+        reservations: unchanged.active.map(row => row.id), oldestAgeMs: Math.ceil(unchanged.oldestAgeMs),
+        chatQuotaBlocked: true, directQuotaStatus: result.status, mockAttempts: attempts,
+        auditRows: unchanged.rows.length, auditTip: unchanged.tip, auditChainVerified: true }));
+      listen();
+      return;
+    }
+
+    const lastRow = inherited.rows.at(-1);
+    const waitMs = lastRow ? Math.max(0, 60_000 - lastRow.age_ms) : 0;
+    if (waitMs > 0) await delay(Math.ceil(waitMs) + 250);
     const initialHealth = (await health()).status;
     assert.ok(['unverified', 'healthy', 'degraded'].includes(initialHealth), 'governance not ready');
     const found = await ask();
@@ -109,31 +149,23 @@ async function run() {
     for (let i = 0; i < 4; i++) assert.equal((await ask())?.result, 'fsbo_research');
     assert.equal((await health()).status, 'healthy');
     assert.equal((await ask())?.result, 'fsbo_search_quota_exceeded');
-    const direct = await call('/api/tools/fsbo_search', { method: 'POST',
-      headers: { ...founder, 'content-type': 'application/json' }, body: '{"zip":"90221"}' });
-    assert.equal(direct.status, 429);
-    assert.equal(direct.headers.get('retry-after'), '60');
+    const limited = await direct();
+    assert.equal(limited.status, 429);
+    assert.equal(limited.headers.get('retry-after'), '60');
     assert.equal(attempts, 6);
-    const { rows } = await pool.query('SELECT id, event, previous_hash, event_hash FROM pbk_governance.fsbo_audit ORDER BY id');
-    const recorded = rows.filter(row => BigInt(row.id) > BigInt(window.last_id));
+    const armed = await audit();
+    const recorded = armed.rows.filter(row => BigInt(row.id) > BigInt(lastRow?.id ?? 0));
     assert.equal(recorded.length, 12);
     assert.equal(recorded.filter(row => row.event.type === 'fsbo.search').length, 6);
     assert.equal(recorded.filter(row => row.event.httpStatus === 503).length, 1);
-    let previous = null;
-    for (const row of rows) {
-      assert.equal(row.previous_hash, previous);
-      assert.equal(hashFsboAuditEntry(previous, row.event), row.event_hash);
-      assert.ok(![testToken, apiKey, teamPasscode].some(secret => JSON.stringify(row).includes(secret)), 'secret in audit');
-      previous = row.event_hash;
-    }
     const evidence = { revision, mode: 'mock-only', initialHealth, health: ['healthy', 'degraded', 'healthy'],
       mockAttempts: attempts, chatQuotaBlocked: true, directQuotaStatus: 429, auditRows: recorded.length, auditChainVerified: true };
     console.log('FSBO_STAGING_VERIFIED ' + JSON.stringify(evidence));
-    createServer((request, response) => {
-      const ready = request.method === 'GET' && request.url === '/healthz';
-      response.writeHead(ready ? 200 : 404, { 'content-type': 'application/json' });
-      response.end(JSON.stringify(ready ? { ok: true, mode: 'mock-only' } : { ok: false }));
-    }).listen(healthPort, '0.0.0.0');
+    listen().once('listening', () => {
+      console.log('FSBO_RESTART_WINDOW_ARMED ' + JSON.stringify({ revision, instance,
+        reservations: armed.active.map(row => row.id), expiresAt: new Date(Date.now() + 60_000 - armed.oldestAgeMs).toISOString(),
+        auditRows: armed.rows.length, auditTip: armed.tip }));
+    });
   } finally { await pool.end(); }
 }
 

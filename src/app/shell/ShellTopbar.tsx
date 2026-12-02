@@ -208,7 +208,7 @@ export function ShellTopbar({
           setSearchResults(normalizeBridgeSearchResults(response.results || [], needle, source));
           setSearchSource('Workspace results');
         })
-        .catch((error) => {
+        .catch(() => {
           if (cancelled) return;
           setSearchResults(fallbackSearchResults);
           setSearchSource('Available on this device');

@@ -267,7 +267,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
       .catch(() => null)
       .then(namespace => { if (current) setResolved({ context, namespace: namespace || memoryNamespaces.get(context) }); });
     return () => { current = false; };
-  }, [context]);
+  }, [context, config.endpoint, credential, memoryNamespaces]);
   if (resolved?.context !== context) {
     return <section className="pbk-conversation-composer" aria-label="Message composer" aria-busy="true">Preparing your draft...</section>;
   }

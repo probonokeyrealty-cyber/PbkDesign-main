@@ -1554,7 +1554,7 @@ export function Leads() {
         );
         setLastCall(callResponse as BridgeRecord | null);
         setDetailStatus({ tone: 'success', text: 'Lead details updated.' });
-      } catch (nextError) {
+      } catch {
         if (cancelled || requestId !== requestTracker.current) return;
         const fallbackLead = selectedLeadRef.current;
         setLeadDetail(

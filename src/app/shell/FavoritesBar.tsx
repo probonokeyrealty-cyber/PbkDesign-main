@@ -116,7 +116,7 @@ export function FavoritesBar({ snapshot, refresh }: FavoritesBarProps = {}) {
       });
       setFavoriteSource('Account preferences');
       await refresh?.();
-    } catch (error) {
+    } catch {
       setFavoriteSource('This browser');
       showUiToast({
         tone: 'warning',

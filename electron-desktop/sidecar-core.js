@@ -153,6 +153,7 @@ function buildSidecarStatusPayload(config = {}) {
       screenObserve: Boolean(config.screenEnabled),
       typeText: Boolean(config.automationEnabled),
       localLlm: Boolean(config.localLlmEnabled),
+      ...(config.codexBuild ? { codexBuild: true } : {}),
     },
   };
 }

@@ -35,7 +35,7 @@ try {
   server = preview.server;
   const { origin } = preview;
   const matrix = process.argv.includes('--initial') || probeStaleGuard ? [[chromium, 1440, 'dark']] : [
-    [chromium, 1440, 'dark'], [chromium, 1280, 'light'], [webkit, 390, 'dark'], [webkit, 320, 'light'],
+    [chromium, 1440, 'dark'], [chromium, 390, 'dark'], [chromium, 1280, 'light'], [webkit, 390, 'dark'], [webkit, 320, 'light'],
   ];
   for (const [type, width, theme] of matrix) {
     const browser = await type.launch();
@@ -92,6 +92,13 @@ try {
       await expect(group('sample-1')).toContainText('Ava');
       const storageBefore = await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }));
       await expect(group('sample-1').getByText(wording, { exact: true })).toBeVisible();
+      const nextAction = group('sample-1').locator('.pbk-lead-next-action');
+      await expect(nextAction.getByText(wording, { exact: true })).toBeVisible();
+      await expect(nextAction.getByRole('link', { name: /^Open lead/ })).toHaveAttribute('href', '/leads/sample-1');
+      await expect(nextAction.locator('[data-lead-roster-reference]')).toHaveText('sample-1');
+      await expect(group('sample-10').getByRole('link', { name: /^Open lead/ })).toHaveAttribute('href', '/leads/sample-10');
+      await expect(group('sample-partial').getByRole('link', { name: /^Open lead/ })).toHaveAttribute('href', '/leads/sample-partial');
+      assert(await nextAction.evaluate(node => node.scrollWidth <= node.clientWidth), 'Next step and action fit inside the row');
       await expect(group('sample-1')).toContainText('Next stage for review');
       await expect(group('sample-empty')).toContainText('Unassigned');
       await expect(group('sample-empty')).toContainText('No next step recorded');
@@ -119,7 +126,10 @@ try {
       await previewButton('Sample Ava').press('Enter');
       await expect(group('sample-1', true)).toBeVisible();
       await expect(group('sample-1', true)).toHaveAccessibleName('Selected lead workflow for Sample Ava');
-      assert.equal(await group('sample-1', true).innerText(), await group('sample-1').innerText());
+      const workflowText = (context) => context.locator(
+        '.pbk-lead-workflow-next, [data-lead-roster-reference], .pbk-lead-workflow-assignment, .pbk-lead-workflow-line'
+      ).allTextContents();
+      assert.deepEqual(await workflowText(group('sample-1', true)), await workflowText(group('sample-1')));
       const previewActions = page.locator('.pbk-lead-workflow-context.is-preview + div > button');
       assert(await previewActions.evaluateAll(nodes => nodes.every(node => node.getBoundingClientRect().height >= 44)), 'Preview actions retain 44px targets');
       await expect(group('sample-1', true)).not.toContainText(/Working now|Verified|Overdue|Appointment confirmed/);
@@ -193,8 +203,11 @@ try {
       const open = page.getByRole('link', { name: 'Open lead Sample Encoded at 6 Fictional Avenue', exact: true });
       await expect(open).toBeVisible();
       assert.equal(await open.evaluate(node => node.getBoundingClientRect().height >= 44), true);
+      await open.click({ trial: true });
+      const rosterReference = await group(records[5].id).locator('[data-lead-roster-reference]').textContent();
       await open.focus(); await open.press('Enter');
       await expect(page).toHaveURL(`${origin}/leads/${encodeURIComponent(records[5].id)}`);
+      await expect(page.locator('[data-triage-lead-id]')).toHaveText(rosterReference);
       await page.getByRole('button', { name: 'Back to leads', exact: true }).click();
       await expect(open).toBeFocused();
       await page.reload();

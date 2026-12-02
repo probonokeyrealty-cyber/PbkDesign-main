@@ -154,7 +154,10 @@ assert(
 );
 assert(
   leads.includes('onClick={() => setSelectedLeadId(id)}') &&
-    leads.includes('navigate(`/leads/${encodeURIComponent(activeLeadId)}`') &&
+    leads.includes('const href = `/leads/${encodeURIComponent(id)}`') &&
+    leads.includes('data-lead-workspace-id={id}') &&
+    leads.includes('navigate(href, { state: { leadReturn: leadReturnContext(id, \'open\') } })') &&
+    leads.includes('navigate(`/leads/${encodeURIComponent(recordId)}`') &&
     leads.includes('Agreed pricing / last offer') &&
     leads.includes('Contract path'),
   'Lead roster selection must stay in the workspace while an explicit Open lead action reaches the full portal.'

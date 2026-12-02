@@ -168,6 +168,37 @@ async function run() {
 
     const lastRow = inherited.rows.at(-1);
     await waitForClearMinute(inherited);
+    const priorReservations = inherited.rows.filter(row => row.phase === 'started').slice(-6);
+    const hadFullMinute = priorReservations.length === 6 && priorReservations[0].age_ms - priorReservations[5].age_ms < 60_000;
+    if (hadFullMinute) {
+      const cleared = await audit();
+      assert.equal(cleared.active.length, 0, 'the old minute window must have fully expired');
+      assert.equal(cleared.rows.length, inherited.rows.length);
+      assert.equal(cleared.tip, inherited.tip);
+      const found = await ask();
+      assert.equal(found?.result, 'fsbo_research');
+      assert.equal(found.candidates.length, 5);
+      assert.equal(found.received, 6);
+      assert.equal(attempts, 1);
+      const updated = await audit();
+      const additions = updated.rows.slice(cleared.rows.length);
+      assert.deepEqual(additions.map(row => row.phase), ['started', 'finished']);
+      const [reservation, outcome] = additions;
+      assert.deepEqual(updated.active.map(row => row.id), [reservation.id]);
+      assert.equal(outcome.event.requestId, reservation.event.requestId);
+      assert.ok(outcome.event.ok && outcome.event.result === 'fsbo_research');
+      assert.equal(reservation.previous_hash, cleared.tip);
+      assert.equal(outcome.previous_hash, reservation.event_hash);
+      assert.equal(updated.tip, outcome.event_hash);
+      console.log('FSBO_EXPIRED_WINDOW_VERIFIED ' + JSON.stringify({ revision, instance,
+        priorReservations: priorReservations.map(row => row.id), activeBefore: cleared.active.length,
+        avaChatResult: found.result, candidates: found.candidates.length, mockAttempts: attempts,
+        auditRowsBefore: cleared.rows.length, auditRowsAfter: updated.rows.length, priorAuditTip: cleared.tip,
+        appended: additions.map(row => ({ id: row.id, phase: row.phase, previous: row.previous_hash, hash: row.event_hash })),
+        auditTip: updated.tip, auditChainVerified: true }));
+      serveHandoff();
+      return;
+    }
     const initialHealth = (await health()).status;
     assert.ok(['unverified', 'healthy', 'degraded'].includes(initialHealth), 'governance not ready');
     const found = await ask();

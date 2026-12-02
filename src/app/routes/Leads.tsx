@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { readLeadQueueReturn, type LeadQueueReturn } from '../utils/leadQueueReturn';
-import { resolveLeadWorkflowDisplay } from '../utils/leadTriage';
+import { formatLeadReference, resolveLeadWorkflowDisplay } from '../utils/leadTriage';
 import { readAvaLeadSearch } from '../utils/avaBrowserCommand.mjs';
 import {
   AlertCircle,
@@ -1092,35 +1092,74 @@ function LeadsPipelineRail({
   );
 }
 
-function LeadWorkflowContext({ lead, preview = false }: { lead: BridgeRecord; preview?: boolean }) {
+function LeadWorkflowContext({
+  lead,
+  preview = false,
+  openLead,
+}: {
+  lead: BridgeRecord;
+  preview?: boolean;
+  openLead?: (id: string) => ReactNode;
+}) {
   const workflow = resolveLeadWorkflowDisplay(lead);
   const { assignment, currentStage, nextStep, nextStage } = workflow;
   const AssignmentIcon = assignment.isAva ? Bot : UserRound;
   const compliance = asBridgeRecord(lead.compliance);
-  const dnc = [lead.dncStatus, compliance.dncStatus].map((value) =>
-    text(value).toLowerCase().replace(/[_-]+/g, ' ')
-  ).filter(Boolean);
+  const dnc = [lead.dncStatus, compliance.dncStatus]
+    .map((value) => text(value).toLowerCase().replace(/[_-]+/g, ' '))
+    .filter(Boolean);
   const consent = [lead.tcpaConsent, compliance.tcpaConsent, compliance.consentStatus]
-    .map((value) => text(value).toLowerCase()).filter(Boolean);
-  const blocked = lead.dnc === true || compliance.dnc === true
-    || dnc.some((value) => ['blocked', 'dnc', 'do not call', 'do not contact', 'opted out', 'revoked', 'requested'].includes(value))
-    || consent.some((value) => ['no', 'opted_out', 'revoked'].includes(value));
-  const onFile = dnc.length > 0 && dnc.every((value) => value === 'clear')
-    && consent.length > 0 && consent.every((value) => value === 'yes');
+    .map((value) => text(value).toLowerCase())
+    .filter(Boolean);
+  const blocked =
+    lead.dnc === true ||
+    compliance.dnc === true ||
+    dnc.some((value) =>
+      [
+        'blocked',
+        'dnc',
+        'do not call',
+        'do not contact',
+        'opted out',
+        'revoked',
+        'requested',
+      ].includes(value)
+    ) ||
+    consent.some((value) => ['no', 'opted_out', 'revoked'].includes(value));
+  const onFile =
+    dnc.length > 0 &&
+    dnc.every((value) => value === 'clear') &&
+    consent.length > 0 &&
+    consent.every((value) => value === 'yes');
   const contactTone = blocked ? 'blocked' : onFile ? 'recorded' : 'review';
 
   return (
-    <div className={`pbk-lead-workflow-context${preview ? ' is-preview' : ''}`}
-      role="group" aria-label={`${preview ? 'Selected lead workflow' : 'Workflow'} for ${getSellerName(lead)}`}
-      data-lead-workflow-id={workflow.leadId ?? undefined}>
+    <div
+      className={`pbk-lead-workflow-context${preview ? ' is-preview' : ''}`}
+      role="group"
+      aria-label={`${preview ? 'Selected lead workflow' : 'Workflow'} for ${getSellerName(lead)}`}
+      data-lead-workflow-id={workflow.leadId ?? undefined}
+    >
+      <div className="pbk-lead-next-action" data-next-step-state={nextStep.state}>
+        <div className="pbk-lead-workflow-next">
+          <span className="pbk-lead-workflow-next-label">Next step</span>
+          <span>{nextStep.text}</span>
+        </div>
+        {workflow.leadId ? (
+          <div className="pbk-lead-next-target">
+            <code data-lead-roster-reference title={workflow.leadId}>
+              {formatLeadReference(workflow.leadId)}
+            </code>
+            {openLead?.(workflow.leadId)}
+          </div>
+        ) : (
+          openLead && <span className="pbk-lead-workflow-next-label">Lead unavailable</span>
+        )}
+      </div>
       <div className="pbk-lead-workflow-assignment" data-assignment-state={assignment.state}>
         <AssignmentIcon size={14} aria-hidden="true" />
         <span className="pbk-lead-workflow-next-label">Assigned to</span>
         <span>{assignment.text}</span>
-      </div>
-      <div className="pbk-lead-workflow-next">
-        <span className="pbk-lead-workflow-next-label">Next step</span>
-        <span>{nextStep.text}</span>
       </div>
       {nextStage.state !== 'absent' && (
         <div className="pbk-lead-workflow-next is-stage-review">
@@ -1129,18 +1168,37 @@ function LeadWorkflowContext({ lead, preview = false }: { lead: BridgeRecord; pr
         </div>
       )}
       <div className="pbk-lead-workflow-line">
-        <span className="pbk-lead-workflow-stage" data-stage-source={currentStage.source ?? undefined}>
-          {currentStage.source && <span className="pbk-lead-workflow-origin">{currentStage.source === 'ghl' ? 'GHL' : 'PBK'}</span>}
+        <span
+          className="pbk-lead-workflow-stage"
+          data-stage-source={currentStage.source ?? undefined}
+        >
+          {currentStage.source && (
+            <span className="pbk-lead-workflow-origin">
+              {currentStage.source === 'ghl' ? 'GHL' : 'PBK'}
+            </span>
+          )}
           {currentStage.text}
         </span>
         {currentStage.occurredAt && (
-          <time className="pbk-lead-workflow-time" dateTime={currentStage.occurredAt} title="GoHighLevel stage change">
+          <time
+            className="pbk-lead-workflow-time"
+            dateTime={currentStage.occurredAt}
+            title="GoHighLevel stage change"
+          >
             {new Date(currentStage.occurredAt).toLocaleString(undefined, {
-              month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+              month: 'short',
+              day: 'numeric',
+              hour: 'numeric',
+              minute: '2-digit',
+              timeZoneName: 'short',
             })}
           </time>
         )}
-        <span className="pbk-lead-workflow-contact" data-contact-status={contactTone} title="Saved contact records">
+        <span
+          className="pbk-lead-workflow-contact"
+          data-contact-status={contactTone}
+          title="Saved contact records"
+        >
           {blocked ? 'Contact blocked' : onFile ? 'Consent on file' : 'Contact review'}
         </span>
       </div>
@@ -1243,6 +1301,7 @@ export function Leads() {
         className="pbk-lead-workspace-link"
         data-lead-workspace-id={id}
         aria-label={`Open lead ${sellerName} at ${address}`}
+        aria-description={`Lead record ${id}`}
         onClick={(event) => {
           if (
             event.button !== 0 ||
@@ -2155,8 +2214,11 @@ export function Leads() {
                         variant="mobile"
                       />
                     </button>
-                    {renderOpenLeadLink(id, sellerName, address)}
                     <div className="pbk-lead-mobile-summary">
+                      <LeadWorkflowContext
+                        lead={lead}
+                        openLead={(recordId) => renderOpenLeadLink(recordId, sellerName, address)}
+                      />
                       <span className="grid grid-cols-2 gap-2 text-[11px] text-slate-400">
                         <span>
                           After-repair value{' '}
@@ -2181,7 +2243,6 @@ export function Leads() {
                           </span>
                         ))}
                       </span>
-                      <LeadWorkflowContext lead={lead} />
                     </div>
                     <span className="flex flex-col items-end gap-2">
                       <span
@@ -2286,9 +2347,11 @@ export function Leads() {
                           </span>
                         </span>
                       </button>
-                      {renderOpenLeadLink(id, sellerName, address)}
                     </div>
-                    <LeadWorkflowContext lead={lead} />
+                    <LeadWorkflowContext
+                      lead={lead}
+                      openLead={(recordId) => renderOpenLeadLink(recordId, sellerName, address)}
+                    />
                     <span className="pbk-lead-ledger-actions flex flex-wrap items-center gap-2">
                       <span className="pbk-lead-ledger-score">{getLeadScore(lead)} score</span>
                       <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1 text-[10px] uppercase tracking-[0.14em] text-slate-300">
@@ -2380,19 +2443,24 @@ export function Leads() {
                     </span>
                   </div>
                 </div>
-                <LeadWorkflowContext lead={activeLead} preview />
+                <LeadWorkflowContext
+                  lead={activeLead}
+                  preview
+                  openLead={(recordId) => (
+                    <button
+                      type="button"
+                      className="pbk-lead-workspace-link"
+                      onClick={() =>
+                        navigate(`/leads/${encodeURIComponent(recordId)}`, {
+                          state: { leadReturn: leadReturnContext(recordId) },
+                        })
+                      }
+                    >
+                      Open lead <ArrowUpRight size={14} aria-hidden="true" />
+                    </button>
+                  )}
+                />
                 <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      navigate(`/leads/${encodeURIComponent(activeLeadId)}`, {
-                        state: { leadReturn: leadReturnContext(activeLeadId) },
-                      })
-                    }
-                    className="inline-flex items-center gap-2 rounded-lg bg-sky-300 px-3 py-2 text-xs font-bold text-slate-950 transition hover:bg-sky-200"
-                  >
-                    Open lead <ArrowUpRight size={14} aria-hidden="true" />
-                  </button>
                   <button
                     type="button"
                     onClick={() => void startQuickLeadCall(activeLead)}

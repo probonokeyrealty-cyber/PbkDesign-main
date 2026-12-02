@@ -126,7 +126,7 @@ import { recordAvaResponseLatencyStatus } from './ava-latency-status.mjs';
 import { readPhoneTtsAudio, summarizePhoneTurnTiming } from './ava-phone-latency.mjs';
 import { createAvaStaffVoiceTurnBuffer, planStaffAvaPriceTurn, renderStaffAvaPriceRecall } from './ava-staff-voice-turn.mjs';
 import { appendAssistantMessage, buildAssistantPrompt, createAssistantSessionId, detectAssistantIntent, findAssistantLeadMatch, findAssistantStreetLeads, normalizeAssistantSession, planAssistantIntent, readAvaSavedLeadReviewId, sanitizeAssistantTurn, summarizeAvaSavedLeadReview, summarizeAvaTodayWorkQueue } from './ava-assistant-chat.mjs';
-import { runAvaMissionController } from './ava-mission-controller.mjs';
+import { formatAvaIntelligenceCoverage, resolveAvaLeadContext, runAvaMissionController } from './ava-mission-controller.mjs';
 import { bindAnalyzerScenario, createAnalyzerContextStore, resolveAgentContext, summarizeAnalyzerContext } from './agent-context-resolver.mjs';
 import { buildLeadCommitEnvelope } from './lead-field-provenance.mjs';
 import { loadBatchReviewRoster } from './batch-review-roster.mjs';
@@ -16089,10 +16089,12 @@ function findLeadContext(params = {}) {
     address: explicitAddress,
     email: params.email || '',
   };
-  const matchedLeadImport = hasExplicitContext ? (state.leadImports || []).find((lead) => leadMatchesIdentifiers(lead, explicitIdentifiers)) || null : null;
+  const matchedLeadImport = explicitLeadId
+    ? resolveAvaLeadContext(state.leadImports, params.leadId, { lead_id: params.lead_id }).lead
+    : hasExplicitContext ? (state.leadImports || []).find((lead) => leadMatchesIdentifiers(lead, explicitIdentifiers)) || null : null;
   const matchedCall = hasExplicitContext
     ? (state.calls || []).find((call) =>
-        leadMatchesIdentifiers(
+        explicitLeadId ? String(call.leadId || call.lead_id || '').trim() === explicitLeadId : leadMatchesIdentifiers(
           {
             id: call.id,
             leadId: call.leadId,
@@ -16106,7 +16108,7 @@ function findLeadContext(params = {}) {
     : null;
   const matchedApproval = hasExplicitContext
     ? (state.approvals || []).find((approval) =>
-        leadMatchesIdentifiers(
+        explicitLeadId ? String(approval.leadId || approval.lead_id || '').trim() === explicitLeadId : leadMatchesIdentifiers(
           {
             id: approval.id,
             leadId: approval.leadId,
@@ -43854,6 +43856,10 @@ function savedOutlookLeadEmail(lead) {
   return String(lead?.seller?.email || lead?.email || '').trim();
 }
 
+function resolveExplicitContractLead(params) {
+  return resolveAvaLeadContext(state.leadImports, params.leadId, { lead_id: params.lead_id }).lead;
+}
+
 function resolveProviderActionReplayParams(toolName, params = {}) {
   const resolved = { ...params };
   const context = findLeadContext(params);
@@ -43876,11 +43882,19 @@ function resolveProviderActionReplayParams(toolName, params = {}) {
     resolved.customBody = content.text;
     resolved.subject = content.subject;
   }
+  if (toolName === 'prepare_and_send_contract' && (params.leadId || params.lead_id)) {
+    const lead = resolveExplicitContractLead(params);
+    const ownedContext = lead ? getLeadOwnedCallContext(lead, lead.leadId || lead.lead_id || lead.id) : {};
+    resolved.seller1Email = String(params.seller1Email || params.sellerEmail || params.email || savedOutlookLeadEmail(lead)).trim();
+    resolved.seller2Email = String(params.seller2Email || params.secondSellerEmail || lead?.second_seller_email || ownedContext.seller2Email || '').trim();
+    resolved.email = resolved.seller1Email;
+  }
   return buildProviderActionReplayParams(resolved);
 }
 
 function buildProviderActionContextHash(toolName, params = {}) {
-  const lead = findLatestLeadImport(params);
+  const lead = toolName === 'prepare_and_send_contract' && (params.leadId || params.lead_id)
+    ? resolveExplicitContractLead(params) : findLatestLeadImport(params);
   const leadId = params.leadId || lead?.leadId || '';
   const address = params.address || params.propertyAddress || lead?.property?.address || '';
   const contracts = (state.contracts || []).filter((item) =>
@@ -60837,8 +60851,13 @@ const toolHandlers = {
 
   async prepare_and_send_contract(params = {}) {
     recordToolUse('prepare_and_send_contract');
-    const leadLookup = params.leadId || params.lead_id || params.id || params.address || params.email || '';
-    const full = leadLookup ? buildLeadFullView(String(leadLookup)) : null;
+    const explicitLeadId = String(params.leadId || params.lead_id || '').trim();
+    const leadLookup = explicitLeadId || params.id || params.address || params.email || '';
+    const exactLead = explicitLeadId ? resolveExplicitContractLead(params) : null;
+    if (explicitLeadId && !exactLead) {
+      return { ok: false, result: 'contract_lead_unresolved', error: 'The selected contract lead no longer resolves exactly.' };
+    }
+    const full = exactLead ? buildLeadFullView(exactLead) : (leadLookup ? buildLeadFullView(String(leadLookup)) : null);
     const lead = full?.lead || {};
     const seller = lead.seller || {};
     const property = lead.property || {};
@@ -60849,12 +60868,14 @@ const toolHandlers = {
     const seller1Name = String(params.seller1Name || params.sellerName || params.leadName || lead.name || seller.name || 'Seller').trim();
     const seller1Email = String(params.seller1Email || params.sellerEmail || params.email || lead.email || seller.email || '').trim();
     const seller2Name = String(params.seller2Name || params.secondSellerName || lead.second_seller_name || callContext.seller2Name || '').trim();
-    const seller2Email = String(params.seller2Email || params.secondSellerEmail || lead.second_seller_email || callContext.seller2Email || '').trim();
+    const seller2Email = String(params.seller2Email ?? (params.secondSellerEmail || lead.second_seller_email || callContext.seller2Email || '')).trim();
     const slot2Name = String(params.slot2Name || params.rbpManagerName || (selectedPath === 'rbp' ? process.env.RBP_MANAGER_NAME : '') || 'Probono Key Realty').trim();
     const slot2Email = String(params.slot2Email || params.rbpManagerEmail || (selectedPath === 'rbp' ? process.env.RBP_MANAGER_EMAIL : '') || 'info@probonokeyrealty.com').trim();
     const companyEmail = String(params.companyEmail || process.env.PBK_CONTRACT_COMPANY_EMAIL || 'info@probonokeyrealty.com').trim();
     const companyName = String(params.companyName || 'Probono Key Realty').trim();
-    const latestAnalyzerRun = findLatestAnalyzerRun({
+    const latestAnalyzerRun = exactLead ? (state.analyzerRuns || []).find(run =>
+      String(run.leadId || run.lead_id || '').trim() === (exactLead.leadId || exactLead.lead_id || exactLead.id)
+    ) : findLatestAnalyzerRun({
       ...params,
       leadId: params.leadId || lead.leadId || lead.id || leadLookup,
       address: params.address || lead.address || property.address || '',
@@ -66576,13 +66597,17 @@ function getInternalAssistantLeadId(lead = {}) {
 
 function findInternalAssistantLeadById(leadId = '') {
   const cleanLeadId = String(leadId || '').trim();
-  if (!cleanLeadId) return null;
-  return (
-    (state.leadImports || []).find((lead) => {
-      const ids = [lead.id, lead.leadId, lead.lead_id].map((item) => String(item || '').trim()).filter(Boolean);
-      return ids.includes(cleanLeadId);
-    }) || null
-  );
+  return cleanLeadId ? resolveAvaLeadContext(state.leadImports, cleanLeadId).lead : null;
+}
+
+function findLinkedAssistantLeadMatchingQuery(leadId, query) {
+  const lead = findInternalAssistantLeadById(leadId);
+  const needle = String(query || '').trim().toLowerCase();
+  if (!lead || !needle) return null;
+  const fields = [lead.leadName, lead.name, lead.sellerName, lead.seller?.name, lead.address,
+    lead.propertyAddress, lead.property?.address, lead.phone, lead.seller?.phone, lead.email,
+    lead.seller?.email, lead.leadId, lead.id, leadId];
+  return fields.some(value => String(value || '').toLowerCase().includes(needle)) ? lead : null;
 }
 
 function looksLikeCurrentLeadContextRequest(text = '') {
@@ -66597,17 +66622,9 @@ function buildInternalAssistantCurrentLeadAnswer(lead = {}, requestText = '') {
   const displayName = leadName && !/^unknown\s+seller$/i.test(leadName) ? leadName : 'this seller';
   const address = String(lead.address || lead.propertyAddress || lead.property?.address || '').trim();
   const status = String(lead.status || lead.stage || lead.pipelineStage || '').trim();
-  const recentCalls = sortNewest(state.calls || []).filter((call) =>
-    (leadId && call.leadId === leadId) ||
-    (address && String(call.address || '').toLowerCase() === address.toLowerCase()) ||
-    (lead.phone && normalizePhone(call.phone || call.from || '') === normalizePhone(lead.phone))
-  ).slice(0, 2);
-  const recentMessages = sortNewest(state.messages || []).filter((message) =>
-    (leadId && message.leadId === leadId) ||
-    (address && String(message.address || '').toLowerCase() === address.toLowerCase()) ||
-    (lead.phone && normalizePhone(message.phone || message.toPhone || message.fromPhone || '') === normalizePhone(lead.phone)) ||
-    (lead.email && String(message.email || message.toEmail || message.fromEmail || '').toLowerCase().includes(String(lead.email).toLowerCase()))
-  ).slice(0, 2);
+  const matchesLead = (record) => Boolean(leadId && String(record.leadId || record.lead_id || '').trim() === leadId);
+  const recentCalls = sortNewest(state.calls || []).filter(matchesLead).slice(0, 2);
+  const recentMessages = sortNewest(state.messages || []).filter(matchesLead).slice(0, 2);
   const rbpRequested = /\b(rbp|retail buyer program|novation)\b/i.test(requestText);
   const facts = [
     address ? `property: ${address}` : '',
@@ -67197,6 +67214,15 @@ function enforceAvaControlEnvelope(missionController = {}, assistantPlan = {}) {
     };
   }
 
+  if (controlEnvelope.leadContextBlocked) {
+    return {
+      ok: false,
+      decision: 'blocked',
+      answer: controlEnvelope.reason,
+      toolResult: { ok: false, result: 'ava_control_lead_unresolved', reason: controlEnvelope.reason },
+      controlEnvelope,
+    };
+  }
   const safeReadOnlyPause = !providerWrite;
   return {
     ok: false,
@@ -67290,6 +67316,19 @@ async function handleInternalAvaAssistantChatRequest(request) {
       body: {
         ok: false,
         error: 'message is required',
+      },
+    };
+  }
+
+  const camelLeadId = String(body.leadId || '').trim();
+  const snakeLeadId = String(body.lead_id || '').trim();
+  if (camelLeadId && snakeLeadId && camelLeadId !== snakeLeadId) {
+    return {
+      statusCode: 400,
+      body: {
+        ok: false,
+        code: 'ava_conflicting_lead_ids',
+        error: 'The selected lead identifiers disagree. Reopen the exact lead and try again.',
       },
     };
   }
@@ -67520,6 +67559,7 @@ async function handleInternalAvaAssistantChatRequest(request) {
     const approvalToolName = assistantPlan.toolPlan.toolName;
     toolResult = await invokeToolWithOperatingGuard(approvalToolName, {
       ...(assistantPlan.toolPlan.params || {}),
+      ...(missionController.mission.leadId ? { leadId: missionController.mission.leadId } : {}),
       actor: 'Ava Assistant',
       source: 'ava-assistant-chat',
       forceApproval: true,
@@ -67560,7 +67600,7 @@ async function handleInternalAvaAssistantChatRequest(request) {
     const nextAction = toolResult?.nextAction || {};
     const coverage = toolResult?.coverage || {};
     const providerAugmentation = toolResult?.providerAugmentation || {};
-    answer = [`Full PBK intelligence check is synced across ${coverage.used || 10}/${coverage.total || 10} layers.`, providerAugmentation.ready !== undefined ? `Provider readiness: ${providerAugmentation.ready || 0}/${providerAugmentation.configured || 0} configured external providers ready; PBK fallback is active.` : '', nextAction.action ? `Next action: ${String(nextAction.action).replace(/^consider_tool:/, 'consider ')}` : '', nextAction.reason ? `Why: ${String(nextAction.reason).slice(0, 260)}` : '', 'Messages, desktop actions, and contracts still wait for approval before anything changes.'].filter(Boolean).join(' ');
+    answer = [formatAvaIntelligenceCoverage(toolResult?.ok === false ? null : coverage), providerAugmentation.ready !== undefined ? `Provider readiness: ${providerAugmentation.ready || 0}/${providerAugmentation.configured || 0} configured external providers ready; PBK fallback is active.` : '', nextAction.action ? `Next action: ${String(nextAction.action).replace(/^consider_tool:/, 'consider ')}` : '', nextAction.reason ? `Why: ${String(nextAction.reason).slice(0, 260)}` : '', 'Messages, desktop actions, and contracts still wait for approval before anything changes.'].filter(Boolean).join(' ');
   } else if (assistantPlan.toolPlan?.toolName === 'findLead') {
     const { query = '', exactStreet } = assistantPlan.toolPlan.params || {};
     const linkedLeadId = String(body.leadId || body.lead_id || '').trim();
@@ -67570,13 +67610,14 @@ async function handleInternalAvaAssistantChatRequest(request) {
       }))
       : null;
     const ambiguousStreet = (streetLookup?.count ?? 0) > 1;
-    const scopedStreetMiss = Boolean(linkedLeadId && streetLookup?.count === 0);
     const lead = streetLookup
       ? (streetLookup.count === 1 ? streetLookup.leads[0] : null)
-      : requestTiming.measureSync('lead_lookup', () => findInternalAssistantLead(query));
+      : requestTiming.measureSync('lead_lookup', () =>
+        linkedLeadId ? findLinkedAssistantLeadMatchingQuery(linkedLeadId, query) : findInternalAssistantLead(query));
+    const scopedLookupMiss = Boolean(linkedLeadId && !lead);
     const leadName = String(lead?.leadName || lead?.name || '').trim();
     const displayName = leadName && !/^unknown\s+seller$/i.test(leadName) ? leadName : 'a matching lead';
-    const foundLeadId = getInternalAssistantLeadId(lead);
+    const foundLeadId = lead ? linkedLeadId || getInternalAssistantLeadId(lead) : '';
     const nextToolName = String(assistantPlan.toolPlan.params?.nextToolName || '').trim();
     if (foundLeadId) {
       activeAssistantLeadId = foundLeadId;
@@ -67606,14 +67647,14 @@ async function handleInternalAvaAssistantChatRequest(request) {
         : pendingAssistantAction
           ? `I found ${displayName}${lead.address ? ` at ${lead.address}` : ''}. Confirm this is the right seller and I will continue the request.`
           : `I found ${displayName}${lead.address ? ` at ${lead.address}` : ''}. I can open the profile, summarize the latest timeline, or prepare the next seller step.`
-      : scopedStreetMiss
-        ? 'That street address does not match the lead linked to this chat. Open general Ava Chat to search other leads.'
+      : scopedLookupMiss
+        ? 'That search does not match the lead linked to this chat. Open general Ava Chat to search other leads.'
         : ambiguousStreet
           ? `I found multiple leads at the street address "${query}" in the current Command Center snapshot. Open Leads to choose the right record.`
           : `I could not find a lead matching "${query}" in the current Command Center snapshot.`;
     let lookupResult = 'lead_not_found';
     if (lead) lookupResult = 'lead_found';
-    else if (scopedStreetMiss) lookupResult = 'lead_outside_chat_scope';
+    else if (scopedLookupMiss) lookupResult = 'lead_outside_chat_scope';
     else if (ambiguousStreet) lookupResult = 'lead_ambiguous';
     toolResult = {
       ok: Boolean(lead),
@@ -67655,7 +67696,7 @@ async function handleInternalAvaAssistantChatRequest(request) {
     answer = buildInternalAssistantSummaryAnswer();
     toolResult = { ok: true, result: 'runtime_summary' };
   } else if (assistantPlan.action === 'general' && activeAssistantLeadId && looksLikeCurrentLeadContextRequest(text)) {
-    const activeLead = findInternalAssistantLeadById(activeAssistantLeadId) || findInternalAssistantLead(activeAssistantLeadId);
+    const activeLead = findInternalAssistantLeadById(activeAssistantLeadId);
     answer = activeLead
       ? buildInternalAssistantCurrentLeadAnswer(activeLead, text)
       : 'I had a selected lead id in this session, but I could not find the current lead record in the Command Center snapshot. Give me the seller phone, address, or name and I will reattach the right profile.';

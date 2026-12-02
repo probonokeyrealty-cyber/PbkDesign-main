@@ -142,6 +142,9 @@ async function main() {
       { id: 'lead-morgan', leadName: 'Morgan Test', address: '12 Test Street', email: 'test@example.net' },
       { id: 'lead-other', leadName: 'Other Seller', address: '42 Example Avenue Apt 2A' },
       { id: 'lead-duplicate', leadName: 'Second Example Record', address: '42 Example Ave #2B' },
+      { id: 'lead-agent-runtime-readonly', leadName: 'Nurture Fixture Seller' },
+      { id: 'lead-agent-runtime-provider-write', leadName: 'Max Fixture Seller' },
+      { id: 'lead-unrecorded', leadName: 'Seller Without Calls' },
     ],
     calls: [
       { id: 'call-other', leadId: 'lead-other', leadName: 'Other Seller', status: 'ended',
@@ -251,6 +254,19 @@ async function main() {
     assert.deepEqual(durableUnavailable.json.toolResult?.artifactRefs, []);
     assert.deepEqual(durableUnavailable.json.toolResult?.gaps, [{ kind: 'lead', reason: 'unavailable' }]);
     assert.doesNotMatch(durableUnavailable.json.answer, /Morgan|12 Test Street/);
+
+    const unboundDelegation = await requestJson(baseUrl, '/api/assistant/chat', {
+      method: 'POST',
+      body: {
+        sessionId: 'ava-agent-runtime-unbound',
+        leadId: 'lead-agent-runtime-missing',
+        message: 'Ask the Nurture Agent to recommend the next follow-up for this lead.',
+      },
+    });
+    assert.equal(unboundDelegation.status, 200);
+    assert.equal(unboundDelegation.json?.toolResult?.result, 'ava_control_lead_unresolved');
+    assert.equal(unboundDelegation.json?.mission?.status, 'blocked');
+    assert.equal(unboundDelegation.json?.toolResult?.workOrder, undefined);
 
     const readOnlyDelegation = await requestJson(baseUrl, '/api/assistant/chat', {
       method: 'POST',

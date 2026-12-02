@@ -3,7 +3,108 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { runAvaMissionController } from './ava-mission-controller.mjs';
+import { formatAvaIntelligenceCoverage, runAvaMissionController } from './ava-mission-controller.mjs';
+
+assert.equal(formatAvaIntelligenceCoverage({ used: 0, total: 10 }), 'PBK intelligence coverage: 0 of 10 layers used.');
+assert.match(formatAvaIntelligenceCoverage({}), /unavailable/);
+
+const sameAddress = '1 Example Lane';
+const exactRequest = {
+  text: 'Review the selected lead.',
+  leadId: 'fixture-exact',
+  state: { leadImports: [
+    { id: 'fixture-wrong', leadName: 'WRONG_FIXTURE', address: sameAddress },
+    { id: 'fixture-alias', leadId: 'fixture-exact', leadName: 'EXACT_FIXTURE', address: sameAddress, phone: '+12025550108', email: 'seller@example.invalid' },
+  ] },
+  assistantPlan: { action: 'tool_plan', toolPlan: { toolName: 'analyzeDeal', params: { address: sameAddress } } },
+};
+const exact = await runAvaMissionController(exactRequest);
+assert.match(JSON.stringify(exact.orchestration), /EXACT_FIXTURE/);
+assert.doesNotMatch(JSON.stringify(exact.orchestration), /WRONG_FIXTURE/);
+assert.equal(exact.mission.status, 'pending_execution');
+assert.equal(exact.mission.currentStep, 'execute');
+for (const request of [
+  { ...exactRequest, leadId: 'fixture-missing' },
+  { ...exactRequest, state: { leadImports: [
+    ...exactRequest.state.leadImports, { id: 'fixture-exact', leadName: 'DUPLICATE_FIXTURE' },
+  ] } },
+  { ...exactRequest, assistantPlan: { action: 'tool_plan', toolPlan: {
+    toolName: 'analyzeDeal', params: { address: sameAddress, lead_id: 'fixture-wrong' },
+  } } },
+]) {
+  const unresolved = await runAvaMissionController(request);
+  assert.equal(unresolved.controlEnvelope.authorizesExecution, false);
+  assert.equal(unresolved.controlEnvelope.decision, 'blocked');
+  assert.equal(unresolved.mission.leadId, '');
+  assert.notEqual(unresolved.mission.currentStep, 'complete');
+  assert.doesNotMatch(JSON.stringify(unresolved.orchestration), /WRONG_FIXTURE|EXACT_FIXTURE|DUPLICATE_FIXTURE/);
+}
+const alias = await runAvaMissionController({ ...exactRequest, leadId: 'fixture-alias' });
+assert.equal(alias.controlEnvelope.leadId, 'fixture-exact');
+const imported = await runAvaMissionController({ ...exactRequest, leadId: 'fixture-external', state: { leadImports: [
+  { ...exactRequest.state.leadImports[1], externalId: 'fixture-external' },
+] } });
+assert.equal(imported.controlEnvelope.leadId, 'fixture-exact');
+const canonicalCollision = await runAvaMissionController({ ...exactRequest, leadId: 'fixture-alias', state: { leadImports: [
+  ...exactRequest.state.leadImports, { id: 'fixture-other', external_id: 'fixture-exact' },
+] } });
+assert.equal(canonicalCollision.controlEnvelope.decision, 'blocked');
+for (const [toolName, params, expected] of [
+  ['telnyx_call', { to: '+12025550109' }, 'blocked'],
+  ['telnyx_sms', { phone: '+12025550108', to: '+12025550109' }, 'blocked'],
+  ['sendColdEmail', { email: 'other@example.invalid' }, 'blocked'],
+  ['prepare_and_send_contract', { sellerEmail: 'other@example.invalid' }, 'blocked'],
+  ['telnyx_call', { to: '(202) 555-0108' }, 'approval_required'],
+  ['sendColdEmail', { email: 'SELLER@example.invalid' }, 'approval_required'],
+]) {
+  const response = await runAvaMissionController({
+    ...exactRequest, text: 'Prepare outreach to this lead.',
+    assistantPlan: { action: 'approval_required', toolPlan: { toolName, params } },
+  });
+  assert.equal(response.controlEnvelope.decision, expected, `${toolName} must bind the recipient to the selected lead`);
+  assert.equal(response.controlEnvelope.authorizesExecution, false);
+}
+const noSavedPhone = await runAvaMissionController({
+  ...exactRequest, leadId: 'fixture-wrong', text: 'Call this lead.',
+  assistantPlan: { action: 'approval_required', toolPlan: { toolName: 'telnyx_call', params: {} } },
+});
+assert.equal(noSavedPhone.controlEnvelope.decision, 'blocked');
+const pendingConfirmation = await runAvaMissionController({
+  ...exactRequest, assistantPlan: { action: 'lead_lookup_required', toolPlan: { toolName: 'findLead' } },
+  toolResult: { ok: true, result: 'lead_found', pendingAction: { nextToolName: 'telnyx_call' } },
+});
+assert.equal(pendingConfirmation.mission.status, 'needs_input');
+const inlineDraft = await runAvaMissionController({
+  ...exactRequest, assistantPlan: { action: 'draft_message', toolPlan: { toolName: 'draftSellerMessage', params: { body: 'Fixture draft' } } },
+});
+assert.equal(inlineDraft.mission.status, 'completed');
+for (const [action, toolResult, status, step] of [
+  ['mission_intake', null, 'planning', 'plan'],
+  ['tool_plan', { ok: false, result: 'analysis_failed' }, 'needs_review', 'review'],
+  ['tool_plan', { ok: true, result: 'queued' }, 'pending_execution', 'execute'],
+  ['tool_plan', { ok: true, result: 'queued_for_worker' }, 'pending_execution', 'execute'],
+  ['tool_plan', { ok: false, result: 'provider_delivery_unknown' }, 'needs_reconciliation', 'reconcile'],
+]) {
+  const response = await runAvaMissionController({
+    ...exactRequest, assistantPlan: { ...exactRequest.assistantPlan, action }, toolResult,
+  });
+  assert.equal(response.mission.status, status);
+  assert.equal(response.mission.currentStep, step);
+  assert.notEqual(response.mission.steps.find(({ id }) => id === 'execute').status, 'completed');
+}
+
+const savedReview = {
+  text: 'Review this saved lead.', leadId: 'fixture-exact', state: {},
+  assistantIntent: { intent: 'saved_lead_review' },
+  assistantPlan: { action: 'tool_plan', toolPlan: { toolName: 'getSavedLeadReview', params: { leadId: 'fixture-exact' } } },
+};
+assert.equal((await runAvaMissionController(savedReview)).controlEnvelope.authorizesExecution, true);
+assert.equal((await runAvaMissionController({
+  ...savedReview, toolResult: { ok: true, result: 'ava_lead_review_summary', leadId: 'fixture-wrong' },
+})).mission.status, 'blocked');
+assert.equal((await runAvaMissionController({
+  ...savedReview, toolResult: { ok: true, result: 'ava_lead_review_summary', leadId: 'fixture-exact' },
+})).mission.status, 'completed');
 
 const mission = await runAvaMissionController({
   sessionId: 'ava_chat_controller_smoke',
@@ -190,7 +291,7 @@ assert.match(
 );
 assert(
   controlEnvelopeSource.indexOf('} else if (guardBlocked)') <
-    controlEnvelopeSource.indexOf('providerWrite ||'),
+    controlEnvelopeSource.indexOf('    providerWrite ||'),
   'Guard blocked/handoff must take precedence over approval-required provider-write routing.'
 );
 const intakeOffset = internalHandlerSource.indexOf("initialMissionController = await requestTiming.measure('controller_intake'");

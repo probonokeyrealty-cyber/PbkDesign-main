@@ -978,7 +978,7 @@ assert(
   'The authenticated runtime snapshot must expose sanitized Ava session/exchange previews, not only counters.'
 );
 assert(
-  /import \{ runAvaMissionController \} from '\.\/ava-mission-controller\.mjs'/.test(bridge) &&
+  /import \{[^}]*\brunAvaMissionController\b[^}]*\} from '\.\/ava-mission-controller\.mjs'/.test(bridge) &&
     /let missionController = await runAvaMissionController\(\{[\s\S]*memories:\s*assistantMemories/.test(bridge) &&
     /handleInternalAvaAssistantChatRequest[\s\S]*runAvaMissionController\(\{[\s\S]*assistantIntent[\s\S]*assistantPlan[\s\S]*assistantSession[\s\S]*toolResult/.test(
       bridge

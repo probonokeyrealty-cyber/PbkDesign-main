@@ -231,10 +231,16 @@ export async function runIsolatedBridgeSmoke() {
       internalAvaAssistantCall?.mission?.steps?.some((step) => step.id === 'execute'),
       'Mission metadata must include the execute/proof step.',
     );
-    assert(
-      internalAvaAssistantCall?.mission?.status === 'waiting_on_approval',
-      'Approval-gated assistant actions must return a waiting_on_approval mission status.',
-    );
+    const callResult = internalAvaAssistantCall?.toolResult;
+    const outsideCallingHours = callResult?.ok === false && callResult.result === 'safety_blocked' &&
+      callResult.safety?.violations?.some(violation => violation.code === 'outside_calling_hours');
+    if (outsideCallingHours) {
+      assert(!approvalIdFrom(callResult) && internalAvaAssistantCall.mission.status === 'needs_review',
+        'An after-hours call must need review without creating an approval.');
+    } else {
+      assert(internalAvaAssistantCall.mission.status === 'waiting_on_approval',
+        'An eligible approval-gated assistant action must wait on approval.');
+    }
     assert(
       internalAvaAssistantCall?.mission?.approvalRequired === true,
       'Mission metadata must expose approval requirement.',

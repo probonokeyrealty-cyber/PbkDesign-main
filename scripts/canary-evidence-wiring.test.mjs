@@ -275,8 +275,9 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Ava triage uses the saved contact relationship and exposes the exact lead's existing intake receipt.
   // The isolated intake test covers role ambiguity, consent changes, and replay without outreach.
   // Restricted contacts receive no seller discovery questions in the review response.
+  // The PBK Codex pilot binds the approved brief to one desktop runner and verifies its signed receipt.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    'b7dbd9ae19ba919cd82d6dff62455407ad657ea7e535b9f0e78a44f212a825d8');
+    '5199967d37a0a8414f9fdf47cd7df26fd796fe12e286b209ec950d45e79cd15e');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

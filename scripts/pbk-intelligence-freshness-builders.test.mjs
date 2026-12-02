@@ -121,6 +121,7 @@ test('Fleet rechecks the exact durable call with a SELECT and retains its modifi
   let results = { ok: true, rows: [{ record }] };
   let duringRead = () => {};
   const fleet = vm.createContext({
+    USE_SPLIT_SNAPSHOT: false,
     state: { status: { pbkIntelligenceContext: context } },
     Date: class extends Date { static now() { return now; } },
     getPgPool: () => ({}),
@@ -160,4 +161,39 @@ test('Fleet rechecks the exact durable call with a SELECT and retains its modifi
   results = { ok: true, rows: [{ record }] };
   duringRead = () => { fleet.state.status.pbkIntelligenceContext = staleMemory; };
   assert.equal(await fleet.refreshFleetSourceContext(), staleMemory);
+});
+
+test('split Fleet checks the current revision after a formerly fresh record is removed', async () => {
+  const now = Date.now();
+  const context = {
+    identity: { leadId: 'saved-lead', callId: 'saved-call' },
+    dataFreshness: { leadStale: false, memoryStale: false, skillsStale: false, ready: false,
+      maxAgeMs: 60_000, source: { kind: 'runtime_call_record', recordId: 'saved-call', at: oldAt } },
+    readiness: { ready: false, required: { leadIdentity: true, memory: true, skills: true,
+      turnContract: true, dataFreshness: false, agentCoverage: true } },
+  };
+  const start = source.indexOf('async function refreshFleetSourceContext(');
+  const end = source.indexOf('function buildAgentOrchestrationSnapshot(', start);
+  const pool = {};
+  const healthy = [];
+  let reads = 0;
+  const fleet = vm.createContext({
+    USE_SPLIT_SNAPSHOT: true,
+    controlledExecution: { getStore: () => undefined },
+    state: { status: { pbkIntelligenceContext: context } },
+    Date: class extends Date { static now() { return now; } },
+    getPgPool: () => pool,
+    getCachedReadResponse: () => assert.fail('split evidence must recheck the committed revision'),
+    queryPgRows: () => assert.fail('split evidence must use the indexed lookup'),
+    markPostgresHealth: ok => healthy.push(ok),
+    readSplitFleetSourceEvidence: async (db, query) => {
+      assert.equal(db, pool);
+      assert.equal(JSON.stringify(query), JSON.stringify({ leadId: 'saved-lead', callId: 'saved-call', asOf: new Date(now).toISOString() }));
+      return reads++ === 0 ? { kind: 'runtime_call_record', recordId: 'saved-call', at: oldAt } : null;
+    },
+  });
+  vm.runInContext(source.slice(start, end), fleet);
+  assert.equal((await fleet.refreshFleetSourceContext()).readiness.ready, true);
+  assert.equal(await fleet.refreshFleetSourceContext(), context);
+  assert.deepEqual(healthy, [true, true]);
 });

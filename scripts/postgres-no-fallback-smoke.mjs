@@ -35,7 +35,8 @@ assert(
   /function getStatePersistRetryAttempts/.test(bridge) &&
     /IS_HOSTED \? 5 : 1/.test(bridge) &&
     /PBK_STATE_PERSIST_RETRY_ATTEMPTS/.test(bridge) &&
-    /await writePostgresStateSnapshot\(pool, serialized, \{\s*maxAttempts,\s*rexLeadImports,\s*delay: \(retryAttempt\) => sleep\(getStatePersistRetryDelayMs\(retryAttempt\)\)/.test(bridge) &&
+    /const options = \{\s*maxAttempts,\s*rexLeadImports,\s*delay: \(retryAttempt\) => sleep\(getStatePersistRetryDelayMs\(retryAttempt\)\)/.test(bridge) &&
+    /else await writePostgresStateSnapshot\(pool, serialized, options\)/.test(bridge) &&
     /if \(attempt === maxAttempts \|\| !isRetryablePostgresSnapshotError\(error\)\) throw error;/.test(snapshotWriter),
   'Hosted snapshot writes must use the dedicated, bounded retry helper.'
 );

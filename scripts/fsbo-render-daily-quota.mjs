@@ -34,13 +34,13 @@ async function copyAudit(target, rows) {
   if (rows.length) await target.query(`SELECT setval(pg_get_serial_sequence($1, 'id'), $2::bigint)`, [table, rows.at(-1).id]);
 }
 
-function runChild(entry, env, scratchUrl) {
+export function runDailyFixtureChild(entry, env, scratchUrl, timeout = 155_000) {
   return new Promise((resolve, reject) => {
     const child = fork(entry, [dailyChildFlag], {
       env: { ...env, PBK_FSBO_STAGING_DATABASE_URL: scratchUrl }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     });
     let proof;
-    const deadline = setTimeout(() => child.kill('SIGKILL'), 155_000);
+    const deadline = setTimeout(() => child.kill('SIGKILL'), timeout);
     child.on('message', message => { if (message?.type === 'fsbo-daily-proof') proof = message.proof; });
     child.once('error', error => { clearTimeout(deadline); reject(error); });
     child.once('close', code => {
@@ -51,12 +51,12 @@ function runChild(entry, env, scratchUrl) {
   });
 }
 
-export async function runDailyQuotaInDisposableDatabase({ databaseUrl, env, entry, migrate }) {
+export async function runDailyQuotaInDisposableDatabase({ databaseUrl, env, entry, migrate, databaseName, runProbe }) {
   const canonicalUrl = new URL(databaseUrl);
   assert.equal(canonicalUrl.pathname, '/pbk_fsbo_staging');
   assert.equal(canonicalUrl.hostname, 'dpg-dc881l6c6qcc7397mmjg-a');
   const canonical = new pg.Client({ connectionString: databaseUrl, ssl: { rejectUnauthorized: false } });
-  const name = dbPrefix + randomUUID().replaceAll('-', '').slice(0, 20);
+  const name = databaseName ?? dbPrefix + randomUUID().replaceAll('-', '').slice(0, 20);
   assert.ok(isDailyFixtureDatabase(name));
   const scratchUrl = new URL(canonicalUrl);
   scratchUrl.pathname = '/' + name;
@@ -74,7 +74,7 @@ export async function runDailyQuotaInDisposableDatabase({ databaseUrl, env, entr
       await copyAudit(target, before.rows);
       assert.equal((await snapshot(target)).tip, before.tip);
     } finally { await target.end(); }
-    const proof = await runChild(entry, env, scratchUrl.href);
+    const proof = await (runProbe ? runProbe(scratchUrl.href) : runDailyFixtureChild(entry, env, scratchUrl.href));
     assert.equal(proof.clonedTip, before.tip);
     assert.equal(proof.clonedRows, before.rows.length);
     const after = await snapshot(canonical);
@@ -153,7 +153,7 @@ export async function verifyDailyQuota({ pool, audit, ask, direct, attempts, wai
     fixtureRows: final.rows.length, fixtureAuditChainVerified: true, blockedCallsAppendedNoRows: true };
 }
 
-export async function verifyDailyReset({ pool, audit, ask, direct, attempts, waitForClearMinute, race }) {
+export async function verifyDailyReset({ pool, audit, ask, direct, attempts, waitForClearMinute, race, pair }) {
   await waitForClearMinute(await audit());
   const cloned = await audit();
   const baseline = await counters(pool);
@@ -186,9 +186,10 @@ export async function verifyDailyReset({ pool, audit, ask, direct, attempts, wai
   const expired = await audit();
   assert.equal(expired.rows.length, capAudit.rows.length);
   assert.equal(expired.tip, capAudit.tip);
-  const concurrentRequests = race ? 8 : 1;
+  const concurrentRequests = pair ? 2 : race ? 8 : 1;
   let blockedWhileMockPending = 0;
-  const replies = await Promise.all(Array.from({ length: concurrentRequests }, async () => {
+  const paired = pair ? await pair() : null;
+  const replies = paired ? paired.map(replica => replica.reply) : await Promise.all(Array.from({ length: concurrentRequests }, async () => {
     const reply = await ask();
     if (race?.mockPending() && reply?.result === 'fsbo_search_quota_exceeded') {
       blockedWhileMockPending++;
@@ -203,7 +204,8 @@ export async function verifyDailyReset({ pool, audit, ask, direct, attempts, wai
   if (race) assert.ok(blockedWhileMockPending > 0, 'a losing request must overlap the winning mock search');
   const [found] = admitted;
   assert.equal(found.candidates.length, 5);
-  assert.equal(attempts(), 1);
+  const mockAttempts = paired ? paired.reduce((sum, replica) => sum + replica.mockAttempts, 0) : attempts();
+  assert.equal(mockAttempts, 1);
   const renewed = await counters(pool);
   assert.equal(renewed.daily, 200);
   assert.equal(renewed.minute, 1);
@@ -220,8 +222,9 @@ export async function verifyDailyReset({ pool, audit, ask, direct, attempts, wai
     minuteAtCap: capped.minute, dailyAfterExpiry: opened.daily, minuteAfterExpiry: opened.minute,
     dailyAfterSearch: renewed.daily, minuteAfterSearch: renewed.minute, chatBlockedBeforeExpiry: true,
     directStatusBeforeExpiry: blocked.status, avaChatResult: found.result, candidates: found.candidates.length,
-    concurrentRequests, admitted: admitted.length, quotaBlocked, blockedWhileMockPending,
-    mockAttempts: attempts(), fixtureRowsBefore: expired.rows.length, fixtureRowsAfter: final.rows.length,
+    concurrentRequests, admitted: admitted.length, quotaBlocked, blockedWhileMockPending, mockAttempts,
+    ...(paired ? { replicas: paired.map(({ reply, ...replica }) => ({ ...replica, result: reply.result })) } : {}),
+    fixtureRowsBefore: expired.rows.length, fixtureRowsAfter: final.rows.length,
     fixtureAuditTipBefore: expired.tip, fixtureAuditTipAfter: final.tip, fixtureAuditChainVerified: true,
     appended: additions.map(row => ({ id: row.id, phase: row.phase, previous: row.previous_hash, hash: row.event_hash })) };
 }

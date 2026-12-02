@@ -11,6 +11,7 @@ import pg from 'pg';
 import { hashFsboAuditEntry } from './ava-fsbo-governance.mjs';
 import { connectFsboRestartHandoff } from './fsbo-render-restart-handoff.mjs';
 import { dailyChildFlag, isDailyFixtureDatabase, runDailyQuotaInDisposableDatabase, verifyDailyQuota, verifyDailyReset } from './fsbo-render-daily-quota.mjs';
+import { prepareReplicaRace, runHostedReplicaRace } from './fsbo-render-replica-race.mjs';
 import { fsboMockPayload, fsboMockUrl, validFsboToken } from './fixtures/ava-fsbo-staging-contract.mjs';
 
 async function run() {
@@ -25,7 +26,12 @@ async function run() {
   const revision = env.RENDER_GIT_COMMIT;
   const dailyProbe = /^[a-f0-9]{40}$/.test(revision) && env.PBK_FSBO_DAILY_QUOTA_PROBE;
   const raceProbe = dailyProbe === `${revision}:race`;
-  const resetProbe = raceProbe || dailyProbe === `${revision}:reset`;
+  const pairExpiry = typeof dailyProbe === 'string' && dailyProbe.startsWith(`${revision}:pair:`)
+    ? Number(dailyProbe.slice(`${revision}:pair:`.length)) : 0;
+  const pairProbe = Number.isSafeInteger(pairExpiry) && pairExpiry > Date.now() && pairExpiry <= Date.now() + 900_000;
+  const launchEnv = pairProbe && !dailyChild ? { ...env } : null;
+  const pairRole = pairProbe && dailyChild ? env.PBK_FSBO_REPLICA_PROBE_ROLE : null;
+  const resetProbe = pairProbe || raceProbe || dailyProbe === `${revision}:reset`;
   const verifyDailyOnBoot = resetProbe || dailyProbe === revision;
   assert.ok(!dailyChild || verifyDailyOnBoot, 'staging fixture requires a matching revision');
   const instance = env.RENDER_INSTANCE_ID;
@@ -40,7 +46,9 @@ async function run() {
   assert.ok(/^dpg-[a-z0-9]+-[a-z]$/.test(databaseHost) && database.hostname === databaseHost &&
     (dailyChild ? isDailyFixtureDatabase(database.pathname.slice(1)) : database.pathname === '/pbk_fsbo_staging') &&
     decodeURIComponent(database.username) === 'fsbo_staging', 'wrong staging database');
-  assert.ok(Number.isInteger(healthPort) && healthPort > 1024 && healthPort <= 65535 && healthPort !== 17886, 'invalid health port');
+  const bridgePort = dailyChild && pairProbe ? 17887 : 17886;
+  assert.ok(Number.isInteger(healthPort) && healthPort > 1024 && healthPort <= 65535 && ![17886, 17887].includes(healthPort), 'invalid health port');
+  assert.ok(!dailyChild || !pairProbe || ['leader', 'peer'].includes(pairRole), 'wrong replica fixture role');
 
   const migrate = url => execFileSync(process.execPath, ['scripts/apply-supabase-migrations.mjs'], {
     stdio: 'inherit', timeout: 120_000,
@@ -55,8 +63,8 @@ async function run() {
   const tls = { connectionString: databaseUrl, ssl: { rejectUnauthorized: false } };
   const handoff = dailyChild ? null : await connectFsboRestartHandoff(new pg.Client(tls), { instance, revision });
   // Wait for the predecessor to fill the minute window before starting the bridge.
-  const predecessor = await handoff?.request();
-  const dailyProof = dailyChild || predecessor || !verifyDailyOnBoot ? null : await runDailyQuotaInDisposableDatabase({
+  const predecessor = pairProbe ? null : await handoff?.request();
+  const dailyProof = dailyChild || pairProbe || predecessor || !verifyDailyOnBoot ? null : await runDailyQuotaInDisposableDatabase({
     databaseUrl, env, entry: fileURLToPath(import.meta.url), migrate,
   });
 
@@ -78,11 +86,12 @@ async function run() {
       try { await Promise.race([mockGate.promise, delay(3000, undefined, { signal: options.signal })]); }
       finally { pendingMocks--; }
     }
+    if (pairRole) await delay(1500, undefined, { signal: options.signal });
     return mockStatus === 200 ? Response.json(fsboMockPayload()) : new Response(null, { status: mockStatus });
   };
   const allowed = {
     PATH: env.PATH, HOME: env.HOME, BUILD_REVISION: revision || 'fsbo-staging',
-    PBK_OPENCLAW_PORT: '17886', PBK_OPENCLAW_HOST: '127.0.0.1', PBK_OPENCLAW_STATE_DIR: stateDir,
+    PBK_OPENCLAW_PORT: String(bridgePort), PBK_OPENCLAW_HOST: '127.0.0.1', PBK_OPENCLAW_STATE_DIR: stateDir,
     PBK_FSBO_ENABLED: 'true', PBK_FSBO_FEED_URL: fsboMockUrl, PBK_FSBO_FEED_TOKEN: testToken,
     PBK_BRIDGE_API_KEY: apiKey, PBK_TEAM_PASSCODE: teamPasscode, PBK_DATABASE_URL: databaseUrl,
     PBK_PUBLIC_AVA_CHAT_ENABLED: 'false', PBK_TELEMETRY_ENABLED: 'false',
@@ -91,7 +100,7 @@ async function run() {
   for (const [key, value] of Object.entries(allowed)) if (value !== undefined) env[key] = value;
   await import('./openclaw-local-server.mjs');
 
-  const origin = 'http://127.0.0.1:17886';
+  const origin = `http://127.0.0.1:${bridgePort}`;
   const founder = { authorization: 'Bearer ' + apiKey };
   const call = (path, options) => nativeFetch(origin + path, { ...options, signal: AbortSignal.timeout(6000) });
   const health = async () => {
@@ -146,8 +155,9 @@ async function run() {
     };
     if (dailyChild) {
       const verify = resetProbe ? verifyDailyReset : verifyDailyQuota;
-      const proof = await verify({ pool, audit, ask, direct, attempts: () => attempts, waitForClearMinute,
-        race: mockGate ? { mockPending: () => pendingMocks > 0, releaseMock: mockGate.resolve } : null });
+      const paired = pairRole ? await prepareReplicaRace({ pool, role: pairRole, instance, ask, attempts: () => attempts }) : null;
+      const proof = paired?.peerReceipt ? paired : await verify({ pool, audit, ask, direct, attempts: () => attempts,
+        waitForClearMinute, pair: paired?.pair, race: mockGate ? { mockPending: () => pendingMocks > 0, releaseMock: mockGate.resolve } : null });
       await new Promise((resolve, reject) => process.send({ type: 'fsbo-daily-proof', proof },
         error => error ? reject(error) : resolve()));
       process.exit(0);
@@ -169,6 +179,22 @@ async function run() {
       });
       listen().once('listening', () => console.log('FSBO_RESTART_WINDOW_READY ' + JSON.stringify({ revision, instance })));
     };
+    if (pairProbe) {
+      const baseline = await audit();
+      serveHandoff();
+      console.log('FSBO_REPLICA_PROBE_READY ' + JSON.stringify({ revision, instance }));
+      void runHostedReplicaRace({ databaseUrl, env: launchEnv, entry: fileURLToPath(import.meta.url), migrate,
+        pairKey: dailyProbe }).then(async ({ role, proof }) => {
+        const after = await audit();
+        assert.equal(after.rows.length, baseline.rows.length);
+        assert.equal(after.tip, baseline.tip);
+        const marker = role === 'leader' ? 'FSBO_DAILY_REPLICA_RACE_VERIFIED' : 'FSBO_DAILY_REPLICA_PEER_VERIFIED';
+        console.log(marker + ' ' + JSON.stringify({ revision, instance, ...proof,
+          ...(role === 'leader' ? { disposableDatabaseDropped: true } : {}) }));
+      }).catch(error => console.error('FSBO_REPLICA_PROBE_FAILED', error.name,
+        error?.stack?.split('\n').find(line => /\s+at /.test(line))));
+      return;
+    }
     const inherited = await audit();
     if (dailyProof) {
       assert.equal(inherited.tip, dailyProof.stagingTip);

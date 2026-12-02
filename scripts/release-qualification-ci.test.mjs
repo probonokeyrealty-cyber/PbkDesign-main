@@ -343,6 +343,37 @@ function workflow() {
   return parse(readFileSync(new URL('../.github/workflows/release-qualification.yml', import.meta.url), 'utf8'));
 }
 
+test('saved lead handoff retains isolated failure traces without relaxing qualification', () => {
+  const job = workflow().jobs['release-qualification'];
+  const index = job.steps.findIndex((step) => step.name === 'Verify saved lead handoff and explicit Analyzer refresh');
+  const step = job.steps[index];
+  assert.equal(step.id, 'saved_lead_handoff');
+  assert.deepEqual(step.env, {
+    PBK_LEADS_DESIGN_TRACE: '1',
+    PBK_LEAD_WORKFLOW_QA_DIR: '${{ runner.temp }}/pbk-leads-design',
+  });
+  assert.equal(step.if, undefined);
+  assert.equal(step['continue-on-error'], undefined);
+  assert.equal(step.run.trim(), [
+    'npm run test:leads-design-browser',
+    'PBK_ANALYZER_BUILD_DIR=dist node scripts/analyzer-address-autofill-browser-smoke.mjs',
+  ].join('\n'));
+  const upload = job.steps[index + 1];
+  assert.equal(upload.if, "failure() && steps.saved_lead_handoff.outcome == 'failure'");
+  assert.equal(upload.uses, 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9');
+  assert.deepEqual(upload.with, {
+    name: 'synthetic-lead-handoff-diagnostics',
+    path: [
+      '${{ runner.temp }}/pbk-leads-design/leads-design/failure-*.png',
+      '${{ runner.temp }}/pbk-leads-design/leads-design/trace-*.zip',
+    ].join('\n') + '\n',
+    'if-no-files-found': 'warn',
+    'retention-days': 1,
+  });
+  assert.equal(job['timeout-minutes'], 30);
+  assert.deepEqual(workflow().permissions, { contents: 'read' });
+});
+
 test('release qualification runs the staff and investor packet browser fixtures', () => {
   const { steps } = workflow().jobs['release-qualification'];
   const packetCheck = steps.findIndex((step) => step.name === 'Verify private Property Log and investor packets');

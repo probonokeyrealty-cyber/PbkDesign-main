@@ -130,6 +130,9 @@ jobs:
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium webkit
 
+      - name: Verify runtime snapshot stream cleanup
+        run: npm run test:runtime-snapshot-lifecycle
+
       - name: Verify private Property Log and investor packets
         run: |
           node scripts/staff-property-log-browser-smoke.mjs
@@ -152,9 +155,24 @@ jobs:
           node scripts/crm-property-evidence-browser-smoke.mjs
 
       - name: Verify saved lead handoff and explicit Analyzer refresh
+        id: saved_lead_handoff
+        env:
+          PBK_LEADS_DESIGN_TRACE: '1'
+          PBK_LEAD_WORKFLOW_QA_DIR: ${{ runner.temp }}/pbk-leads-design
         run: |
           npm run test:leads-design-browser
           PBK_ANALYZER_BUILD_DIR=dist node scripts/analyzer-address-autofill-browser-smoke.mjs
+
+      - name: Retain synthetic lead handoff failure diagnostics
+        if: failure() && steps.saved_lead_handoff.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: synthetic-lead-handoff-diagnostics
+          path: |
+            ${{ runner.temp }}/pbk-leads-design/leads-design/failure-*.png
+            ${{ runner.temp }}/pbk-leads-design/leads-design/trace-*.zip
+          if-no-files-found: warn
+          retention-days: 1
 
       - name: Run Chromium and WebKit qualification
         run: node scripts/ava-design-browser-smoke.mjs

@@ -2,6 +2,7 @@ import pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { bindMockLaneWork } from './pbk-mock-outreach.mjs';
+import { pollMockOutreach } from './pbk-mock-outreach-worker.mjs';
 import { getRetentionPostgresLease } from './recording-retention-postgres.mjs';
 
 // No connection-string override: only the disposable fixture can issue this binding.
@@ -128,6 +129,12 @@ export async function openPostgresMockOutreachLane({ binding, approvalId, now = 
     });
   }
 
+  async function runNext() {
+    if (typeof readLead !== 'function') throw new Error('fixture_lead_reader_required');
+    const claim = await claimNext();
+    return claim ? processClaim(claim) : null;
+  }
+
   let close;
   return Object.freeze({
     close: () => close ??= pool.end(),
@@ -148,10 +155,7 @@ export async function openPostgresMockOutreachLane({ binding, approvalId, now = 
     }),
     claimNext,
     processClaim,
-    runNext: async () => {
-      if (typeof readLead !== 'function') throw new Error('fixture_lead_reader_required');
-      const claim = await claimNext();
-      return claim ? processClaim(claim) : null;
-    },
+    runNext,
+    runUntilStopped: options => pollMockOutreach(runNext, options),
   });
 }

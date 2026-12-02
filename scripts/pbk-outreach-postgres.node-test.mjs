@@ -128,7 +128,15 @@ test('the actual PBK approval gates durable mock outreach, including restart and
     assert.equal((await pool.query('SELECT 1 FROM public.pbk_mock_outreach_receipts WHERE order_id=$1', [interrupted.orderId])).rowCount, 0);
     await pool.query('DROP TRIGGER pbk_mock_fail_completion ON public.pbk_mock_outreach_jobs');
     at += 1_100;
-    assert.equal((await parallelWorker.runNext()).receipt.orderId, interrupted.orderId);
+    const shutdown = new AbortController();
+    const pollingWorker = await openPostgresMockOutreachLane({ binding, approvalId: workerApproval, now: () => at,
+      readLead: async () => { shutdown.abort(); return currentLead; }, leaseMs: 1_000 });
+    runners.push(pollingWorker);
+    assert.deepEqual(await pollingWorker.runUntilStopped({ signal: shutdown.signal, maxRunMs: 30_000 }),
+      { exit: 'stopped', completed: 1, blocked: 0 });
+    const persisted = await pool.query('SELECT result FROM public.pbk_mock_outreach_jobs WHERE order_id=$1', [interrupted.orderId]);
+    assert.equal(persisted.rows[0].result.receipt.orderId, interrupted.orderId);
+    assert.equal(await parallelWorker.runNext(), null);
 
     await restartedWorker.enqueue(request('sms', 'fixture-worker-sms'));
     currentLead = { ...lead, optedOut: { sms: true } };

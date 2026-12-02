@@ -219,6 +219,41 @@ async function verify(browserType, viewport, device = {}) {
     await search.clear();
     await expect(north).toBeVisible();
     await expect(south).toBeVisible();
+    phase = 'quick-lead-preview';
+    const quickTrigger = roster.getByRole('button', { name: 'Quick preview for Fixture North', exact: true });
+    const quickPreview = page.getByRole('dialog', { name: 'Quick preview for Fixture North', exact: true });
+    const quickOpen = quickPreview.getByRole('link', { name: /^Open lead Fixture North/ });
+    if (viewport.width === 390) {
+      await quickTrigger.tap();
+    } else {
+      await north.hover();
+      await expect(quickPreview).toBeVisible();
+      await quickOpen.hover();
+      await expect(quickPreview).toBeVisible();
+    }
+    await expect(quickPreview.getByText('Next step', { exact: true })).toBeVisible();
+    await expect(quickPreview.getByText('Confirm the closing date', { exact: true })).toBeVisible();
+    await expect(quickPreview.locator('code')).toHaveAttribute('title', 'fixture-north');
+    await expect(quickOpen).toHaveAttribute('href', '/leads/fixture-north');
+    const previewBox = await quickPreview.boundingBox();
+    assert(previewBox && previewBox.x >= 0 && previewBox.x + previewBox.width <= viewport.width + 1);
+    if (viewport.width === 390) {
+      await quickPreview.getByRole('button', { name: 'Close quick preview' }).tap();
+      await expect(quickPreview).toBeHidden();
+      await quickTrigger.tap();
+      await quickOpen.tap();
+    } else {
+      await page.keyboard.press('Escape');
+      await expect(quickPreview).toBeHidden();
+      await quickTrigger.press('Enter');
+      await quickOpen.click();
+    }
+    await expect(page).toHaveURL(/\/leads\/fixture-north$/);
+    await expect(page.locator('[data-triage-lead-id]')).toHaveAttribute('data-triage-lead-id', 'fixture-north');
+    await page.getByRole('button', { name: 'Back to leads', exact: true }).click();
+    await expect(north).toBeVisible();
+    await expect(quickPreview).toBeHidden();
+    assert.equal(writes.length, 0, 'Quick previews and exact navigation do not write lead data');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
     if (process.env.PBK_LEADS_DESIGN_SCREENSHOTS === '1') {
       await page.screenshot({ path: join(artifactDir, `leads-${browserType.name()}-${viewport.width}.png`) });
@@ -420,7 +455,7 @@ async function verify(browserType, viewport, device = {}) {
     assert.deepEqual(unexpectedWrites, []);
     if (trace) console.log(JSON.stringify({ diagnostic: 'lead-design-success', engine: browserType.name(), width: viewport.width,
       transitions }));
-    console.log(`${browserType.name()} ${viewport.width}px: exact Analyzer handoff, lead tab restoration, and explicit refresh checks passed.`);
+    console.log(`${browserType.name()} ${viewport.width}px: quick preview, exact Analyzer handoff, lead tab restoration, and explicit refresh checks passed.`);
   } catch (error) {
     if (trace && page) {
       console.log(JSON.stringify({ diagnostic: 'lead-design-failure', engine: browserType.name(), width: viewport.width,

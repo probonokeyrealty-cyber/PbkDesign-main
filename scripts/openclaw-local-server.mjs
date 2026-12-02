@@ -66544,19 +66544,16 @@ function buildInternalAssistantSummaryAnswer() {
   return [`Snapshot: ${pendingApprovals} pending approval${pendingApprovals === 1 ? '' : 's'}`, `${recentCalls.length} recent call${recentCalls.length === 1 ? '' : 's'}`, `${hotLeads.length} recent lead import${hotLeads.length === 1 ? '' : 's'}.`].join(', ');
 }
 
-function findInternalAssistantLead(query = '', linkedLeadId = '') {
+function findInternalAssistantLead(query = '') {
   const cleanQuery = String(query || '')
     .trim()
     .toLowerCase();
   if (!cleanQuery) return null;
-  const linkedLead = linkedLeadId ? findInternalAssistantLeadById(linkedLeadId) : null;
-  const candidates = linkedLeadId ? (linkedLead ? [linkedLead] : []) : (state.leadImports || []);
-  const exactLead = candidates.find(lead =>
-    [lead.leadName, lead.name, lead.sellerName, lead.seller?.name, lead.address, lead.property?.address,
-      lead.phone, lead.email, lead.leadId, lead.id, linkedLeadId].some(value =>
-      String(value || '').toLowerCase().includes(cleanQuery)));
+  const exactLead = (state.leadImports || []).find((lead) => {
+    const haystack = [lead.leadName, lead.name, lead.sellerName, lead.address, lead.phone, lead.email, lead.leadId, lead.id].filter(Boolean).join(' ').toLowerCase();
+    return haystack.includes(cleanQuery);
+  });
   if (exactLead) return exactLead;
-  if (linkedLeadId) return null;
   const fuzzyLeadMatch = findAssistantLeadMatch(query, state.leadImports || [], { threshold: 0.3 });
   if (!fuzzyLeadMatch) return null;
   return (
@@ -66582,6 +66579,16 @@ function getInternalAssistantLeadId(lead = {}) {
 function findInternalAssistantLeadById(leadId = '') {
   const cleanLeadId = String(leadId || '').trim();
   return cleanLeadId ? resolveAvaLeadContext(state.leadImports, cleanLeadId).lead : null;
+}
+
+function findLinkedAssistantLeadMatchingQuery(leadId, query) {
+  const lead = findInternalAssistantLeadById(leadId);
+  const needle = String(query || '').trim().toLowerCase();
+  if (!lead || !needle) return null;
+  const fields = [lead.leadName, lead.name, lead.sellerName, lead.seller?.name, lead.address,
+    lead.propertyAddress, lead.property?.address, lead.phone, lead.seller?.phone, lead.email,
+    lead.seller?.email, lead.leadId, lead.id, leadId];
+  return fields.some(value => String(value || '').toLowerCase().includes(needle)) ? lead : null;
 }
 
 function looksLikeCurrentLeadContextRequest(text = '') {
@@ -67586,7 +67593,8 @@ async function handleInternalAvaAssistantChatRequest(request) {
     const ambiguousStreet = (streetLookup?.count ?? 0) > 1;
     const lead = streetLookup
       ? (streetLookup.count === 1 ? streetLookup.leads[0] : null)
-      : requestTiming.measureSync('lead_lookup', () => findInternalAssistantLead(query, linkedLeadId));
+      : requestTiming.measureSync('lead_lookup', () =>
+        linkedLeadId ? findLinkedAssistantLeadMatchingQuery(linkedLeadId, query) : findInternalAssistantLead(query));
     const scopedLookupMiss = Boolean(linkedLeadId && !lead);
     const leadName = String(lead?.leadName || lead?.name || '').trim();
     const displayName = leadName && !/^unknown\s+seller$/i.test(leadName) ? leadName : 'a matching lead';

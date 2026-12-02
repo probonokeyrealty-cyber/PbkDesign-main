@@ -76,6 +76,18 @@ test('plain-language restoration retains audience and Ava filters without rewrit
   assert.match(leads, /\['all', 'Any status'\]/);
 });
 
+test('portaled lead previews retain saved next-step line breaks and label spacing', () => {
+  const css = require('postcss').parse(read('src/styles/operator-workspace.css'));
+  let sharedStyle = false;
+  css.walkRules(rule => {
+    if (!rule.selectors.includes('.pbk-lead-quick-preview-panel .pbk-lead-workflow-next')) return;
+    const declarations = Object.fromEntries(rule.nodes.filter(node => node.type === 'decl')
+      .map(node => [node.prop, node.value]));
+    sharedStyle = declarations['white-space'] === 'pre-wrap' && declarations['column-gap'] === '7px';
+  });
+  assert.equal(sharedStyle, true, 'Quick preview must share the roster next-step text formatting');
+});
+
 test('lead and Inbox wording speaks to the team without changing identity or call evidence', () => {
   const portal = read('src/app/routes/LeadPortal.tsx');
   for (const old of ['Loading canonical seller record', 'This PATCH updates the shared bridge record', 'Editable human fields that save into the bridge BANT object']) {

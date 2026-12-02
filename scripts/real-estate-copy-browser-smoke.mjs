@@ -36,7 +36,7 @@ const lead = {
   property: { address: '123 Fixture Avenue', city: 'Example City', state: 'CA', zip: '90210' },
   participantRole: 'investor',
   assignment: { stage: 'new', assignedAgent: 'Ava' }, compliance: { dncStatus: 'blocked', tcpaConsent: 'unknown' },
-  bant: { nextStep: 'Confirm the closing date' },
+  bant: { nextStep: 'Confirm the closing date.\nReview contact preferences.' },
 };
 const protectedValues = {
   local: { 'pbk:favorites:v1': JSON.stringify(['/fleet', '/memory', '/skills']) },
@@ -97,6 +97,25 @@ async function verify(engine, viewport, device = {}) {
     await expect(roster.getByRole('group', { name: 'Lead readiness', exact: true })
       .getByRole('button', { name: 'Any status', exact: true })).toHaveAttribute('aria-pressed', 'true');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'No Smart List overflow');
+    const quickTrigger = roster.getByRole('button', { name: 'Quick preview for Fixture Seller', exact: true });
+    if (viewport.width < 768) await quickTrigger.tap();
+    else await quickTrigger.press('Enter');
+    const quickPreview = page.getByRole('dialog', { name: 'Quick preview for Fixture Seller', exact: true });
+    await expect(quickPreview).toBeVisible();
+    await expect(quickPreview).toBeInViewport();
+    await expect.poll(async () => {
+      const box = await quickPreview.boundingBox();
+      return Boolean(box && box.x >= 0 && box.y >= 0
+        && box.x + box.width <= viewport.width + 1 && box.y + box.height <= viewport.height);
+    }).toBe(true);
+    const nextStep = quickPreview.locator('.pbk-lead-workflow-next > span:last-child');
+    assert.equal(await nextStep.textContent(), lead.bant.nextStep);
+    assert.equal(await nextStep.evaluate(node => getComputedStyle(node).whiteSpace), 'pre-wrap');
+    const openLead = quickPreview.getByRole('link', { name: /^Open lead Fixture Seller/ });
+    await expect(openLead).toHaveAttribute('href', '/leads/wording-fixture');
+    await page.screenshot({ path: join(artifacts, `roster-${engine.name()}-${viewport.width}.png`), animations: 'disabled' });
+    await quickPreview.getByRole('button', { name: 'Close quick preview', exact: true }).click();
+    await expect(quickPreview).toBeHidden();
     await page.goto(`${origin}/leads/wording-fixture`, { waitUntil: 'domcontentloaded' });
     await expect(page.getByRole('heading', { name: 'Fixture Seller', exact: true })).toBeVisible();
     await expect(page.locator('.pbk-shell-release details > span')).toBeHidden();

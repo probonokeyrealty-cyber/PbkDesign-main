@@ -49,10 +49,36 @@ than replacing main's newer Leads implementation with an older snapshot.
   version passes 36 focused tests, typecheck, lint, and a separate local build.
 - [x] Verify compiled Chromium desktop and WebKit 390px/320px wording/Smart List
   checks, plus isolated exact-record workflow checks, without business writes.
-- [ ] Finish the unchanged full unit suite and independent final review.
+- [x] Complete independent integration and regression-harness review.
+- [ ] Require full CI on the final integrated commit before publication.
 - [x] Founder approved publishing the combined release after verification,
   including the release-branch commit/push. PR #188 remains draft and unmerged;
   keep the staff site private and locked. Publication still waits for checks.
 
 The local preview uses synthetic records and blocks business writes. Draft
 backups, original browser tabs, live cache, and saved lead records are untouched.
+
+### Latest Main And Verification Record
+
+- Main advanced again to `ba753756` while checks ran. Retain its hover/touch
+  previews as well as Smart Lists. A scoped shared-style fix preserves saved
+  next-step line breaks inside the portaled preview; its new regression was
+  observed failing before the style fix and passing afterward.
+- The latest combination passes 37 focused node tests, typecheck, lint and a
+  separate local build. Compiled Chromium desktop and WebKit 390px/320px checks
+  cover wording, Smart Lists, multiline preview text, visible preview geometry,
+  source disclosures and exact links. The full Leads scenario also passes
+  compiled Chromium desktop/390px and WebKit 390px, including touch, keyboard,
+  Analyzer handoff, return navigation and explicit-refresh safeguards.
+- The compiled Leads fixture uses an explicit synthetic loopback connection,
+  including the legacy Analyzer's existing local configuration slot. External
+  requests remain aborted and business writes remain fixture-served. Its
+  development cold-load timeout was not waived or lengthened.
+- The original full local Jest run had one failure in an unchanged historical
+  coverage proof assertion and was stopped after that failure to isolate it.
+  The selected original case passed in isolation (one passed, 26 filtered out)
+  with unchanged query, operation and test limits. This is not a clean full
+  local-suite pass or a claim that the initial cause is proven. Retain only a
+  bounded `verified`/`result` failure diagnostic; no runtime code or deadline
+  changed. Full CI passed on `7821011c`; the final newer integration requires
+  its own full CI result before publication.

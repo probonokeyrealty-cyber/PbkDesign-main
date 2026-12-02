@@ -15,6 +15,7 @@ type RuntimeSnapshotListener = (snapshot: RuntimeSnapshot) => void;
 const runtimeSnapshotListeners = new Set<RuntimeSnapshotListener>();
 let runtimeSnapshotSocket: WebSocket | null = null;
 let runtimeSnapshotStreamStarting = false;
+let runtimeSnapshotStreamGeneration = 0;
 let runtimeSnapshotRetryTimer: number | null = null;
 let runtimeSnapshotRetryCount = 0;
 
@@ -25,6 +26,7 @@ function notifyRuntimeSnapshotListeners(snapshot: RuntimeSnapshot) {
 }
 
 function closeRuntimeSnapshotStream() {
+  runtimeSnapshotStreamGeneration += 1;
   if (runtimeSnapshotRetryTimer) {
     window.clearTimeout(runtimeSnapshotRetryTimer);
     runtimeSnapshotRetryTimer = null;
@@ -32,8 +34,12 @@ function closeRuntimeSnapshotStream() {
   const socket = runtimeSnapshotSocket;
   runtimeSnapshotSocket = null;
   runtimeSnapshotStreamStarting = false;
-  if (socket && socket.readyState <= WebSocket.OPEN) {
-    socket.close();
+  if (socket) {
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onclose = null;
+    socket.onerror = null;
+    if (socket.readyState <= WebSocket.OPEN) socket.close();
   }
 }
 
@@ -59,8 +65,11 @@ async function startRuntimeSnapshotStream() {
   }
 
   runtimeSnapshotStreamStarting = true;
+  const generation = ++runtimeSnapshotStreamGeneration;
   try {
     const response = await createRuntimeStateStreamSessionRequest();
+    // A completed handshake must still belong to the current subscribers.
+    if (generation !== runtimeSnapshotStreamGeneration || !runtimeSnapshotListeners.size) return;
     const token = response.session?.token || '';
     const wsUrl =
       response.session?.wsUrl ||
@@ -70,9 +79,13 @@ async function startRuntimeSnapshotStream() {
     const socket = new WebSocket(wsUrl);
     runtimeSnapshotSocket = socket;
     socket.onopen = () => {
+      if (runtimeSnapshotSocket !== socket || generation !== runtimeSnapshotStreamGeneration)
+        return;
       runtimeSnapshotRetryCount = 0;
     };
     socket.onmessage = (event) => {
+      if (runtimeSnapshotSocket !== socket || generation !== runtimeSnapshotStreamGeneration)
+        return;
       try {
         const payload = JSON.parse(String(event.data || '{}')) as {
           type?: string;
@@ -86,18 +99,24 @@ async function startRuntimeSnapshotStream() {
       }
     };
     socket.onclose = () => {
-      if (runtimeSnapshotSocket === socket) runtimeSnapshotSocket = null;
+      if (runtimeSnapshotSocket !== socket || generation !== runtimeSnapshotStreamGeneration)
+        return;
+      runtimeSnapshotSocket = null;
       runtimeSnapshotRetryCount += 1;
       scheduleRuntimeSnapshotReconnect();
     };
     socket.onerror = () => {
+      if (runtimeSnapshotSocket !== socket || generation !== runtimeSnapshotStreamGeneration)
+        return;
       socket.close();
     };
   } catch {
-    runtimeSnapshotRetryCount += 1;
-    scheduleRuntimeSnapshotReconnect();
+    if (generation === runtimeSnapshotStreamGeneration && runtimeSnapshotListeners.size) {
+      runtimeSnapshotRetryCount += 1;
+      scheduleRuntimeSnapshotReconnect();
+    }
   } finally {
-    runtimeSnapshotStreamStarting = false;
+    if (generation === runtimeSnapshotStreamGeneration) runtimeSnapshotStreamStarting = false;
   }
 }
 

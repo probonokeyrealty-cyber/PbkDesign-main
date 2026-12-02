@@ -6,19 +6,24 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { hashFsboAuditEntry } from './ava-fsbo-governance.mjs';
 import { connectFsboRestartHandoff } from './fsbo-render-restart-handoff.mjs';
+import { dailyChildFlag, isDailyFixtureDatabase, runDailyQuotaInDisposableDatabase, verifyDailyQuota } from './fsbo-render-daily-quota.mjs';
 import { fsboMockPayload, fsboMockUrl, validFsboToken } from './fixtures/ava-fsbo-staging-contract.mjs';
 
 async function run() {
   const env = process.env;
+  const dailyChild = process.argv.includes(dailyChildFlag);
+  assert.ok(!dailyChild || typeof process.send === 'function', 'fixture must be forked by the staging runner');
   const testToken = env.PBK_FSBO_FEED_TOKEN;
   const apiKey = env.PBK_BRIDGE_API_KEY;
   const teamPasscode = env.PBK_TEAM_PASSCODE;
   const databaseUrl = env.PBK_FSBO_STAGING_DATABASE_URL;
   const databaseHost = env.PBK_FSBO_STAGING_DATABASE_HOST;
   const revision = env.RENDER_GIT_COMMIT;
+  const verifyDailyOnBoot = /^[a-f0-9]{40}$/.test(revision) && env.PBK_FSBO_DAILY_QUOTA_PROBE === revision;
   const instance = env.RENDER_INSTANCE_ID;
   const healthPort = Number(env.PORT || 10000);
   assert.ok(env.RENDER === 'true' && env.RENDER_SERVICE_NAME === 'pbk-fsbo-mock-staging' &&
@@ -29,22 +34,27 @@ async function run() {
     'distinct staging secrets required');
   const database = new URL(databaseUrl);
   assert.ok(/^dpg-[a-z0-9]+-[a-z]$/.test(databaseHost) && database.hostname === databaseHost &&
-    database.pathname === '/pbk_fsbo_staging' && decodeURIComponent(database.username) === 'fsbo_staging', 'wrong staging database');
+    (dailyChild ? isDailyFixtureDatabase(database.pathname.slice(1)) : database.pathname === '/pbk_fsbo_staging') &&
+    decodeURIComponent(database.username) === 'fsbo_staging', 'wrong staging database');
   assert.ok(Number.isInteger(healthPort) && healthPort > 1024 && healthPort <= 65535 && healthPort !== 17886, 'invalid health port');
 
-  execFileSync(process.execPath, ['scripts/apply-supabase-migrations.mjs'], {
+  const migrate = url => execFileSync(process.execPath, ['scripts/apply-supabase-migrations.mjs'], {
     stdio: 'inherit', timeout: 120_000,
     env: {
-      PBK_MIGRATION_DATABASE_URL: databaseUrl, PBK_MIGRATION_TARGET: 'render', PBK_MIGRATION_EXPECT_HOST: databaseHost,
+      PBK_MIGRATION_DATABASE_URL: url, PBK_MIGRATION_TARGET: 'render', PBK_MIGRATION_EXPECT_HOST: databaseHost,
       PBK_MIGRATION_APPLY: 'true',
       PBK_MIGRATION_ALLOWLIST: '20261201150000_pbk_advisory_tool_registry.sql,20261202153000_pbk_fsbo_governance.sql',
     },
   });
 
+  if (!dailyChild) migrate(databaseUrl);
   const tls = { connectionString: databaseUrl, ssl: { rejectUnauthorized: false } };
-  const handoff = await connectFsboRestartHandoff(new pg.Client(tls), { instance, revision });
+  const handoff = dailyChild ? null : await connectFsboRestartHandoff(new pg.Client(tls), { instance, revision });
   // Wait for the predecessor to fill the minute window before starting the bridge.
-  const predecessor = await handoff.request();
+  const predecessor = await handoff?.request();
+  const dailyProof = dailyChild || predecessor || !verifyDailyOnBoot ? null : await runDailyQuotaInDisposableDatabase({
+    databaseUrl, env, entry: fileURLToPath(import.meta.url), migrate,
+  });
 
   // Do not inherit cloud/provider configuration into the bridge.
   const stateDir = await mkdtemp(join(tmpdir(), 'pbk-fsbo-stage-'));
@@ -123,6 +133,12 @@ async function run() {
       const ms = last ? Math.max(0, 60_000 - last.age_ms) : 0;
       if (ms > 0) await delay(Math.ceil(ms) + 250);
     };
+    if (dailyChild) {
+      const proof = await verifyDailyQuota({ pool, audit, ask, direct, attempts: () => attempts, waitForClearMinute });
+      await new Promise((resolve, reject) => process.send({ type: 'fsbo-daily-proof', proof },
+        error => error ? reject(error) : resolve()));
+      process.exit(0);
+    }
     const serveHandoff = () => {
       handoff.serve(async target => {
         await waitForClearMinute(await audit());
@@ -141,6 +157,13 @@ async function run() {
       listen().once('listening', () => console.log('FSBO_RESTART_WINDOW_READY ' + JSON.stringify({ revision, instance })));
     };
     const inherited = await audit();
+    if (dailyProof) {
+      assert.equal(inherited.tip, dailyProof.stagingTip);
+      assert.equal(inherited.rows.length, dailyProof.stagingRows);
+      console.log('FSBO_DAILY_WINDOW_VERIFIED ' + JSON.stringify({ revision, instance, ...dailyProof, disposableDatabaseDropped: true }));
+      serveHandoff();
+      return;
+    }
     if (predecessor) {
       assert.equal(predecessor.target, instance);
       assert.notEqual(predecessor.instance, instance);

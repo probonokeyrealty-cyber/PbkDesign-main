@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import pg from 'pg';
 import { hashFsboAuditEntry } from './ava-fsbo-governance.mjs';
+import { connectFsboRestartHandoff } from './fsbo-render-restart-handoff.mjs';
 import { fsboMockPayload, fsboMockUrl, validFsboToken } from './fixtures/ava-fsbo-staging-contract.mjs';
 
 async function run() {
@@ -22,6 +23,7 @@ async function run() {
   const healthPort = Number(env.PORT || 10000);
   assert.ok(env.RENDER === 'true' && env.RENDER_SERVICE_NAME === 'pbk-fsbo-mock-staging' &&
     env.RENDER_SERVICE_TYPE === 'pserv' && env.RENDER_GIT_BRANCH === 'codex/fsbo-render-staging-20261202', 'wrong Render service');
+  assert.ok(/^srv-dc882uutlv9c73en6rgg-[a-z0-9-]+$/.test(instance), 'wrong Render instance');
   assert.ok(env.PBK_FSBO_ENABLED === 'false' && env.PBK_FSBO_FEED_URL === fsboMockUrl, 'mock-only configuration required');
   assert.ok([testToken, apiKey, teamPasscode].every(validFsboToken) && new Set([testToken, apiKey, teamPasscode]).size === 3,
     'distinct staging secrets required');
@@ -38,6 +40,11 @@ async function run() {
       PBK_MIGRATION_ALLOWLIST: '20261201150000_pbk_advisory_tool_registry.sql,20261202153000_pbk_fsbo_governance.sql',
     },
   });
+
+  const tls = { connectionString: databaseUrl, ssl: { rejectUnauthorized: false } };
+  const handoff = await connectFsboRestartHandoff(new pg.Client(tls), { instance, revision });
+  // Wait for the predecessor to fill the minute window before starting the bridge.
+  const predecessor = await handoff.request();
 
   // Do not inherit cloud/provider configuration into the bridge.
   const stateDir = await mkdtemp(join(tmpdir(), 'pbk-fsbo-stage-'));
@@ -76,7 +83,7 @@ async function run() {
     try { await health(); break; }
     catch (error) { if (Date.now() >= deadline) throw error; await delay(250); }
   }
-  const pool = new pg.Pool({ connectionString: databaseUrl, max: 1, ssl: { rejectUnauthorized: false } });
+  const pool = new pg.Pool({ ...tls, max: 1 });
   const listen = () => createServer((request, response) => {
     const ready = request.method === 'GET' && request.url === '/healthz';
     response.writeHead(ready ? 200 : 404, { 'content-type': 'application/json' });
@@ -111,8 +118,37 @@ async function run() {
     };
     const direct = () => call('/api/tools/fsbo_search', { method: 'POST',
       headers: { ...founder, 'content-type': 'application/json' }, body: '{"zip":"90221"}' });
+    const waitForClearMinute = async snapshot => {
+      const last = snapshot.rows.at(-1);
+      const ms = last ? Math.max(0, 60_000 - last.age_ms) : 0;
+      if (ms > 0) await delay(Math.ceil(ms) + 250);
+    };
+    const serveHandoff = () => {
+      handoff.serve(async target => {
+        await waitForClearMinute(await audit());
+        const previous = await audit();
+        const previousAttempts = attempts;
+        for (let i = 0; i < 6; i++) assert.equal((await ask())?.result, 'fsbo_research');
+        assert.equal(attempts - previousAttempts, 6);
+        const armed = await audit();
+        assert.equal(armed.active.length, 6);
+        assert.equal(armed.rows.length, previous.rows.length + 12);
+        const proof = { revision, instance, target, reservations: armed.active.map(row => row.id),
+          auditRows: armed.rows.length, auditTip: armed.tip };
+        console.log('FSBO_RESTART_WINDOW_ARMED ' + JSON.stringify(proof));
+        return proof;
+      });
+      listen().once('listening', () => console.log('FSBO_RESTART_WINDOW_READY ' + JSON.stringify({ revision, instance })));
+    };
     const inherited = await audit();
-    if (inherited.active.length === 6 && inherited.oldestAgeMs < 57_000) {
+    if (predecessor) {
+      assert.equal(predecessor.target, instance);
+      assert.notEqual(predecessor.instance, instance);
+      assert.equal(inherited.active.length, 6);
+      assert.ok(inherited.oldestAgeMs < 57_000, 'probe must run within the original quota window');
+      assert.deepEqual(inherited.active.map(row => row.id), predecessor.reservations);
+      assert.equal(inherited.rows.length, predecessor.auditRows);
+      assert.equal(inherited.tip, predecessor.auditTip);
       assert.equal((await ask())?.result, 'fsbo_search_quota_exceeded');
       const result = await direct();
       assert.equal(result.status, 429);
@@ -122,17 +158,16 @@ async function run() {
       assert.deepEqual(unchanged.active.map(row => row.id), inherited.active.map(row => row.id));
       assert.equal(unchanged.rows.length, inherited.rows.length);
       assert.equal(unchanged.tip, inherited.tip);
-      console.log('FSBO_RESTART_WINDOW_VERIFIED ' + JSON.stringify({ revision, instance,
+      console.log('FSBO_RESTART_WINDOW_VERIFIED ' + JSON.stringify({ revision, instance, predecessor: predecessor.instance,
         reservations: unchanged.active.map(row => row.id), oldestAgeMs: Math.ceil(unchanged.oldestAgeMs),
         chatQuotaBlocked: true, directQuotaStatus: result.status, mockAttempts: attempts,
         auditRows: unchanged.rows.length, auditTip: unchanged.tip, auditChainVerified: true }));
-      listen();
+      serveHandoff();
       return;
     }
 
     const lastRow = inherited.rows.at(-1);
-    const waitMs = lastRow ? Math.max(0, 60_000 - lastRow.age_ms) : 0;
-    if (waitMs > 0) await delay(Math.ceil(waitMs) + 250);
+    await waitForClearMinute(inherited);
     const initialHealth = (await health()).status;
     assert.ok(['unverified', 'healthy', 'degraded'].includes(initialHealth), 'governance not ready');
     const found = await ask();
@@ -161,12 +196,11 @@ async function run() {
     const evidence = { revision, mode: 'mock-only', initialHealth, health: ['healthy', 'degraded', 'healthy'],
       mockAttempts: attempts, chatQuotaBlocked: true, directQuotaStatus: 429, auditRows: recorded.length, auditChainVerified: true };
     console.log('FSBO_STAGING_VERIFIED ' + JSON.stringify(evidence));
-    listen().once('listening', () => {
-      console.log('FSBO_RESTART_WINDOW_ARMED ' + JSON.stringify({ revision, instance,
-        reservations: armed.active.map(row => row.id), expiresAt: new Date(Date.now() + 60_000 - armed.oldestAgeMs).toISOString(),
-        auditRows: armed.rows.length, auditTip: armed.tip }));
-    });
-  } finally { await pool.end(); }
+    serveHandoff();
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
 }
 
 run().catch(error => {

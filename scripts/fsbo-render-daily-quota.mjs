@@ -153,7 +153,7 @@ export async function verifyDailyQuota({ pool, audit, ask, direct, attempts, wai
     fixtureRows: final.rows.length, fixtureAuditChainVerified: true, blockedCallsAppendedNoRows: true };
 }
 
-export async function verifyDailyReset({ pool, audit, ask, direct, attempts, waitForClearMinute }) {
+export async function verifyDailyReset({ pool, audit, ask, direct, attempts, waitForClearMinute, race }) {
   await waitForClearMinute(await audit());
   const cloned = await audit();
   const baseline = await counters(pool);
@@ -186,8 +186,22 @@ export async function verifyDailyReset({ pool, audit, ask, direct, attempts, wai
   const expired = await audit();
   assert.equal(expired.rows.length, capAudit.rows.length);
   assert.equal(expired.tip, capAudit.tip);
-  const found = await ask();
-  assert.equal(found?.result, 'fsbo_research');
+  const concurrentRequests = race ? 8 : 1;
+  let blockedWhileMockPending = 0;
+  const replies = await Promise.all(Array.from({ length: concurrentRequests }, async () => {
+    const reply = await ask();
+    if (race?.mockPending() && reply?.result === 'fsbo_search_quota_exceeded') {
+      blockedWhileMockPending++;
+      if (blockedWhileMockPending === concurrentRequests - 1) race.releaseMock();
+    }
+    return reply;
+  }));
+  const admitted = replies.filter(reply => reply?.result === 'fsbo_research');
+  const quotaBlocked = replies.filter(reply => reply?.result === 'fsbo_search_quota_exceeded').length;
+  assert.equal(admitted.length, 1);
+  assert.equal(quotaBlocked, concurrentRequests - 1);
+  if (race) assert.ok(blockedWhileMockPending > 0, 'a losing request must overlap the winning mock search');
+  const [found] = admitted;
   assert.equal(found.candidates.length, 5);
   assert.equal(attempts(), 1);
   const renewed = await counters(pool);
@@ -206,6 +220,7 @@ export async function verifyDailyReset({ pool, audit, ask, direct, attempts, wai
     minuteAtCap: capped.minute, dailyAfterExpiry: opened.daily, minuteAfterExpiry: opened.minute,
     dailyAfterSearch: renewed.daily, minuteAfterSearch: renewed.minute, chatBlockedBeforeExpiry: true,
     directStatusBeforeExpiry: blocked.status, avaChatResult: found.result, candidates: found.candidates.length,
+    concurrentRequests, admitted: admitted.length, quotaBlocked, blockedWhileMockPending,
     mockAttempts: attempts(), fixtureRowsBefore: expired.rows.length, fixtureRowsAfter: final.rows.length,
     fixtureAuditTipBefore: expired.tip, fixtureAuditTipAfter: final.tip, fixtureAuditChainVerified: true,
     appended: additions.map(row => ({ id: row.id, phase: row.phase, previous: row.previous_hash, hash: row.event_hash })) };

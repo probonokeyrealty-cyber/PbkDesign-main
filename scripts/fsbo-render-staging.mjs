@@ -24,7 +24,8 @@ async function run() {
   const databaseHost = env.PBK_FSBO_STAGING_DATABASE_HOST;
   const revision = env.RENDER_GIT_COMMIT;
   const dailyProbe = /^[a-f0-9]{40}$/.test(revision) && env.PBK_FSBO_DAILY_QUOTA_PROBE;
-  const resetProbe = dailyProbe === `${revision}:reset`;
+  const raceProbe = dailyProbe === `${revision}:race`;
+  const resetProbe = raceProbe || dailyProbe === `${revision}:reset`;
   const verifyDailyOnBoot = resetProbe || dailyProbe === revision;
   assert.ok(!dailyChild || verifyDailyOnBoot, 'staging fixture requires a matching revision');
   const instance = env.RENDER_INSTANCE_ID;
@@ -64,12 +65,19 @@ async function run() {
   const nativeFetch = globalThis.fetch;
   let mockStatus = 200;
   let attempts = 0;
+  let pendingMocks = 0;
+  const mockGate = dailyChild && raceProbe ? Promise.withResolvers() : null;
   globalThis.fetch = async (input, options) => {
     const url = new URL(String(input));
     if (url.origin + url.pathname !== fsboMockUrl) throw new Error('Staging HTTP egress denied');
     assert.equal(options?.method, 'GET');
     assert.ok(options?.headers?.authorization === 'Bearer ' + testToken, 'mock token mismatch');
     attempts++;
+    if (mockGate) {
+      pendingMocks++;
+      try { await Promise.race([mockGate.promise, delay(3000, undefined, { signal: options.signal })]); }
+      finally { pendingMocks--; }
+    }
     return mockStatus === 200 ? Response.json(fsboMockPayload()) : new Response(null, { status: mockStatus });
   };
   const allowed = {
@@ -138,7 +146,8 @@ async function run() {
     };
     if (dailyChild) {
       const verify = resetProbe ? verifyDailyReset : verifyDailyQuota;
-      const proof = await verify({ pool, audit, ask, direct, attempts: () => attempts, waitForClearMinute });
+      const proof = await verify({ pool, audit, ask, direct, attempts: () => attempts, waitForClearMinute,
+        race: mockGate ? { mockPending: () => pendingMocks > 0, releaseMock: mockGate.resolve } : null });
       await new Promise((resolve, reject) => process.send({ type: 'fsbo-daily-proof', proof },
         error => error ? reject(error) : resolve()));
       process.exit(0);
@@ -164,7 +173,7 @@ async function run() {
     if (dailyProof) {
       assert.equal(inherited.tip, dailyProof.stagingTip);
       assert.equal(inherited.rows.length, dailyProof.stagingRows);
-      const marker = resetProbe ? 'FSBO_DAILY_RESET_VERIFIED' : 'FSBO_DAILY_WINDOW_VERIFIED';
+      const marker = raceProbe ? 'FSBO_DAILY_RACE_VERIFIED' : resetProbe ? 'FSBO_DAILY_RESET_VERIFIED' : 'FSBO_DAILY_WINDOW_VERIFIED';
       console.log(marker + ' ' + JSON.stringify({ revision, instance, ...dailyProof, disposableDatabaseDropped: true }));
       serveHandoff();
       return;

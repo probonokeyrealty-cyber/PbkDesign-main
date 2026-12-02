@@ -35,6 +35,30 @@ const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
 const selected = process.argv.find(arg => arg.startsWith('--engine='))?.split('=')[1] || 'all';
 assert.ok(['all', 'chromium', 'webkit'].includes(selected));
 
+async function assertInboxLayout(page) {
+  const layout = await page.evaluate(() => {
+    const box = selector => {
+      const element = document.querySelector(selector);
+      if (!element || !element.getClientRects().length) return null;
+      const rect = element.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height };
+    };
+    return {
+      title: box('.pbk-conversation-timeline-head h2'),
+      actions: box('.pbk-conversation-quick-actions'),
+      navigation: box('.pbk-conversation-main-actions'),
+      source: box('.pbk-sender-source-details > summary'),
+      railTitle: box('.pbk-conversation-thread-heading h1'),
+    };
+  });
+  const overlaps = (a, b) => a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  assert(layout.source?.width >= 90 && layout.source.height < 32, 'Sender Source details must remain a readable single-line control');
+  assert(layout.title && layout.actions && layout.navigation, 'Conversation header controls must render');
+  assert(!overlaps(layout.title, layout.actions), 'Conversation name must not overlap quick actions');
+  assert(!overlaps(layout.title, layout.navigation), 'Conversation name must not overlap navigation');
+  if (layout.railTitle) assert(layout.railTitle.height < 55, 'Thread rail heading must not split across lines');
+}
+
 async function verify(engine, viewport, device = {}) {
   console.log(`Checking draft recovery: ${engine.name()} ${viewport.width}px`);
   const browser = await engine.launch();
@@ -72,6 +96,7 @@ async function verify(engine, viewport, device = {}) {
     await expect(body).toBeEditable();
     await body.fill(sms);
     if (viewport.width < 721) await composer.getByRole('button', { name: 'Open message tools', exact: true }).click();
+    await assertInboxLayout(page);
     await composer.getByRole('checkbox', { name: 'Send later', exact: true }).check();
     await composer.getByLabel('Scheduled send time', { exact: true }).fill('2027-01-10T10:30');
     await reload();

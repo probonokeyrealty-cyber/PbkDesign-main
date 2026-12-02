@@ -1,6 +1,8 @@
 # Conversation Draft Recovery Implementation Plan
 
-> **For agentic workers:** Use superpowers:executing-plans natively, task by task.
+> **REQUIRED WORKFLOW:** Use superpowers:subagent-driven-development for future
+> implementation unless the founder explicitly approves native execution. This
+> slice used founder-approved native execution with independent safety review.
 
 **Goal:** Recover conversation drafts across same-tab reloads and navigation without
 mixing leads, channels, recipients or signed-in connections.

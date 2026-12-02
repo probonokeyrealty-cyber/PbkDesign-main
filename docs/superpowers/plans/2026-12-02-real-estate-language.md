@@ -1,5 +1,9 @@
 # Real-estate language: local first pass
 
+> **REQUIRED WORKFLOW:** Use superpowers:subagent-driven-development for future
+> implementation unless the founder explicitly approves native execution. This
+> slice used founder-approved native execution with independent safety review.
+
 ## Scope
 
 Use the existing PBK interface and routes. Keep AI agents, Ava, Rex, wholesale

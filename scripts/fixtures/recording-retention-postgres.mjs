@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,11 +12,45 @@ import pg from 'pg';
 const exec = promisify(execFile);
 const image = 'pgvector/pgvector:0.8.7-pg17';
 const leases = new WeakMap();
+const registryLeases = new WeakMap();
 const loopback = '127.0.0.1';
 const prereqs = ['20260430001000_pbk_operational_schema.sql', '20260430002000_pbk_brain_workflow_recordings.sql'];
 const recordingMigration = '20261120016000_pbk_recording_retention_approvals.sql';
 const migrationRunner = fileURLToPath(new URL('../apply-supabase-migrations.mjs', import.meta.url));
 export const getRetentionPostgresLease = binding => leases.get(binding);
+export const getRegistryPostgresLease = binding => registryLeases.get(binding);
+
+export async function withRegistryPostgres(run) {
+  return withRetentionPostgres(async ({ pool, binding }) => {
+    const target = new URL(leases.get(binding));
+    const role = `pbk_registry_${randomBytes(8).toString('hex')}`;
+    const secret = randomBytes(32).toString('hex');
+    const database = target.pathname.slice(1);
+    const load = file => readFile(new URL('../../supabase/' + file, import.meta.url), 'utf8');
+    await pool.query(await load('migrations/20261201150000_pbk_advisory_tool_registry.sql'));
+    await pool.query(await load('seeds/pbk_advisory_tool_registry.sql'));
+    await pool.query(`
+      CREATE ROLE ${role} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${secret}';
+      REVOKE ALL ON DATABASE ${database} FROM PUBLIC;
+      REVOKE ALL ON SCHEMA public FROM PUBLIC;
+      GRANT CONNECT ON DATABASE ${database} TO ${role};
+      GRANT USAGE ON SCHEMA pbk_governance TO ${role};
+      GRANT SELECT (surface, name, advertised, implemented) ON pbk_governance.tool_registry TO ${role};
+      CREATE POLICY registry_fixture_advertised_bridge_only ON pbk_governance.tool_registry
+        FOR SELECT TO ${role} USING (surface = 'bridge' AND advertised);
+      ALTER ROLE ${role} SET default_transaction_read_only TO on;
+    `);
+    target.username = role;
+    target.password = secret;
+    const readerBinding = Object.freeze({});
+    registryLeases.set(readerBinding, target.href);
+    try {
+      return await run({ pool, binding: readerBinding, role });
+    } finally {
+      registryLeases.delete(readerBinding);
+    }
+  });
+}
 
 export async function withRetentionPostgres(run, { supabaseRoles = true } = {}) {
   const database = `pbk_retention_${randomUUID().replaceAll('-', '')}`;

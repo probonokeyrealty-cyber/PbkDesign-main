@@ -59,6 +59,20 @@ Advisory tool registry:
   and a SELECT RLS policy limited to `surface = 'bridge' AND advertised`.
   Do not grant access to browser/Data API roles. The diagnostic does not read
   approval metadata or alter dispatch, approvals, or startup.
+- `seeds/tool_registry.seed.json` is the checked-in advisory contract snapshot,
+  including the exact unadvertised tool list and verified alias targets.
+  Regenerating the SQL seed also regenerates this file. An exclusion means
+  the catalog does not advertise it; it does not imply deprecation or denial.
+- Run `node --test scripts/bridge-tool-registry-postgres.node-test.mjs` with
+  Docker running and `pgvector/pgvector:0.8.7-pg17` cached. The test compares
+  order-independent hashes of the seed snapshot, source declarations, and
+  persisted metadata, then checks HTTP parity using an isolated read-only
+  login. It does not prove live policy enforcement or infer missing bridge
+  input schemas. The existing MCP Zod descriptors remain source fingerprints.
+- PR verification uploads run-scoped, hash-linked `registry.parity_checked`
+  evidence, including both hashes, actor, timestamp, and exact exclusions.
+  It does not write a production audit ledger or add rights to the parity
+  endpoint. The test-only login and its database are destroyed after the run.
 
 Recording retention rollout:
 

@@ -12,6 +12,14 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { readdir } from 'node:fs/promises';
 import dgram from 'node:dgram';
 import { buildSmokeEnv, startIsolatedBridge } from './bridge-smoke-isolation.mjs';
+import { registryPostgresFixtureFlag } from './fixtures/tool-registry-postgres-contract.mjs';
+
+test('registry Postgres permission requires a fixture-owned lease, not a flag or caller-supplied target', async () => {
+  const denied = /requires an owned read-only Postgres fixture/;
+  await assert.rejects(startIsolatedBridge({ args: [registryPostgresFixtureFlag] }), denied);
+  await assert.rejects(startIsolatedBridge({ registryPostgres: 'postgresql://127.0.0.1:5432/example' }), denied);
+  await assert.rejects(startIsolatedBridge({ registryPostgres: Object.freeze({}) }), denied);
+});
 
 test('only OS necessities and fixture configuration reach the child', () => {
   const stateDir = join(tmpdir(), 'sample-only-state');

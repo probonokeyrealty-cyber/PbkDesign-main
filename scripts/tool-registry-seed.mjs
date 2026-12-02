@@ -3,11 +3,13 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
+import { renderRegistryContract } from './tool-registry-contract.mjs';
 
 const root = new URL('../', import.meta.url);
 const bridgeFile = 'scripts/openclaw-local-server.mjs';
 const mcpEntry = 'mcp-server/src/index.ts';
 const seedFile = 'supabase/seeds/pbk_advisory_tool_registry.sql';
+const contractFile = 'supabase/seeds/tool_registry.seed.json';
 
 // These are proposed review tiers, not an assertion that every runtime path enforces them.
 const proposedTiers = {
@@ -187,11 +189,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const inventory = await collectToolInventory();
   const sql = renderToolRegistrySeed(inventory);
   const target = new URL(seedFile, root);
+  const contract = new URL(contractFile, root);
   if (process.argv[2] === '--write') {
     await mkdir(new URL('.', target), { recursive: true });
     await writeFile(target, sql);
-  } else assert.equal((await readFile(target, 'utf8')).replaceAll('\r\n', '\n'), sql,
-    'Tool seed is stale; regenerate with --write after reviewing metadata.');
+    await writeFile(contract, renderRegistryContract(inventory));
+  } else {
+    assert.equal((await readFile(target, 'utf8')).replaceAll('\r\n', '\n'), sql,
+      'Tool seed is stale; regenerate with --write after reviewing metadata.');
+    assert.equal((await readFile(contract, 'utf8')).replaceAll('\r\n', '\n'), renderRegistryContract(inventory),
+      'Tool registry contract is stale; regenerate with --write and review its metadata and exclusions.');
+  }
   const counts = { bridge: 0, mcp: 0, aliases: inventory.aliases.length, unclassified: 0,
     advertisedWithoutHandler: inventory.rows.filter(row => row.advertised && !row.implemented).map(row => row.name) };
   for (const row of inventory.rows) { counts[row.surface]++; if (row.tier === null) counts.unclassified++; }

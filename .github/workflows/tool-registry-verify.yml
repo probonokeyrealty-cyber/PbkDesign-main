@@ -1,0 +1,50 @@
+name: Tool Registry Verify
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/tool-registry-verify.yml
+      - backend/src/tools/**
+      - mcp-server/src/**
+      - scripts/openclaw-local-server.mjs
+      - scripts/bridge-tool-*.mjs
+      - scripts/bridge-smoke-*.mjs
+      - scripts/tool-registry-*.mjs
+      - scripts/fixtures/recording-retention-*.mjs
+      - scripts/fixtures/tool-registry-*.mjs
+      - supabase/migrations/*_pbk_advisory_tool_registry.sql
+      - supabase/seeds/pbk_advisory_tool_registry.sql
+      - supabase/seeds/tool_registry.seed.json
+      - package-lock.json
+      - package.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  registry-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Pull disposable Postgres fixture
+        run: docker pull pgvector/pgvector:0.8.7-pg17
+      - name: Verify seed, sandbox, and database-backed parity
+        env:
+          PBK_REGISTRY_CI_EVIDENCE: registry-parity-evidence.jsonl
+        run: |
+          node scripts/tool-registry-seed.mjs
+          node --test --test-concurrency=1 scripts/tool-registry-contract.node-test.mjs scripts/tool-registry-seed.node-test.mjs scripts/bridge-smoke-isolation-smoke.mjs scripts/bridge-tool-catalog.node-test.mjs scripts/bridge-tool-registry-postgres.node-test.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: registry-parity-evidence
+          path: registry-parity-evidence.jsonl
+          if-no-files-found: error

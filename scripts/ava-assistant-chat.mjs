@@ -899,6 +899,9 @@ export function readAvaSavedLeadReviewId(value) {
 
 export function summarizeAvaSavedLeadReview(review) {
   const { leadId, reviewedAt, writeMode, evidence, nextStep } = review;
+  const role = evidence.contact?.role;
+  const showSellerReview = evidence.contact?.status !== 'restricted'
+    && (!role || (role.status === 'recorded' && role.roles[0] === 'seller'));
   const qualificationLabels = {
     budget: 'budget', authority: 'decision-maker', need: 'motivation',
     timeline: 'timeline', urgency: 'urgency',
@@ -906,8 +909,8 @@ export function summarizeAvaSavedLeadReview(review) {
   const missing = evidence.qualification.missing.map((field) => qualificationLabels[field]).filter(Boolean);
   const gaps = [
     !evidence.property.recorded && 'property address',
-    missing.length && 'qualification (' + missing.join(', ') + ')',
-    !evidence.underwriting.recorded && 'underwriting',
+    showSellerReview && missing.length && 'qualification (' + missing.join(', ') + ')',
+    showSellerReview && !evidence.underwriting.recorded && 'underwriting',
   ].filter(Boolean);
   const { askingPrice, authority } = evidence.leadReview || {};
   const price = askingPrice?.status === 'confirmed'
@@ -918,8 +921,10 @@ export function summarizeAvaSavedLeadReview(review) {
     ? `Decision-making authority is unresolved (revision ${authority.revision.id}). Discovery question: ${authorityDiscoveryQuestion}` : '';
   const answer = [
     nextStep.title + '. ' + nextStep.detail,
-    price,
-    authorityQuestion,
+    showSellerReview && price,
+    showSellerReview && authorityQuestion,
+    showSellerReview && nextStep.code === 'review_qualification' && !authorityQuestion
+      && evidence.qualification.questions?.[0]?.text,
     gaps.length ? 'Still missing: ' + gaps.join('; ') + '.' : '',
     'No lead data changed and no outreach was sent.',
   ].filter(Boolean).join(' ');

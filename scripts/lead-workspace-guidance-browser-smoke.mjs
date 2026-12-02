@@ -102,7 +102,17 @@ async function verify(browserType, width) {
           }] : [],
         },
         nextStep,
-        evidence: { property: { recorded: true }, contact: { status: 'restricted' }, qualification: { missing: ['authority'] }, underwriting: { recorded: false, recordedAt: null } },
+        ...(reviewMode === 'fresh-reasons' && { intakeReceipt: { id: consultationId, createdAt: '2026-11-24T02:27:28.514Z' } }),
+        evidence: {
+          property: { recorded: true },
+          contact: { status: nextStep.code === 'hold_contact' ? 'restricted' : 'recorded', ...(reviewMode === 'fresh-reasons' && {
+            role: { status: 'recorded', roles: ['seller'], source: 'saved_relationship' },
+          }) },
+          qualification: { missing: ['authority'], ...(reviewMode === 'fresh-reasons' && {
+            questions: [{ field: 'authority', text: 'Who has authority to make the sale decision?' }],
+          }) },
+          underwriting: { recorded: false, recordedAt: null },
+        },
       } } });
     }
     return route.fulfill({ json: path === '/api/auth/team/status' ? { ok: true, configured: false, authRequired: false }
@@ -125,7 +135,7 @@ async function verify(browserType, width) {
     reviewMode = 'exact';
     await review.getByRole('button', { name: 'Retry review' }).click();
     await expect(review.getByText('Hold outreach', { exact: true })).toBeVisible();
-    await expect(review.getByText('Missing authority', { exact: true })).toBeVisible();
+    await expect(review.getByText('Seller qualification', { exact: true })).toHaveCount(0);
     assert.equal(reviewReads, 2);
     await expect(review.getByText('Reasons weren’t recorded at intake.', { exact: true })).toBeVisible();
     await expect(review.getByText('Your next step', { exact: true })).toBeVisible();
@@ -145,6 +155,9 @@ async function verify(browserType, width) {
     await review.getByRole('button', { name: 'Run review again' }).click();
     await expect(review.getByText('Consulted because the lead score met the review threshold.', { exact: true })).toBeVisible();
     await expect(review.getByText('Consulted because intake flagged a tenancy issue.', { exact: true })).toBeVisible();
+    await expect(review.getByText('Seller · Saved relationship', { exact: true })).toBeVisible();
+    await expect(review.getByText('Who has authority to make the sale decision?', { exact: true })).toHaveCount(0);
+    await expect(review.getByText('Intake recorded', { exact: false })).toBeVisible();
     const priceReceipt = review.getByRole('region', { name: 'Ava price objection receipts' });
     await expect(priceReceipt.getByText('fixture-analyzer-run', { exact: false })).toBeVisible();
     await expect(priceReceipt.getByText('Skill reply sent to the call', { exact: true })).toBeVisible();
@@ -267,8 +280,10 @@ async function verify(browserType, width) {
     await expect(page.getByText('Next stage saved in Command Center.')).toBeVisible();
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 90_000 });
     await expect(stageSelect).toHaveValue('owner');
+    reviewMode = 'fresh-reasons';
     nextStep = { code: 'review_qualification', title: 'Review qualification', detail: 'Check the lead.' };
     await review.getByRole('button', { name: 'Run read-only review' }).click();
+    await expect(review.getByText('Who has authority to make the sale decision?', { exact: true })).toBeVisible();
     await review.getByRole('link', { name: 'Choose Next Step Review for review' }).click();
     await expect(stageSelect).toHaveValue('next');
     assert.equal(pipelineWrites.length, 1, 'Ava suggestion requires the operator to save it');

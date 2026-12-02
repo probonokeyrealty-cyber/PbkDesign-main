@@ -107,7 +107,8 @@ test('bootstrap is resumable, opaque, bounded and never claims prior coverage or
 test('catch-up handles insert behind cursor, deletion and primary-key changes', async () => {
   api('preparePagedCensusObservation');
   for (let i = 0; i < 600; i++) await insert(`row-${i}`);
-  assert.equal((await prepare()).verified, false);
+  fence = newFence();
+  assert.equal((await prepare()).result, 'paged_census_incomplete');
   const cursor = (await db.query('SELECT report FROM pbk_runtime_census_state')).rows[0].report.cursor;
   let behind;
   for (let i = 0; !behind; i++) {
@@ -406,6 +407,7 @@ test('an individually valid multi-row batch over 16 MiB advances by admitted ord
   await db.query(`INSERT INTO activity_log(id,workspace_id,source,status,category,text,metadata,created_at,updated_at)
     SELECT 'adaptive-'||n,'pbk','runtime-event:fixture','success','EVENT',repeat('x',140000),'{}',$1,$1
     FROM generate_series(1,140) n`, [new Date(NOW).toISOString()]);
+  fence = newFence();
   const first = await prepare();
   assert.equal(first.result, 'paged_census_incomplete');
   const s = (await db.query('SELECT report FROM pbk_runtime_census_state')).rows[0].report;

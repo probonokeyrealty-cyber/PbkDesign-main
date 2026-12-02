@@ -272,9 +272,12 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // require an approved dispatch and keep their receipts outside seller records and learning.
   // Staff price rehearsals assemble transcript fragments and verify recall against the saved turn without writing spoken text to shared diagnostics.
   // Calendar requires a staff session and serves a range-bounded, read-only schedule.
+  // Ava triage uses the saved contact relationship and exposes the exact lead's existing intake receipt.
+  // The isolated intake test covers role ambiguity, consent changes, and replay without outreach.
+  // Restricted contacts receive no seller discovery questions in the review response.
   // The PBK Codex pilot binds the approved brief to one desktop runner and verifies its signed receipt.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    'f9482961d88f758072281400a99e5328548479f8e1f99d18a9e2299f59bde16e');
+    '5199967d37a0a8414f9fdf47cd7df26fd796fe12e286b209ec950d45e79cd15e');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

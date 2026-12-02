@@ -10,6 +10,8 @@ const CONTACT_LABELS = {
   needs_review: 'Needs verification',
 } as const;
 
+const CONTACT_ROLE_LABELS = { seller: 'Seller', buyer: 'Buyer', agent: 'Agent' } as const;
+
 const REVIEW_SECTIONS: Readonly<Record<string, { id: string; label: string }>> = {
   hold_contact: { id: 'lead-contactability', label: 'View contact restriction' },
   review_contact: { id: 'lead-contactability', label: 'Check consent and DNC' },
@@ -105,6 +107,17 @@ export function AvaLeadReviewCard({
   }
 
   const evidence = review?.evidence;
+  const contactRole = evidence?.contact.role;
+  const roleNames = contactRole?.roles.map((role) => CONTACT_ROLE_LABELS[role]).join(' / ');
+  const showSellerQualification =
+    evidence?.contact.status !== 'restricted' &&
+    (!contactRole || (contactRole.status === 'recorded' && contactRole.roles[0] === 'seller'));
+  const qualificationQuestions = evidence?.qualification.questions ?? [];
+  const remainingQualification =
+    evidence?.qualification.missing.filter(
+      (field) => !qualificationQuestions.some((question) => question.field === field)
+    ) ?? [];
+  const intakeRecordedAt = review?.intakeReceipt?.createdAt;
   const nextStepCode = review?.nextStep.code;
   const pipelineStage = nextStepCode
     ? pipelineStages?.find((stage) => stage.avaNextStepCode === nextStepCode)
@@ -213,14 +226,51 @@ export function AvaLeadReviewCard({
                 <dt className="text-[var(--text-secondary)]">Contact records</dt>
                 <dd>{CONTACT_LABELS[evidence.contact.status]}</dd>
               </div>
-              <div>
-                <dt className="text-[var(--text-secondary)]">Seller qualification</dt>
-                <dd>
-                  {evidence.qualification.missing.length
-                    ? `Missing ${evidence.qualification.missing.join(', ')}`
-                    : 'Details on file'}
-                </dd>
-              </div>
+              {contactRole && (
+                <div>
+                  <dt className="text-[var(--text-secondary)]">Contact role</dt>
+                  <dd>
+                    {contactRole.status === 'recorded'
+                      ? `${roleNames} · Saved relationship`
+                      : roleNames
+                        ? `${roleNames} · Needs review`
+                        : 'Needs review'}
+                  </dd>
+                </div>
+              )}
+              {intakeRecordedAt && (
+                <div>
+                  <dt className="text-[var(--text-secondary)]">Intake recorded</dt>
+                  <dd>
+                    <time dateTime={intakeRecordedAt}>
+                      {new Date(intakeRecordedAt).toLocaleString()}
+                    </time>
+                  </dd>
+                </div>
+              )}
+              {showSellerQualification && (
+                <div>
+                  <dt className="text-[var(--text-secondary)]">Seller qualification</dt>
+                  <dd>
+                    {qualificationQuestions.length ? (
+                      <>
+                        <ul className="list-disc space-y-1 pl-4">
+                          {qualificationQuestions.map(({ field, text }) => (
+                            <li key={field}>{text}</li>
+                          ))}
+                        </ul>
+                        {remainingQualification.length > 0 && (
+                          <span>Also missing {remainingQualification.join(', ')}</span>
+                        )}
+                      </>
+                    ) : remainingQualification.length ? (
+                      `Missing ${remainingQualification.join(', ')}`
+                    ) : (
+                      'Details on file'
+                    )}
+                  </dd>
+                </div>
+              )}
               <div>
                 <dt className="text-[var(--text-secondary)]">Saved underwriting</dt>
                 <dd>

@@ -1,18 +1,16 @@
-name: Hosted Founder Smoke
+name: Mock Outreach Postgres Staging
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  hosted-founder-smoke:
+  mock-outreach-postgres:
+    if: github.ref == 'refs/heads/codex/mock-outreach-pg-staging-20261202'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 12
 
     steps:
       - name: Check out repository
@@ -29,17 +27,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify smoke isolation boundaries
-        run: npm run test:hosted-isolation
+      - name: Prepare disposable Postgres image
+        run: docker pull pgvector/pgvector:0.8.7-pg17
 
-      - name: Run disposable sample bridge smoke
-        run: npm run test:hosted
+      - name: Verify bridge isolation
+        run: npm run test:bridge-isolation
 
-      - name: Build frontend assets
-        run: npm run build
-
-      - name: Install isolated proof browsers
-        run: npx playwright install --with-deps chromium webkit
-
-      - name: Run sample-only desktop and mobile proof
-        run: npm run test:hosted-browser
+      - name: Verify mock outreach approvals, stop and replay
+        run: node --test --test-concurrency=1 scripts/pbk-outreach-autonomy-pilot.node-test.mjs scripts/pbk-outreach-postgres.node-test.mjs

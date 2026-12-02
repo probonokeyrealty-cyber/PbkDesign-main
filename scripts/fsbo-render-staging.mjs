@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHmac, randomUUID } from 'node:crypto';
+import { mkdtemp } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import pg from 'pg';
+import { hashFsboAuditEntry } from './ava-fsbo-governance.mjs';
+import { fsboMockPayload, fsboMockUrl, validFsboToken } from './fixtures/ava-fsbo-staging-contract.mjs';
+
+async function run() {
+  const env = process.env;
+  const testToken = env.PBK_FSBO_FEED_TOKEN;
+  const apiKey = env.PBK_BRIDGE_API_KEY;
+  const teamPasscode = env.PBK_TEAM_PASSCODE;
+  const databaseUrl = env.PBK_FSBO_STAGING_DATABASE_URL;
+  const databaseHost = env.PBK_FSBO_STAGING_DATABASE_HOST;
+  const revision = env.RENDER_GIT_COMMIT;
+  const healthPort = Number(env.PORT || 10000);
+  assert.ok(env.RENDER === 'true' && env.RENDER_SERVICE_NAME === 'pbk-fsbo-mock-staging' &&
+    env.RENDER_SERVICE_TYPE === 'pserv' && env.RENDER_GIT_BRANCH === 'codex/fsbo-render-staging-20261202', 'wrong Render service');
+  assert.ok(env.PBK_FSBO_ENABLED === 'false' && env.PBK_FSBO_FEED_URL === fsboMockUrl, 'mock-only configuration required');
+  assert.ok([testToken, apiKey, teamPasscode].every(validFsboToken) && new Set([testToken, apiKey, teamPasscode]).size === 3,
+    'distinct staging secrets required');
+  const database = new URL(databaseUrl);
+  assert.ok(/^dpg-[a-z0-9]+-[a-z]$/.test(databaseHost) && database.hostname === databaseHost &&
+    database.pathname === '/pbk_fsbo_staging' && decodeURIComponent(database.username) === 'fsbo_staging', 'wrong staging database');
+  assert.ok(Number.isInteger(healthPort) && healthPort > 1024 && healthPort <= 65535 && healthPort !== 17886, 'invalid health port');
+
+  execFileSync(process.execPath, ['scripts/apply-supabase-migrations.mjs'], {
+    stdio: 'inherit', timeout: 120_000,
+    env: {
+      PBK_MIGRATION_DATABASE_URL: databaseUrl, PBK_MIGRATION_TARGET: 'render', PBK_MIGRATION_EXPECT_HOST: databaseHost,
+      PBK_MIGRATION_APPLY: 'true',
+      PBK_MIGRATION_ALLOWLIST: '20261201150000_pbk_advisory_tool_registry.sql,20261202153000_pbk_fsbo_governance.sql',
+    },
+  });
+
+  // Do not inherit cloud/provider configuration into the bridge.
+  const stateDir = await mkdtemp(join(tmpdir(), 'pbk-fsbo-stage-'));
+  const nativeFetch = globalThis.fetch;
+  let mockStatus = 200;
+  let attempts = 0;
+  globalThis.fetch = async (input, options) => {
+    const url = new URL(String(input));
+    if (url.origin + url.pathname !== fsboMockUrl) throw new Error('Staging HTTP egress denied');
+    assert.equal(options?.method, 'GET');
+    assert.ok(options?.headers?.authorization === 'Bearer ' + testToken, 'mock token mismatch');
+    attempts++;
+    return mockStatus === 200 ? Response.json(fsboMockPayload()) : new Response(null, { status: mockStatus });
+  };
+  const allowed = {
+    PATH: env.PATH, HOME: env.HOME, BUILD_REVISION: revision || 'fsbo-staging',
+    PBK_OPENCLAW_PORT: '17886', PBK_OPENCLAW_HOST: '127.0.0.1', PBK_OPENCLAW_STATE_DIR: stateDir,
+    PBK_FSBO_ENABLED: 'true', PBK_FSBO_FEED_URL: fsboMockUrl, PBK_FSBO_FEED_TOKEN: testToken,
+    PBK_BRIDGE_API_KEY: apiKey, PBK_TEAM_PASSCODE: teamPasscode, PBK_DATABASE_URL: databaseUrl,
+    PBK_PUBLIC_AVA_CHAT_ENABLED: 'false', PBK_TELEMETRY_ENABLED: 'false',
+  };
+  for (const key of Object.keys(env)) if (!Object.hasOwn(allowed, key)) delete env[key];
+  for (const [key, value] of Object.entries(allowed)) if (value !== undefined) env[key] = value;
+  await import('./openclaw-local-server.mjs');
+
+  const origin = 'http://127.0.0.1:17886';
+  const founder = { authorization: 'Bearer ' + apiKey };
+  const call = (path, options) => nativeFetch(origin + path, { ...options, signal: AbortSignal.timeout(6000) });
+  const health = async () => {
+    const result = await call('/api/tools/fsbo_search/health', { headers: founder });
+    assert.equal(result.status, 200);
+    return result.json();
+  };
+  const deadline = Date.now() + 60_000;
+  for (;;) {
+    try { await health(); break; }
+    catch (error) { if (Date.now() >= deadline) throw error; await delay(250); }
+  }
+  const pool = new pg.Pool({ connectionString: databaseUrl, max: 1, ssl: { rejectUnauthorized: false } });
+  try {
+    const { rows: [window] } = await pool.query(`SELECT COALESCE(GREATEST(0, EXTRACT(EPOCH FROM
+      (max(created_at) + interval '1 minute' - clock_timestamp())))::double precision, 0) AS seconds,
+      COALESCE(max(id),0) AS last_id FROM pbk_governance.fsbo_audit`);
+    if (window.seconds > 0) await delay(Math.ceil(window.seconds * 1000) + 250);
+    const payload = Buffer.from(JSON.stringify({ role: 'team', actor: 'FSBO mock verifier',
+      expiresAt: Date.now() + 120_000, nonce: randomUUID() })).toString('base64url');
+    const signature = createHmac('sha256', apiKey + ':' + teamPasscode).update(payload).digest('base64url');
+    const ask = async () => {
+      const response = await call('/api/assistant/chat', { method: 'POST',
+        headers: { 'x-pbk-team-token': `${payload}.${signature}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'Find FSBO in ZIP 90221' }) });
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.ok(![testToken, apiKey, teamPasscode].some(secret => JSON.stringify(result).includes(secret)), 'secret in response');
+      return result.toolResult;
+    };
+    const initialHealth = (await health()).status;
+    assert.ok(['unverified', 'healthy', 'degraded'].includes(initialHealth), 'governance not ready');
+    const found = await ask();
+    assert.equal(found?.result, 'fsbo_research');
+    assert.equal(found.candidates.length, 5);
+    assert.equal(found.received, 6);
+    assert.equal((await health()).status, 'healthy');
+    mockStatus = 503;
+    assert.equal((await ask())?.result, 'fsbo_feed_unavailable');
+    const degraded = await health();
+    assert.equal(degraded.status, 'degraded');
+    assert.equal(degraded.lastHttpStatus, 503);
+    mockStatus = 200;
+    for (let i = 0; i < 4; i++) assert.equal((await ask())?.result, 'fsbo_research');
+    assert.equal((await health()).status, 'healthy');
+    assert.equal((await ask())?.result, 'fsbo_search_quota_exceeded');
+    const direct = await call('/api/tools/fsbo_search', { method: 'POST',
+      headers: { ...founder, 'content-type': 'application/json' }, body: '{"zip":"90221"}' });
+    assert.equal(direct.status, 429);
+    assert.equal(direct.headers.get('retry-after'), '60');
+    assert.equal(attempts, 6);
+    const { rows } = await pool.query('SELECT id, event, previous_hash, event_hash FROM pbk_governance.fsbo_audit ORDER BY id');
+    const recorded = rows.filter(row => BigInt(row.id) > BigInt(window.last_id));
+    assert.equal(recorded.length, 12);
+    assert.equal(recorded.filter(row => row.event.type === 'fsbo.search').length, 6);
+    assert.equal(recorded.filter(row => row.event.httpStatus === 503).length, 1);
+    let previous = null;
+    for (const row of rows) {
+      assert.equal(row.previous_hash, previous);
+      assert.equal(hashFsboAuditEntry(previous, row.event), row.event_hash);
+      assert.ok(![testToken, apiKey, teamPasscode].some(secret => JSON.stringify(row).includes(secret)), 'secret in audit');
+      previous = row.event_hash;
+    }
+    const evidence = { revision, mode: 'mock-only', initialHealth, health: ['healthy', 'degraded', 'healthy'],
+      mockAttempts: attempts, chatQuotaBlocked: true, directQuotaStatus: 429, auditRows: recorded.length, auditChainVerified: true };
+    console.log('FSBO_STAGING_VERIFIED ' + JSON.stringify(evidence));
+    createServer((request, response) => {
+      const ready = request.method === 'GET' && request.url === '/healthz';
+      response.writeHead(ready ? 200 : 404, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(ready ? { ok: true, mode: 'mock-only' } : { ok: false }));
+    }).listen(healthPort, '0.0.0.0');
+  } finally { await pool.end(); }
+}
+
+run().catch(error => {
+  // Avoid serializing error values that could carry test credentials.
+  console.error('FSBO_STAGING_FAILED', error?.name, error?.stack?.split('\n').find(line => /\s+at /.test(line)));
+  process.exit(1);
+});

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { parseFsboCommand } from '../src/app/utils/avaFsboCommand.mjs';
 
 const MAX_ASSISTANT_HISTORY = 40;
 const MAX_TURN_CONTENT = 1800;
@@ -688,6 +689,8 @@ function looksLikeReadOnlyAssistantAudit(text = '') {
 export function detectAssistantIntent(message = '') {
   const text = cleanText(message, 2400);
   const lower = text.toLowerCase();
+  const fsbo = parseFsboCommand(message);
+  if (fsbo) return { intent: 'fsbo_research', message: text, fsbo, classifierSource: 'regex', readOnly: true };
   const queueQuestion = lower.replace(/\u2019/g, "'").replace(/[.?!]+$/, '').trim();
   if (/^(?:what should i (?:work on|do) (?:first )?today|(?:what is|what's) in (?:today's |the )?work queue|what needs my attention today|summarize (?:today's |the )?work queue)$/.test(queueQuestion)) {
     return { intent: 'today_work_queue', message: text, classifierSource: 'regex', readOnly: true };
@@ -1071,7 +1074,7 @@ export function planAssistantIntent(detected = {}, options = {}) {
     };
   }
 
-  if (publicMode && ['approvals', 'lead_lookup', 'summary', 'today_work_queue', 'saved_lead_review'].includes(intent)) {
+  if (publicMode && ['approvals', 'lead_lookup', 'summary', 'today_work_queue', 'saved_lead_review', 'fsbo_research'].includes(intent)) {
     return {
       action: 'blocked_public_private_data',
       answer:
@@ -1685,6 +1688,21 @@ export function planAssistantIntent(detected = {}, options = {}) {
         requiresBridgeConfirmation: true,
         retryable: true,
       },
+      usedIntent: intent,
+    };
+  }
+
+  if (!publicMode && intent === 'fsbo_research') {
+    const scopedToLead = Boolean(options.leadId || options.session?.leadId);
+    const answer = !authenticated ? 'Sign in to search the authorized FSBO feed.'
+      : scopedToLead ? 'Open Ava Chat from the Command Center, without a selected lead, to search FSBO listings.'
+        : !detected.fsbo?.scope ? 'Which area? Try nationwide, a state, or a five-digit ZIP.' : '';
+    const examples = ['Find owner-occupied FSBO listings nationwide', 'Find FSBO in CA under $500k', 'Find FSBO in ZIP 90221'];
+    return {
+      action: answer ? 'fsbo_search_needs_input' : 'tool_plan',
+      answer: answer || 'I will check the authorized FSBO feed and compare qualifying closed sales.',
+      suggestions: examples,
+      toolPlan: answer ? null : { toolName: 'searchFsboListings', params: detected.fsbo, providerWrite: false },
       usedIntent: intent,
     };
   }

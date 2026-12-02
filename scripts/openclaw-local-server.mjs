@@ -119,6 +119,8 @@ import { getObservabilityStatus as getPbkObservabilityStatus, incrementObservabi
 import { recordAvaResponseLatencyStatus } from './ava-latency-status.mjs';
 import { readPhoneTtsAudio, summarizePhoneTurnTiming } from './ava-phone-latency.mjs';
 import { appendAssistantMessage, buildAssistantPrompt, createAssistantSessionId, detectAssistantIntent, findAssistantLeadMatch, findAssistantStreetLeads, normalizeAssistantSession, planAssistantIntent, readAvaSavedLeadReviewId, sanitizeAssistantTurn, summarizeAvaSavedLeadReview, summarizeAvaTodayWorkQueue } from './ava-assistant-chat.mjs';
+import { createFsboResearch, isFsboFeedConfigured, parseFsboToolParams, summarizeFsboResearch } from './ava-fsbo-research.mjs';
+import { createGovernedFsboSearch } from './ava-fsbo-governance.mjs';
 import { runAvaMissionController } from './ava-mission-controller.mjs';
 import { buildLeadCommitEnvelope } from './lead-field-provenance.mjs';
 import { loadBatchReviewRoster } from './batch-review-roster.mjs';
@@ -1065,7 +1067,7 @@ let lastStateDbPersist = {
 
 const SHOULD_RESET = IS_RESET;
 
-const TOOL_NAMES = ['analyzeDeal', 'getPropertyData', 'cachePropertyData', 'scrape_property', 'import_leads', 'classifyParticipant', 'getParticipantProfile', 'getBrainEmailContext', 'pbk_retrieve_closing_intelligence', 'retrieveClosingIntelligence', 'pbk_ava_conversation_intelligence', 'getAvaConversationIntelligence', 'getProsodyAdvice', 'retrieveSimilarDeals', 'recallConversationMemory', 'upsertCallEmbeddingFromTranscript', 'scoreCallQuality', 'recordSkillOutcome', 'runRexSkillAutopilot', 'runAutonomousRexGoalDiscovery', 'handleRexLeadImported', 'runCoworkerHeartbeat', 'runYouTubeTrainingPipeline', 'runYouTubeTrainingEvalSuite', 'generateSyntheticEdgeCases', 'trainEmotionWorldModel', 'selectContextAwareScript', 'recordContextAwareScriptOutcome', 'validateProviderActionSafety', 'runAvaCanonicalEvalSuite', 'getObservabilityStatus', 'getSnnWorkerStatus', 'previewAgentDealContext', 'pbk_transfer_agent_skill', 'humanHandoff', 'webSearch', 'getReplyTemplates', 'getAdminPersistenceStatus', 'getDocuSignProviderStatus', 'inspectStreakPipeline', 'getStreakBootstrapPlan', 'bootstrapStreakPipeline', 'routeAdminCommand', 'admin_check_health', 'admin_restart_openclaw', 'admin_run_away_worker', 'admin_update_env_var', 'createApproval', 'createApprovalTask', 'handleReplyIntent', 'updateCRM', 'ingestResearchDoc', 'createBrainBlogPost', 'trainBrainBlogPost', 'harvestBrainBlog', 'recordMarketIntel', 'planLeadNurture', 'consultNurtureAgent', 'startNurtureSequence', 'processDueNurtureSteps', 'simulateDealConfidence', 'matchBuyers', 'runSystemAudit', 'getBrainState', 'checkDNC', 'sendColdEmail', 'scheduleAppointment', 'telnyx_call', 'telnyx_sms', 'send_verification_sms', 'runAvaMemoryLearning', 'addPbkMemory', 'recallPbkMemory', 'rememberPersonalFact', 'getPersonalContext', 'avaAskStrategist', 'askStrategist', 'pbk_teach_ava', 'recordRepairs', 'pbkRecordRepairs', 'sendNegotiationApproval', 'pbkSendNegotiationApproval', 'avaOverrideOffer', 'pbk_test_skill', 'pbk_script_test', 'scriptTest', 'pbk_outcome_analyzer', 'outcomeAnalyzer', 'pbk_suggestion_engine', 'suggestionEngine', 'pbk_knowledge_verifier', 'knowledgeVerifier', 'pbk_learn', 'pbk_learn_from_chat', 'recordPbkFeedback', 'detectPbkIntent', 'recordPbkKnowledge', 'queryPbkKnowledge', 'runPbkAgentPipeline', 'getReadableSummary', 'openAiWebSearch', 'pbk_send_update', 'pbk_call_operator', 'pbk_kill_switch', 'pbk_send_slack_reply', 'generatePersona', 'scoreAgentLikability', 'prepare_and_send_contract', 'sendDocuSign', 'sendContract', 'skipTrace', 'detectYelling', 'slackNotify', 'sendSellerDocs', 'prepareContract', 'contractLawyerReview', 'reloadContractTemplates', 'requestAdminAction', 'launchBrowserResearch', 'runAgentCommand', 'executeLocalCommand'];
+const TOOL_NAMES = ['fsbo_search', 'analyzeDeal', 'getPropertyData', 'cachePropertyData', 'scrape_property', 'import_leads', 'classifyParticipant', 'getParticipantProfile', 'getBrainEmailContext', 'pbk_retrieve_closing_intelligence', 'retrieveClosingIntelligence', 'pbk_ava_conversation_intelligence', 'getAvaConversationIntelligence', 'getProsodyAdvice', 'retrieveSimilarDeals', 'recallConversationMemory', 'upsertCallEmbeddingFromTranscript', 'scoreCallQuality', 'recordSkillOutcome', 'runRexSkillAutopilot', 'runAutonomousRexGoalDiscovery', 'handleRexLeadImported', 'runCoworkerHeartbeat', 'runYouTubeTrainingPipeline', 'runYouTubeTrainingEvalSuite', 'generateSyntheticEdgeCases', 'trainEmotionWorldModel', 'selectContextAwareScript', 'recordContextAwareScriptOutcome', 'validateProviderActionSafety', 'runAvaCanonicalEvalSuite', 'getObservabilityStatus', 'getSnnWorkerStatus', 'previewAgentDealContext', 'pbk_transfer_agent_skill', 'humanHandoff', 'webSearch', 'getReplyTemplates', 'getAdminPersistenceStatus', 'getDocuSignProviderStatus', 'inspectStreakPipeline', 'getStreakBootstrapPlan', 'bootstrapStreakPipeline', 'routeAdminCommand', 'admin_check_health', 'admin_restart_openclaw', 'admin_run_away_worker', 'admin_update_env_var', 'createApproval', 'createApprovalTask', 'handleReplyIntent', 'updateCRM', 'ingestResearchDoc', 'createBrainBlogPost', 'trainBrainBlogPost', 'harvestBrainBlog', 'recordMarketIntel', 'planLeadNurture', 'consultNurtureAgent', 'startNurtureSequence', 'processDueNurtureSteps', 'simulateDealConfidence', 'matchBuyers', 'runSystemAudit', 'getBrainState', 'checkDNC', 'sendColdEmail', 'scheduleAppointment', 'telnyx_call', 'telnyx_sms', 'send_verification_sms', 'runAvaMemoryLearning', 'addPbkMemory', 'recallPbkMemory', 'rememberPersonalFact', 'getPersonalContext', 'avaAskStrategist', 'askStrategist', 'pbk_teach_ava', 'recordRepairs', 'pbkRecordRepairs', 'sendNegotiationApproval', 'pbkSendNegotiationApproval', 'avaOverrideOffer', 'pbk_test_skill', 'pbk_script_test', 'scriptTest', 'pbk_outcome_analyzer', 'outcomeAnalyzer', 'pbk_suggestion_engine', 'suggestionEngine', 'pbk_knowledge_verifier', 'knowledgeVerifier', 'pbk_learn', 'pbk_learn_from_chat', 'recordPbkFeedback', 'detectPbkIntent', 'recordPbkKnowledge', 'queryPbkKnowledge', 'runPbkAgentPipeline', 'getReadableSummary', 'openAiWebSearch', 'pbk_send_update', 'pbk_call_operator', 'pbk_kill_switch', 'pbk_send_slack_reply', 'generatePersona', 'scoreAgentLikability', 'prepare_and_send_contract', 'sendDocuSign', 'sendContract', 'skipTrace', 'detectYelling', 'slackNotify', 'sendSellerDocs', 'prepareContract', 'contractLawyerReview', 'reloadContractTemplates', 'requestAdminAction', 'launchBrowserResearch', 'runAgentCommand', 'executeLocalCommand'];
 
 const runtimeBrowserSockets = new Set();
 const pendingRuntimeSnapshotSockets = new Set();
@@ -55575,6 +55577,7 @@ function setAnalyzerResultCache(params = {}, result = {}) {
 }
 
 const TOOL_RISK_METADATA = Object.freeze({
+  fsbo_search: { risk: 'readonly', approvalRequired: false },
   analyzeDeal: { risk: 'readonly', approvalRequired: false },
   getAgentRegistry: { risk: 'readonly', approvalRequired: false },
   getAgentOpsMetrics: { risk: 'readonly', approvalRequired: false },
@@ -56011,6 +56014,11 @@ async function routeFastCommandIntent(command = '', params = {}) {
 }
 
 const toolHandlers = {
+  async fsbo_search(params = {}, operatorBucket, signal) {
+    const criteria = parseFsboToolParams(params);
+    return criteria ? fsboGovernance.search(criteria, operatorBucket, signal)
+      : { ok: false, result: 'fsbo_search_invalid_input' };
+  },
   async search_leads(params = {}) {
     recordToolUse('search_leads');
     return searchLeadImports(params);
@@ -67036,6 +67044,22 @@ function enforceAvaControlEnvelope(missionController = {}, assistantPlan = {}) {
   };
 }
 
+const fsboConfigured = isFsboFeedConfigured();
+if (!fsboConfigured) console.info('[fsbo.feed.unconfigured]');
+const fsboGovernance = createGovernedFsboSearch({
+  configured: fsboConfigured,
+  enabled: process.env.PBK_FSBO_ENABLED === 'true',
+  getPool: getPgPool,
+  feed: createFsboResearch(),
+});
+
+function fsboChatOperatorBucket(request) {
+  if (isDirectQualificationFounder(request.headers, BRIDGE_API_KEY) && !hasTeamAuthCredentials(request)) return 'founder';
+  // A signed team session, not a caller-supplied label, is required behind the app proxy.
+  const token = request.headers['x-pbk-team-token'] || request.headers['x-team-token'];
+  return BRIDGE_API_KEY && TEAM_PASSCODE && verifyTeamSessionToken(token).ok ? 'team' : null;
+}
+
 async function handleInternalAvaAssistantChatRequest(request) {
   return withRuntimeEvidenceContext('operator_chat', async () => {
   const assistantOpsStartedAt = Date.now();
@@ -67066,10 +67090,12 @@ async function handleInternalAvaAssistantChatRequest(request) {
   const completedHistorySnapshot = body.historyMode === 'completed-only' && Array.isArray(body.messages);
   const assistantIntent = detectAssistantIntent(text);
   const savedLeadReview = assistantIntent.intent === 'saved_lead_review';
+  const fsboResearch = assistantIntent.intent === 'fsbo_research';
   const selectedLeadId = readAvaSavedLeadReviewId(body.leadId || body.lead_id);
   // The review reads its own canonical evidence. Keep generic roster matches and prior
   // conversation context out of its mission traces, without changing stored chat history.
-  const reviewMissionContext = savedLeadReview ? { state: {}, assistantSession: { history: [] }, memories: [] } : {};
+  const reviewMissionContext = savedLeadReview || fsboResearch
+    ? { state: {}, assistantSession: { history: [] }, memories: [] } : {};
   const readOnlyAuditRequest = Boolean(assistantIntent.readOnly || isAvaReadOnlyAuditRequest(text));
   const assistantContextSession = {
     ...normalizeAssistantSession(priorAssistantSession),
@@ -67084,7 +67110,7 @@ async function handleInternalAvaAssistantChatRequest(request) {
         requestedHistory
       ),
   };
-  const assistantMemories = savedLeadReview ? [] : getCleanAvaActiveMemories(12);
+  const assistantMemories = savedLeadReview || fsboResearch ? [] : getCleanAvaActiveMemories(12);
   const initialMissionController = await requestTiming.measure('controller_intake', () => runAvaMissionController({
     controllerStage: 'intake',
     sessionId,
@@ -67217,6 +67243,10 @@ async function handleInternalAvaAssistantChatRequest(request) {
       const profit = Number(toolResult?.analysis?.profit ?? toolResult?.profit ?? 0);
       answer = [`I finished the deal math for ${assistantPlan.toolPlan.params.address}.`, arv ? `ARV ${currency(arv)}.` : '', mao ? `MAO ${currency(mao)}.` : '', profit ? `Estimated profit ${currency(profit)}.` : ''].filter(Boolean).join(' ');
     }
+  } else if (assistantPlan.action === 'tool_plan' && assistantPlan.toolPlan?.toolName === 'searchFsboListings') {
+    const result = await requestTiming.measure('tool_execution', () =>
+      fsboGovernance.search(assistantPlan.toolPlan.params, fsboChatOperatorBucket(request), request.avaStream?.signal));
+    ({ answer, toolResult } = summarizeFsboResearch(result));
   } else if (assistantPlan.action === 'tool_plan' && assistantPlan.toolPlan?.toolName === 'getSavedLeadReview') {
     const { leadId } = assistantPlan.toolPlan.params;
     const profile = await requestTiming.measure('tool_execution', () => loadSavedLeadReviewProfile(leadId));
@@ -76051,6 +76081,30 @@ const server = createServer(async (request, response) => {
       return;
     }
 
+    if (request.method === 'GET' && pathname === '/api/tools/fsbo_search/health') {
+      response.setHeader('Cache-Control', 'no-store');
+      if (!isDirectQualificationFounder(request.headers, BRIDGE_API_KEY)) {
+        json(response, 403, { ok: false, result: 'fsbo_search_direct_auth_required' });
+        return;
+      }
+      json(response, 200, await fsboGovernance.health());
+      return;
+    }
+
+    if (request.method === 'POST' && pathname === '/api/tools/fsbo_search') {
+      response.setHeader('Cache-Control', 'no-store');
+      if (!isDirectQualificationFounder(request.headers, BRIDGE_API_KEY)) {
+        json(response, 403, { ok: false, result: 'fsbo_search_direct_auth_required' });
+        return;
+      }
+      const result = await toolHandlers.fsbo_search(await readBody(request), 'founder');
+      if (result.retryAfterSeconds) response.setHeader('Retry-After', String(result.retryAfterSeconds));
+      const status = result.ok ? 200 : result.result === 'fsbo_search_invalid_input' ? 400
+        : result.result === 'fsbo_search_quota_exceeded' || result.result === 'fsbo_feed_rate_limited' ? 429 : 503;
+      json(response, status, result);
+      return;
+    }
+
     if (request.method === 'GET' && matchesPath(pathname, ['/api/tools'])) {
       const runtimeMeta = getRuntimeMeta();
       json(response, 200, {
@@ -81388,6 +81442,10 @@ const server = createServer(async (request, response) => {
       const body = await readBody(request);
       const toolName = body.toolName;
       const params = body.params || {};
+      if (toolName === 'fsbo_search') {
+        json(response, 404, { ok: false, error: 'Use the dedicated FSBO research endpoint.' });
+        return;
+      }
       if (!toolHandlers[toolName]) {
         json(response, 404, {
           ok: false,

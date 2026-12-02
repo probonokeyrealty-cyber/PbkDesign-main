@@ -15,7 +15,6 @@ export async function ensureProviderActionDispatchSchema(pool) {
       workspace_id TEXT NOT NULL DEFAULT 'pbk',
       tool_name TEXT NOT NULL,
       binding_hash TEXT NOT NULL DEFAULT '',
-      resource_key TEXT NOT NULL DEFAULT '',
       attempt_token UUID NOT NULL,
       status TEXT NOT NULL CHECK (
         status IN ('dispatching', 'completed', 'reconciliation_required')
@@ -31,10 +30,6 @@ export async function ensureProviderActionDispatchSchema(pool) {
 
     CREATE INDEX IF NOT EXISTS provider_action_dispatches_workspace_status_idx
       ON public.provider_action_dispatches (workspace_id, status, updated_at DESC);
-
-    ALTER TABLE public.provider_action_dispatches ADD COLUMN IF NOT EXISTS resource_key TEXT NOT NULL DEFAULT '';
-    CREATE INDEX IF NOT EXISTS provider_action_dispatches_resource_status_idx
-      ON public.provider_action_dispatches (workspace_id, resource_key, status);
 
     ALTER TABLE public.provider_action_dispatches ENABLE ROW LEVEL SECURITY;
 
@@ -62,7 +57,6 @@ function mapRow(row = {}) {
     workspaceId: row.workspace_id || row.workspaceId || 'pbk',
     toolName: row.tool_name || row.toolName || '',
     bindingHash: row.binding_hash || row.bindingHash || '',
-    resourceKey: row.resource_key || row.resourceKey || '',
     attemptToken: row.attempt_token || row.attemptToken || '',
     status: row.status || '',
     value: row.result && typeof row.result === 'object' ? row.result : {},
@@ -163,10 +157,16 @@ function buildUnavailable({
   };
 }
 
-function resourceReconciliationHold() {
-  return { executed: false, retryable: false, dispatch: { status: 'resource_reconciliation_required' },
-    value: { providerActionResult: { ok: false, blocked: true, result: 'reconciliation_required', providerAttempted: false, retryable: false,
-      error: 'This property has an unresolved provider update. Reconcile it before preparing another write.' } } };
+function bindingMismatch(existing, { approvalId, workspaceId, toolName, bindingHash }) {
+  if (existing.workspaceId === workspaceId && existing.toolName === toolName && existing.bindingHash === bindingHash) return null;
+  return {
+    executed: false,
+    dispatch: { approvalId, workspaceId, toolName, bindingHash, status: 'blocked' },
+    value: { providerActionResult: {
+      ok: false, blocked: true, result: 'approval_binding_mismatch', providerAttempted: false,
+      error: 'This approval already belongs to a different provider action.',
+    } },
+  };
 }
 
 export async function executeProviderActionWithSharedLease({
@@ -176,14 +176,12 @@ export async function executeProviderActionWithSharedLease({
   workspaceId = 'pbk',
   toolName,
   bindingHash = '',
-  resourceKey = '',
   execute,
   now = () => new Date().toISOString(),
   createId = randomUUID,
   logger = console,
 }) {
-  const lockKey = `pbk-provider-action:${workspaceId}:${approvalId}`;
-  const resourceLockKey = resourceKey ? `pbk-provider-resource:${workspaceId}:${resourceKey}` : '';
+  const lockKey = `pbk-provider-action:${approvalId}`;
   const backend = resolveProviderActionDispatchBackend({
     isHosted,
     hasPostgresPool: Boolean(pool),
@@ -199,17 +197,16 @@ export async function executeProviderActionWithSharedLease({
   }
 
   if (backend === 'local') {
-    const run = () => withLocalLock(lockKey, async () => {
+    return withLocalLock(lockKey, async () => {
       const existing = localDispatches.get(lockKey);
       if (existing) {
+        const mismatch = bindingMismatch(existing, { approvalId, workspaceId, toolName, bindingHash });
+        if (mismatch) return mismatch;
         return {
           executed: false,
           dispatch: existing,
           value: existing.value || {},
         };
-      }
-      if (resourceKey && [...localDispatches.values()].some(row => row.workspaceId === workspaceId && row.resourceKey === resourceKey && ['dispatching', 'reconciliation_required'].includes(row.status))) {
-        return resourceReconciliationHold();
       }
       const attemptToken = createId();
       const dispatchStartedAt = now();
@@ -218,7 +215,6 @@ export async function executeProviderActionWithSharedLease({
         workspaceId,
         toolName,
         bindingHash,
-        resourceKey,
         attemptToken,
         status: 'dispatching',
         dispatchStartedAt,
@@ -266,7 +262,6 @@ export async function executeProviderActionWithSharedLease({
         return { executed: true, dispatch: unresolved, value };
       }
     });
-    return resourceLockKey ? withLocalLock(resourceLockKey, run) : run();
   }
 
   let client = null;
@@ -284,15 +279,10 @@ export async function executeProviderActionWithSharedLease({
   }
 
   let locked = false;
-  let resourceLocked = false;
   let attemptToken = '';
   let dispatchStartedAt = '';
   let providerDispatchStarted = false;
   try {
-    if (resourceLockKey) {
-      await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [resourceLockKey]);
-      resourceLocked = true;
-    }
     await client.query(
       'SELECT pg_advisory_lock(hashtextextended($1, 0))',
       [lockKey]
@@ -307,6 +297,8 @@ export async function executeProviderActionWithSharedLease({
     );
     if (existingResult.rows[0]) {
       const existing = mapRow(existingResult.rows[0]);
+      const mismatch = bindingMismatch(existing, { approvalId, workspaceId, toolName, bindingHash });
+      if (mismatch) return mismatch;
       if (existing.status === 'dispatching') {
         const reconciliationRequiredAt = now();
         const value = buildUnknownValue({
@@ -354,24 +346,14 @@ export async function executeProviderActionWithSharedLease({
       };
     }
 
-    if (resourceKey) {
-      const unresolved = await client.query(
-        `SELECT approval_id FROM public.provider_action_dispatches
-         WHERE workspace_id = $1 AND resource_key = $2
-           AND status IN ('dispatching', 'reconciliation_required') LIMIT 1`,
-        [workspaceId, resourceKey]
-      );
-      if (unresolved.rows.length) return resourceReconciliationHold();
-    }
-
     attemptToken = createId();
     dispatchStartedAt = now();
     await client.query(
       `INSERT INTO public.provider_action_dispatches (
-         approval_id, workspace_id, tool_name, binding_hash, attempt_token, resource_key,
+         approval_id, workspace_id, tool_name, binding_hash, attempt_token,
          status, dispatch_started_at, created_at, updated_at
        )
-       VALUES ($1,$2,$3,$4,$5::uuid,$7,'dispatching',$6,$6,$6)`,
+       VALUES ($1,$2,$3,$4,$5::uuid,'dispatching',$6,$6,$6)`,
       [
         approvalId,
         workspaceId,
@@ -379,7 +361,6 @@ export async function executeProviderActionWithSharedLease({
         bindingHash,
         attemptToken,
         dispatchStartedAt,
-        resourceKey,
       ]
     );
     providerDispatchStarted = true;
@@ -510,10 +491,6 @@ export async function executeProviderActionWithSharedLease({
             error?.message || error
           );
         });
-    }
-    if (resourceLocked && client) {
-      await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [resourceLockKey])
-        .catch(error => logger.warn('[pbk-local-openclaw] provider resource unlock failed:', error?.message || error));
     }
     client?.release();
   }

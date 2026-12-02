@@ -231,6 +231,7 @@ export function createChannelSetupService({
         mode: 'approval_safe_setup',
         nativeWritesBlocked: true,
         outreachAllowed: false,
+        stagingActivationBlockers: ['provider_execution_adapters_disabled', 'shared_resource_dispatch_requires_separate_staging_qualification'],
         durableStoreConfigured: store?.durable === true,
         actions: Object.entries(SETUP_ACTIONS).map(([action, meta]) => ({
           action,

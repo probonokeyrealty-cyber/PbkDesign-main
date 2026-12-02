@@ -43856,6 +43856,10 @@ function savedOutlookLeadEmail(lead) {
   return String(lead?.seller?.email || lead?.email || '').trim();
 }
 
+function resolveExplicitContractLead(params) {
+  return resolveAvaLeadContext(state.leadImports, params.leadId, { lead_id: params.lead_id }).lead;
+}
+
 function resolveProviderActionReplayParams(toolName, params = {}) {
   const resolved = { ...params };
   const context = findLeadContext(params);
@@ -43878,11 +43882,19 @@ function resolveProviderActionReplayParams(toolName, params = {}) {
     resolved.customBody = content.text;
     resolved.subject = content.subject;
   }
+  if (toolName === 'prepare_and_send_contract' && (params.leadId || params.lead_id)) {
+    const lead = resolveExplicitContractLead(params);
+    const ownedContext = lead ? getLeadOwnedCallContext(lead, lead.leadId || lead.lead_id || lead.id) : {};
+    resolved.seller1Email = String(params.seller1Email || params.sellerEmail || params.email || savedOutlookLeadEmail(lead)).trim();
+    resolved.seller2Email = String(params.seller2Email || params.secondSellerEmail || lead?.second_seller_email || ownedContext.seller2Email || '').trim();
+    resolved.email = resolved.seller1Email;
+  }
   return buildProviderActionReplayParams(resolved);
 }
 
 function buildProviderActionContextHash(toolName, params = {}) {
-  const lead = findLatestLeadImport(params);
+  const lead = toolName === 'prepare_and_send_contract' && (params.leadId || params.lead_id)
+    ? resolveExplicitContractLead(params) : findLatestLeadImport(params);
   const leadId = params.leadId || lead?.leadId || '';
   const address = params.address || params.propertyAddress || lead?.property?.address || '';
   const contracts = (state.contracts || []).filter((item) =>
@@ -60839,8 +60851,13 @@ const toolHandlers = {
 
   async prepare_and_send_contract(params = {}) {
     recordToolUse('prepare_and_send_contract');
-    const leadLookup = params.leadId || params.lead_id || params.id || params.address || params.email || '';
-    const full = leadLookup ? buildLeadFullView(String(leadLookup)) : null;
+    const explicitLeadId = String(params.leadId || params.lead_id || '').trim();
+    const leadLookup = explicitLeadId || params.id || params.address || params.email || '';
+    const exactLead = explicitLeadId ? resolveExplicitContractLead(params) : null;
+    if (explicitLeadId && !exactLead) {
+      return { ok: false, result: 'contract_lead_unresolved', error: 'The selected contract lead no longer resolves exactly.' };
+    }
+    const full = exactLead ? buildLeadFullView(exactLead) : (leadLookup ? buildLeadFullView(String(leadLookup)) : null);
     const lead = full?.lead || {};
     const seller = lead.seller || {};
     const property = lead.property || {};
@@ -60851,12 +60868,14 @@ const toolHandlers = {
     const seller1Name = String(params.seller1Name || params.sellerName || params.leadName || lead.name || seller.name || 'Seller').trim();
     const seller1Email = String(params.seller1Email || params.sellerEmail || params.email || lead.email || seller.email || '').trim();
     const seller2Name = String(params.seller2Name || params.secondSellerName || lead.second_seller_name || callContext.seller2Name || '').trim();
-    const seller2Email = String(params.seller2Email || params.secondSellerEmail || lead.second_seller_email || callContext.seller2Email || '').trim();
+    const seller2Email = String(params.seller2Email ?? (params.secondSellerEmail || lead.second_seller_email || callContext.seller2Email || '')).trim();
     const slot2Name = String(params.slot2Name || params.rbpManagerName || (selectedPath === 'rbp' ? process.env.RBP_MANAGER_NAME : '') || 'Probono Key Realty').trim();
     const slot2Email = String(params.slot2Email || params.rbpManagerEmail || (selectedPath === 'rbp' ? process.env.RBP_MANAGER_EMAIL : '') || 'info@probonokeyrealty.com').trim();
     const companyEmail = String(params.companyEmail || process.env.PBK_CONTRACT_COMPANY_EMAIL || 'info@probonokeyrealty.com').trim();
     const companyName = String(params.companyName || 'Probono Key Realty').trim();
-    const latestAnalyzerRun = findLatestAnalyzerRun({
+    const latestAnalyzerRun = exactLead ? (state.analyzerRuns || []).find(run =>
+      String(run.leadId || run.lead_id || '').trim() === (exactLead.leadId || exactLead.lead_id || exactLead.id)
+    ) : findLatestAnalyzerRun({
       ...params,
       leadId: params.leadId || lead.leadId || lead.id || leadLookup,
       address: params.address || lead.address || property.address || '',

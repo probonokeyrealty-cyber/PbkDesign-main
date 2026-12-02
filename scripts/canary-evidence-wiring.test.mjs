@@ -275,7 +275,7 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Ava resolves linked leads and their outreach destinations before preparing approvals.
   // Ambiguous lead context stays blocked and unmeasured intelligence coverage stays unknown.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '3139c4e1e9c81b10946df7144056ed5f2c25675fc8cbefff2c86fb063a96d6a9');
+    '20b6981b07b5daab1864145bacb19a7dd1c7b54307b559d1ccdb545297554fe0');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

@@ -53,6 +53,7 @@ for (const [toolName, params, expected] of [
   ['telnyx_call', { to: '+12025550109' }, 'blocked'],
   ['telnyx_sms', { phone: '+12025550108', to: '+12025550109' }, 'blocked'],
   ['sendColdEmail', { email: 'other@example.invalid' }, 'blocked'],
+  ['prepare_and_send_contract', { sellerEmail: 'other@example.invalid' }, 'blocked'],
   ['telnyx_call', { to: '(202) 555-0108' }, 'approval_required'],
   ['sendColdEmail', { email: 'SELLER@example.invalid' }, 'approval_required'],
 ]) {

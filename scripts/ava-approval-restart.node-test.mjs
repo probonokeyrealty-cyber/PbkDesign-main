@@ -9,7 +9,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { buildSmokeEnv } from './bridge-smoke-isolation.mjs';
+import { buildSmokeEnv, startIsolatedBridge } from './bridge-smoke-isolation.mjs';
 import { getRetentionPostgresLease, withRetentionPostgres } from './fixtures/recording-retention-postgres.mjs';
 import { retentionStorageFixtureFlag } from './fixtures/recording-retention-storage-contract.mjs';
 
@@ -133,7 +133,7 @@ test('Ava approval survives a lost client response and restart, with one matched
       compliance: { dncStatus: 'clear', tcpaConsent: 'yes' },
     } };
     const received = await request('/events', intake);
-    assert.equal(received.body.ok, true);
+    assert.equal(received.body.ok, true, JSON.stringify(received.body).slice(0, 500));
     assert.equal((await request('/events', intake)).body.replayed, true);
     const initialState = (await request('/state')).body;
     const saved = initialState.leadImports.filter(row => row.leadId === leadId || row.id === leadId);
@@ -212,6 +212,7 @@ test('Ava approval survives a lost client response and restart, with one matched
     await submitReceipt(callId, eventId);
     const replayed = await persistedApproval(approvalId, row => row.metadata?.providerProof?.receipts?.some(item => item.receiptId === receiptId));
     assert.equal(replayed.metadata.providerProof.receipts.filter(item => item.receiptId === receiptId).length, 1);
+
     assert.equal(attempts.length, 1);
   } finally {
     await stop();
@@ -221,3 +222,41 @@ test('Ava approval survives a lost client response and restart, with one matched
     await rm(resolved, { recursive: true, force: true });
   }
 }));
+
+test('contract approval binds the exact seller when a case-variant lead sorts first', { timeout: 90_000 }, async () => {
+  const bridge = await startIsolatedBridge({ startupMs: 30_000 });
+  const request = async (endpoint, body) => (await bridge.fetch(bridge.origin + endpoint, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${bridge.apiKey}`, 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  })).json();
+  const leadId = 'fixture-exact-contract';
+  const caseTwinId = leadId.toUpperCase();
+  const expectedEmail = 'contract0@example.invalid';
+  try {
+    for (const [i, id] of [leadId, caseTwinId].entries()) {
+      const intake = await request('/events', { eventType: 'lead-intake', payload: {
+        eventId: `fixture-contract-intake-${i}`, leadId: id, source: 'fixture',
+        seller: { name: `Fixture seller ${i}`, phone: `+1202555010${i + 4}`, email: `contract${i}@example.invalid` },
+        property: { address: `${i + 1} Example Lane`, state: 'PA' },
+        compliance: { dncStatus: 'clear', tcpaConsent: 'yes' },
+      } });
+      assert.equal(intake.ok, true);
+    }
+    const state = await request('/state');
+    assert.deepEqual(state.leadImports.map(row => row.leadId || row.id)
+      .filter(id => id?.toLowerCase() === leadId), [caseTwinId, leadId]);
+    const queued = await request('/api/contract/send', {
+      leadId, forceApproval: true,
+      bant: { budget: '80000', authority: 'sole owner', need: 'move houses', timeline: '30 days', urgency: 'this month' },
+    });
+    assert.equal(queued.result, 'queued_for_approval');
+    assert.equal(queued.approval.status, 'pending');
+    assert.equal(queued.approval.leadId, leadId);
+    assert.equal(queued.approval.email, expectedEmail);
+    assert.equal(queued.approval.metadata.executionParams.seller1Email, expectedEmail);
+    assert.equal(queued.approval.metadata.providerProof?.attempt ?? null, null);
+  } finally {
+    await bridge.stop();
+  }
+});

@@ -20,6 +20,11 @@ function leadIdentities(lead) {
   return [lead.leadId, lead.lead_id, lead.id, lead.importId, lead.externalId, lead.external_id].map(cleanString).filter(Boolean);
 }
 
+function canonicalIdIsAmbiguous(lead, candidates) {
+  const [canonicalId] = leadIdentities(lead);
+  return Boolean(canonicalId && candidates.some(candidate => candidate !== lead && leadIdentities(candidate).includes(canonicalId)));
+}
+
 export function resolveAvaLeadContext(leads, leadId = '', toolParams = {}) {
   const candidates = Array.isArray(leads) ? leads.filter(Boolean) : [];
   const ids = [...new Set([leadId, toolParams.leadId, toolParams.lead_id].map(cleanString).filter(Boolean))];
@@ -29,11 +34,8 @@ export function resolveAvaLeadContext(leads, leadId = '', toolParams = {}) {
     if (matches.some(group => !group.length)) return { lead: null, status: 'missing_id' };
     if (matches.some(([lead]) => lead !== matches[0][0])) return { lead: null, status: 'conflicting_ids' };
     const lead = matches[0][0];
-    const [canonicalId] = leadIdentities(lead);
     // The bridge binds the canonical ID, which must also resolve uniquely.
-    if (candidates.some(candidate => candidate !== lead && leadIdentities(candidate).includes(canonicalId))) {
-      return { lead: null, status: 'ambiguous_id' };
-    }
+    if (canonicalIdIsAmbiguous(lead, candidates)) return { lead: null, status: 'ambiguous_id' };
     return { lead, status: 'exact_id' };
   }
   const address = lower(toolParams.address || toolParams.propertyAddress);
@@ -47,9 +49,9 @@ export function resolveAvaLeadContext(leads, leadId = '', toolParams = {}) {
       );
       return Boolean((address && haystack.includes(address)) || (query && haystack.includes(query)));
   });
-  return matches.length === 1
-    ? { lead: matches[0], status: 'query_match' }
-    : { lead: null, status: matches.length ? 'ambiguous_query' : 'no_query_match' };
+  if (matches.length !== 1) return { lead: null, status: matches.length ? 'ambiguous_query' : 'no_query_match' };
+  if (canonicalIdIsAmbiguous(matches[0], candidates)) return { lead: null, status: 'ambiguous_id' };
+  return { lead: matches[0], status: 'query_match' };
 }
 
 const LEAD_CONTEXT_ERRORS = {
@@ -59,6 +61,8 @@ const LEAD_CONTEXT_ERRORS = {
 };
 
 function getContactMismatch(lead, toolName, params = {}) {
+  const signsContract = toolName === 'prepare_and_send_contract';
+  if (signsContract && (!lead || !leadIdentities(lead).length)) return 'Select the exact saved lead before preparing a contract for signature.';
   if (!lead) return '';
   if (toolName === 'telnyx_call' || toolName === 'telnyx_sms') {
     const normalizePhone = (value) => cleanString(value).replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
@@ -69,10 +73,11 @@ function getContactMismatch(lead, toolName, params = {}) {
       return 'The requested phone does not match the selected lead. Reopen the lead and verify its saved phone first.';
     }
   }
-  if (toolName === 'sendColdEmail') {
+  if (toolName === 'sendColdEmail' || signsContract) {
     const saved = lower(lead.seller?.email || lead.email);
     if (!saved) return 'The selected lead has no verified saved email. No email request was prepared.';
-    if ([params.email, params.to].map(lower).filter(Boolean).some(value => value !== saved)) {
+    const requested = signsContract ? [params.seller1Email, params.sellerEmail, params.email] : [params.email, params.to];
+    if (requested.map(lower).filter(Boolean).some(value => value !== saved)) {
       return 'The requested email does not match the selected lead. Reopen the lead and verify its saved email first.';
     }
   }

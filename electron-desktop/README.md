@@ -40,7 +40,6 @@ create an empty `cancel` file beside its `worktree` folder under
 approval only after checking the original run. Review edits with
 `git status --short` and `git diff HEAD` in the worktree, including any
 untracked files from the status listing.
-
 - It does not bypass PBK approval mode or provider-write safeguards.
 
 ## Run Locally

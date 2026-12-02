@@ -116,7 +116,8 @@ assert(
 );
 assert(
   /if \(sendingRef\.current \|\| !canSend\) return;/.test(composer) &&
-    /beginInboxSubmission\(sendFingerprint\)/.test(composer) &&
+    /const submission = useInboxSubmission\(sendFingerprint\)/.test(composer) &&
+    /finish = submission\.begin\(\)[\s\S]*?if \(!finish\) return;[\s\S]*?await sendConversationMessageRequest/.test(composer) &&
     /let hold = true/.test(composer) &&
     /finish\(hold\)/.test(composer) &&
     !/sendMessage\(\{ retry: true \}\)/.test(composer),

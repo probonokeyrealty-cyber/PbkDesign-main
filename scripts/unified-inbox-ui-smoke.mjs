@@ -223,7 +223,6 @@ assert(
   composer.includes('Awaiting approval') &&
     composer.includes('accepted by provider') &&
     composer.includes('Send unconfirmed') &&
-    composer.includes('beginInboxSubmission(sendFingerprint)') &&
     !composer.includes('Ava/Rex approval is required before the provider sends this message.'),
   'Manual send states must distinguish approval, provider acceptance, and uncertain sends.'
 );
@@ -343,8 +342,9 @@ assert(
   'Reply templates must use stable scalar dependencies instead of refetching on every render.'
 );
 assert(
-  /isInboxSubmissionHeld\(sendFingerprint\)/.test(composer) &&
-    /exactMessageAlreadyQueued/.test(composer),
+  /const submission = useInboxSubmission\(sendFingerprint\)/.test(composer) &&
+    /const exactMessageAlreadyQueued = submission\.held/.test(composer) &&
+    /submission\.available\s*&&\s*!exactMessageAlreadyQueued/.test(composer),
   'A queued approval or scheduled message must not be submitted twice without an edit.'
 );
 assert(

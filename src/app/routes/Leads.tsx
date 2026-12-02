@@ -32,6 +32,7 @@ import {
 import { PbkDataSource } from '../../components/pbk/index';
 import { CompactPager, getPageSlice, OPERATOR_LIST_PAGE_SIZE } from '../components/CompactPager';
 import { AttomPropertyPreview } from '../components/leads/AttomPropertyPreview';
+import { LeadQuickPreview } from '../components/leads/LeadQuickPreview';
 import { useRuntimeSnapshot } from '../hooks/useRuntimeSnapshot';
 import { useForegroundRefresh } from '../hooks/useForegroundRefresh';
 import {
@@ -1098,6 +1099,34 @@ function LeadsPipelineRail({
   );
 }
 
+function LeadNextAction({
+  workflow,
+  openLead,
+}: {
+  workflow: ReturnType<typeof resolveLeadWorkflowDisplay>;
+  openLead?: (id: string) => ReactNode;
+}) {
+  const { leadId, nextStep } = workflow;
+  return (
+    <div className="pbk-lead-next-action" data-next-step-state={nextStep.state}>
+      <div className="pbk-lead-workflow-next">
+        <span className="pbk-lead-workflow-next-label">Next step</span>
+        <span>{nextStep.text}</span>
+      </div>
+      {leadId ? (
+        <div className="pbk-lead-next-target">
+          <code data-lead-roster-reference title={leadId}>
+            {formatLeadReference(leadId)}
+          </code>
+          {openLead?.(leadId)}
+        </div>
+      ) : (
+        openLead && <span className="pbk-lead-workflow-next-label">Lead unavailable</span>
+      )}
+    </div>
+  );
+}
+
 function LeadWorkflowContext({
   lead,
   preview = false,
@@ -1108,7 +1137,7 @@ function LeadWorkflowContext({
   openLead?: (id: string) => ReactNode;
 }) {
   const workflow = resolveLeadWorkflowDisplay(lead);
-  const { assignment, currentStage, nextStep, nextStage } = workflow;
+  const { assignment, currentStage, nextStage } = workflow;
   const AssignmentIcon = assignment.isAva ? Bot : UserRound;
   const compliance = asBridgeRecord(lead.compliance);
   const dnc = [lead.dncStatus, compliance.dncStatus]
@@ -1146,22 +1175,7 @@ function LeadWorkflowContext({
       aria-label={`${preview ? 'Selected lead workflow' : 'Workflow'} for ${getSellerName(lead)}`}
       data-lead-workflow-id={workflow.leadId ?? undefined}
     >
-      <div className="pbk-lead-next-action" data-next-step-state={nextStep.state}>
-        <div className="pbk-lead-workflow-next">
-          <span className="pbk-lead-workflow-next-label">Next step</span>
-          <span>{nextStep.text}</span>
-        </div>
-        {workflow.leadId ? (
-          <div className="pbk-lead-next-target">
-            <code data-lead-roster-reference title={workflow.leadId}>
-              {formatLeadReference(workflow.leadId)}
-            </code>
-            {openLead?.(workflow.leadId)}
-          </div>
-        ) : (
-          openLead && <span className="pbk-lead-workflow-next-label">Lead unavailable</span>
-        )}
-      </div>
+      <LeadNextAction workflow={workflow} openLead={openLead} />
       <div className="pbk-lead-workflow-assignment" data-assignment-state={assignment.state}>
         <AssignmentIcon size={14} aria-hidden="true" />
         <span className="pbk-lead-workflow-next-label">Assigned to</span>
@@ -1326,6 +1340,12 @@ export function Leads() {
       </Link>
     );
   };
+  const renderQuickPreview = (lead: BridgeRecord, sellerName: string, address: string) => (
+    <LeadNextAction
+      workflow={resolveLeadWorkflowDisplay(lead)}
+      openLead={(id) => renderOpenLeadLink(id, sellerName, address)}
+    />
+  );
   const reloadTimerRef = useRef<number | null>(null);
   const reloadInFlightRef = useRef(false);
   const leadActionLockRef = useRef(false);
@@ -2254,20 +2274,26 @@ export function Leads() {
                 return (
                   <div key={id} className={`lead-mobile-card${isSelected ? ' is-selected' : ''}`}>
                     <span className={['lead-score', scoreTone(score)].join(' ')}>{score}</span>
-                    <button
-                      type="button"
-                      className="pbk-lead-mobile-select"
-                      data-lead-queue-id={id}
-                      aria-label={`Preview lead ${sellerName} at ${address}`}
-                      aria-pressed={isSelected}
-                      onClick={() => setSelectedLeadId(id)}
+                    <LeadQuickPreview
+                      name={sellerName}
+                      mobile
+                      preview={renderQuickPreview(lead, sellerName, address)}
                     >
-                      <SellerRosterIdentity
-                        sellerName={sellerName}
-                        address={address}
-                        variant="mobile"
-                      />
-                    </button>
+                      <button
+                        type="button"
+                        className="pbk-lead-mobile-select"
+                        data-lead-queue-id={id}
+                        aria-label={`Preview lead ${sellerName} at ${address}`}
+                        aria-pressed={isSelected}
+                        onClick={() => setSelectedLeadId(id)}
+                      >
+                        <SellerRosterIdentity
+                          sellerName={sellerName}
+                          address={address}
+                          variant="mobile"
+                        />
+                      </button>
+                    </LeadQuickPreview>
                     <div className="pbk-lead-mobile-summary">
                       <LeadWorkflowContext
                         lead={lead}
@@ -2382,7 +2408,10 @@ export function Leads() {
                       isSelected ? 'bg-sky-500/10' : 'hover:bg-slate-900',
                     ].join(' ')}
                   >
-                    <div className="pbk-lead-ledger-header">
+                    <LeadQuickPreview
+                      name={sellerName}
+                      preview={renderQuickPreview(lead, sellerName, address)}
+                    >
                       <button
                         type="button"
                         data-lead-queue-id={id}
@@ -2401,7 +2430,7 @@ export function Leads() {
                           </span>
                         </span>
                       </button>
-                    </div>
+                    </LeadQuickPreview>
                     <LeadWorkflowContext
                       lead={lead}
                       openLead={(recordId) => renderOpenLeadLink(recordId, sellerName, address)}

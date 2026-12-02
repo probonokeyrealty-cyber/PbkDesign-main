@@ -3,6 +3,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const { app, BrowserWindow, clipboard, desktopCapturer, globalShortcut, Menu, nativeImage, Tray } = require('electron');
 const WebSocket = require('ws');
+const { createCodexBuildRunner, action: codexBuildAction } = require('./codex-build');
 const {
   buildBridgeSidecarUrl,
   buildCommandResult,
@@ -28,6 +29,14 @@ const SIDECAR_SCREEN_ENABLED = process.env.PBK_SIDECAR_SCREEN_ENABLED === undefi
 const SIDECAR_LOCAL_LLM_ENABLED = isTruthy(process.env.PBK_SIDECAR_LOCAL_LLM_ENABLED);
 const SIDECAR_ALLOWED_ROOTS_RAW = process.env.PBK_SIDECAR_ALLOWED_ROOTS || '';
 const SIDECAR_HEARTBEAT_INTERVAL_MS = 15 * 1000;
+const runCodexBuild = createCodexBuildRunner({
+  repo: process.env.PBK_CODEX_REPOSITORY,
+  executable: process.env.PBK_CODEX_EXECUTABLE,
+  jobs: process.env.PBK_CODEX_JOBS,
+  secret: process.env.PBK_CODEX_BUILD_SECRET,
+  sidecarId: SIDECAR_ID,
+});
+const codexReceipts = new Map();
 
 let win = null;
 let tray = null;
@@ -147,6 +156,7 @@ function createWindow() {
 }
 
 function getSidecarAllowedRoots() {
+  if (runCodexBuild) return [];
   const fallbackRoots = [
     app.getPath('documents'),
     app.getPath('desktop'),
@@ -174,9 +184,10 @@ function buildLocalSidecarStatus(connected = false) {
     startedAt: sidecarStartedAt,
     lastBridgeMessageAt: sidecarLastBridgeMessageAt,
     allowedRoots: getSidecarAllowedRoots(),
-    automationEnabled: SIDECAR_AUTOMATION_ENABLED,
-    screenEnabled: SIDECAR_SCREEN_ENABLED,
-    localLlmEnabled: SIDECAR_LOCAL_LLM_ENABLED,
+    automationEnabled: !runCodexBuild && SIDECAR_AUTOMATION_ENABLED,
+    screenEnabled: !runCodexBuild && SIDECAR_SCREEN_ENABLED,
+    localLlmEnabled: !runCodexBuild && SIDECAR_LOCAL_LLM_ENABLED,
+    codexBuild: Boolean(runCodexBuild),
   });
 }
 
@@ -187,6 +198,7 @@ function stopSidecarHeartbeat() {
 }
 
 function sendSidecarHeartbeat() {
+  for (const receipt of codexReceipts.values()) sendSidecarMessage(receipt);
   return sendSidecarMessage(buildSidecarHeartbeatPayload({
     sidecarId: SIDECAR_ID,
     status: buildLocalSidecarStatus(true),
@@ -270,11 +282,20 @@ function scheduleSidecarReconnect() {
 }
 
 async function handleSidecarCommand(rawCommand) {
+  if (rawCommand.action === codexBuildAction) {
+    const receipt = await runCodexBuild?.(rawCommand);
+    if (receipt) {
+      const message = { ...buildCommandResult(rawCommand, receipt), commandDigest: receipt.commandDigest, signature: receipt.signature };
+      codexReceipts.set(rawCommand.id, message);
+      sendSidecarMessage(message);
+    }
+    return;
+  }
   const validation = validateSidecarCommand(rawCommand, {
     allowedRoots: getSidecarAllowedRoots(),
-    automationEnabled: SIDECAR_AUTOMATION_ENABLED,
-    screenEnabled: SIDECAR_SCREEN_ENABLED,
-    localLlmEnabled: SIDECAR_LOCAL_LLM_ENABLED,
+    automationEnabled: !runCodexBuild && SIDECAR_AUTOMATION_ENABLED,
+    screenEnabled: !runCodexBuild && SIDECAR_SCREEN_ENABLED,
+    localLlmEnabled: !runCodexBuild && SIDECAR_LOCAL_LLM_ENABLED,
   });
   const command = validation.command || rawCommand;
   if (!validation.ok) {
@@ -349,6 +370,7 @@ function connectDesktopSidecar() {
       sidecarId: SIDECAR_ID,
       status: buildLocalSidecarStatus(true),
     });
+    for (const receipt of codexReceipts.values()) sendSidecarMessage(receipt);
     startSidecarHeartbeat();
   });
   socket.on('message', (raw) => {
@@ -356,6 +378,10 @@ function connectDesktopSidecar() {
     try {
       sidecarLastBridgeMessageAt = new Date().toISOString();
       const message = JSON.parse(String(raw || '{}'));
+      if (message.type === 'sidecar.codex.receipt.ack') {
+        codexReceipts.delete(message.commandId);
+        return;
+      }
       if (message.type === 'sidecar.ping') {
         sendSidecarMessage(buildSidecarHeartbeatPayload({
           type: 'sidecar.pong',

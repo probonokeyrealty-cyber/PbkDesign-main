@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
+import { writeSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -12,6 +13,7 @@ import { hashFsboAuditEntry } from './ava-fsbo-governance.mjs';
 import { connectFsboRestartHandoff } from './fsbo-render-restart-handoff.mjs';
 import { dailyChildFlag, isDailyFixtureDatabase, runDailyQuotaInDisposableDatabase, verifyDailyQuota, verifyDailyReset } from './fsbo-render-daily-quota.mjs';
 import { prepareReplicaRace, runHostedReplicaRace } from './fsbo-render-replica-race.mjs';
+import { prepareCrashParticipant, runHostedReplicaCrashRace } from './fsbo-render-replica-crash.mjs';
 import { fsboMockPayload, fsboMockUrl, validFsboToken } from './fixtures/ava-fsbo-staging-contract.mjs';
 
 async function run() {
@@ -26,11 +28,13 @@ async function run() {
   const revision = env.RENDER_GIT_COMMIT;
   const dailyProbe = /^[a-f0-9]{40}$/.test(revision) && env.PBK_FSBO_DAILY_QUOTA_PROBE;
   const raceProbe = dailyProbe === `${revision}:race`;
-  const pairExpiry = typeof dailyProbe === 'string' && dailyProbe.startsWith(`${revision}:pair:`)
-    ? Number(dailyProbe.slice(`${revision}:pair:`.length)) : 0;
+  const pairMode = typeof dailyProbe === 'string' ? /^(?:[a-f0-9]{40}):(pair|crash):(\d{13})$/.exec(dailyProbe) : null;
+  const pairExpiry = dailyProbe && pairMode && dailyProbe.startsWith(`${revision}:`) ? Number(pairMode[2]) : 0;
   const pairProbe = Number.isSafeInteger(pairExpiry) && pairExpiry > Date.now() && pairExpiry <= Date.now() + 900_000;
+  const crashProbe = pairProbe && pairMode[1] === 'crash';
+  const crashBoot = crashProbe ? dailyChild ? env.PBK_FSBO_CRASH_PROBE_BOOT : randomUUID() : null;
   const launchEnv = pairProbe && !dailyChild ? { ...env } : null;
-  const pairRole = pairProbe && dailyChild ? env.PBK_FSBO_REPLICA_PROBE_ROLE : null;
+  const pairRole = pairProbe && dailyChild && !crashProbe ? env.PBK_FSBO_REPLICA_PROBE_ROLE : null;
   const resetProbe = pairProbe || raceProbe || dailyProbe === `${revision}:reset`;
   const verifyDailyOnBoot = resetProbe || dailyProbe === revision;
   assert.ok(!dailyChild || verifyDailyOnBoot, 'staging fixture requires a matching revision');
@@ -48,7 +52,9 @@ async function run() {
     decodeURIComponent(database.username) === 'fsbo_staging', 'wrong staging database');
   const bridgePort = dailyChild && pairProbe ? 17887 : 17886;
   assert.ok(Number.isInteger(healthPort) && healthPort > 1024 && healthPort <= 65535 && ![17886, 17887].includes(healthPort), 'invalid health port');
-  assert.ok(!dailyChild || !pairProbe || ['leader', 'peer'].includes(pairRole), 'wrong replica fixture role');
+  assert.ok(!dailyChild || !pairProbe || crashProbe || ['leader', 'peer'].includes(pairRole), 'wrong replica fixture role');
+  assert.ok(!crashProbe || /^[a-f0-9-]{36}$/.test(crashBoot), 'wrong crash probe boot identifier');
+  if (crashProbe && dailyChild) process.on('disconnect', () => process.exit(86));
 
   const migrate = url => execFileSync(process.execPath, ['scripts/apply-supabase-migrations.mjs'], {
     stdio: 'inherit', timeout: 120_000,
@@ -74,6 +80,7 @@ async function run() {
   let mockStatus = 200;
   let attempts = 0;
   let pendingMocks = 0;
+  let crashInsideMock;
   const mockGate = dailyChild && raceProbe ? Promise.withResolvers() : null;
   globalThis.fetch = async (input, options) => {
     const url = new URL(String(input));
@@ -81,6 +88,10 @@ async function run() {
     assert.equal(options?.method, 'GET');
     assert.ok(options?.headers?.authorization === 'Bearer ' + testToken, 'mock token mismatch');
     attempts++;
+    if (crashProbe && dailyChild) {
+      assert.ok(crashInsideMock, 'crash fixture has not joined the race');
+      return crashInsideMock();
+    }
     if (mockGate) {
       pendingMocks++;
       try { await Promise.race([mockGate.promise, delay(3000, undefined, { signal: options.signal })]); }
@@ -156,10 +167,20 @@ async function run() {
     if (dailyChild) {
       const verify = resetProbe ? verifyDailyReset : verifyDailyQuota;
       const paired = pairRole ? await prepareReplicaRace({ pool, role: pairRole, instance, ask, attempts: () => attempts }) : null;
-      const proof = paired?.peerReceipt ? paired : await verify({ pool, audit, ask, direct, attempts: () => attempts,
-        waitForClearMinute, pair: paired?.pair, race: mockGate ? { mockPending: () => pendingMocks > 0, releaseMock: mockGate.resolve } : null });
-      await new Promise((resolve, reject) => process.send({ type: 'fsbo-daily-proof', proof },
+      const sendParent = message => new Promise((resolve, reject) => process.send(message,
         error => error ? reject(error) : resolve()));
+      let proof;
+      if (crashProbe) {
+        const participant = await prepareCrashParticipant({ pool, instance, boot: crashBoot, audit, ask, direct,
+          attempts: () => attempts, waitForClearMinute, cutWinningReplica: winner =>
+            sendParent({ type: 'fsbo-crash-winning-replica', winner }) });
+        crashInsideMock = participant.enterMock;
+        proof = await participant.run();
+      } else {
+        proof = paired?.peerReceipt ? paired : await verify({ pool, audit, ask, direct, attempts: () => attempts,
+          waitForClearMinute, pair: paired?.pair, race: mockGate ? { mockPending: () => pendingMocks > 0, releaseMock: mockGate.resolve } : null });
+      }
+      await sendParent({ type: 'fsbo-daily-proof', proof });
       process.exit(0);
     }
     const serveHandoff = () => {
@@ -182,6 +203,23 @@ async function run() {
     if (pairProbe) {
       const baseline = await audit();
       serveHandoff();
+      if (crashProbe) {
+        console.log('FSBO_CRASH_PROBE_READY ' + JSON.stringify({ revision, instance, boot: crashBoot }));
+        void runHostedReplicaCrashRace({ databaseUrl, env: launchEnv, entry: fileURLToPath(import.meta.url), migrate,
+          key: dailyProbe, boot: crashBoot, onCrash: winner => {
+            assert.equal(winner.instance, instance);
+            assert.equal(winner.boot, crashBoot);
+            assert.equal(winner.phase, 'started');
+            assert.equal(winner.mockAttempts, 1);
+            writeSync(1, 'FSBO_WINNER_CUT_DURING_MOCK ' + JSON.stringify({ revision, ...winner }) + '\n');
+            process.exit(86);
+          } }).then(proof => {
+          const marker = proof.survivor ? 'FSBO_CRASH_RACE_VERIFIED' : 'FSBO_CRASH_REPLACEMENT_VERIFIED';
+          console.log(marker + ' ' + JSON.stringify({ revision, instance, ...proof }));
+        }).catch(error => console.error('FSBO_CRASH_PROBE_FAILED', error.name,
+          error?.stack?.split('\n').find(line => /\s+at /.test(line))));
+        return;
+      }
       console.log('FSBO_REPLICA_PROBE_READY ' + JSON.stringify({ revision, instance }));
       void runHostedReplicaRace({ databaseUrl, env: launchEnv, entry: fileURLToPath(import.meta.url), migrate,
         pairKey: dailyProbe }).then(async ({ role, proof }) => {

@@ -20,12 +20,12 @@ function auditTip(rows) {
   return tip;
 }
 
-async function snapshot(client) {
+export async function snapshot(client) {
   const { rows } = await client.query(`SELECT * FROM ${table} ORDER BY id`);
   return { rows, tip: auditTip(rows) };
 }
 
-async function copyAudit(target, rows) {
+export async function copyAudit(target, rows) {
   for (const r of rows) {
     await target.query(`INSERT INTO ${table} (id, workspace, request_id, phase, operator_bucket,
       previous_hash, event_hash, event, created_at) OVERRIDING SYSTEM VALUE VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
@@ -34,14 +34,19 @@ async function copyAudit(target, rows) {
   if (rows.length) await target.query(`SELECT setval(pg_get_serial_sequence($1, 'id'), $2::bigint)`, [table, rows.at(-1).id]);
 }
 
-export function runDailyFixtureChild(entry, env, scratchUrl, timeout = 155_000) {
+export function runDailyFixtureChild(entry, env, scratchUrl, timeout = 155_000, onCrash) {
   return new Promise((resolve, reject) => {
     const child = fork(entry, [dailyChildFlag], {
       env: { ...env, PBK_FSBO_STAGING_DATABASE_URL: scratchUrl }, stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     });
     let proof;
     const deadline = setTimeout(() => child.kill('SIGKILL'), timeout);
-    child.on('message', message => { if (message?.type === 'fsbo-daily-proof') proof = message.proof; });
+    child.on('message', message => {
+      if (message?.type === 'fsbo-daily-proof') proof = message.proof;
+      if (message?.type === 'fsbo-crash-winning-replica' && onCrash) {
+        try { onCrash(message.winner); } catch (error) { child.kill('SIGKILL'); reject(error); }
+      }
+    });
     child.once('error', error => { clearTimeout(deadline); reject(error); });
     child.once('close', code => {
       clearTimeout(deadline);
@@ -86,7 +91,7 @@ export async function runDailyQuotaInDisposableDatabase({ databaseUrl, env, entr
   }
 }
 
-async function counters(pool) {
+export async function counters(pool) {
   const { rows: [row] } = await pool.query(`SELECT count(*)::int AS daily,
     count(*) FILTER (WHERE created_at > statement_timestamp() - interval '1 minute')::int AS minute,
     COALESCE(EXTRACT(EPOCH FROM (max(created_at) + interval '1 minute' - statement_timestamp())) * 1000, 0)::float8 AS wait_ms,
@@ -153,7 +158,7 @@ export async function verifyDailyQuota({ pool, audit, ask, direct, attempts, wai
     fixtureRows: final.rows.length, fixtureAuditChainVerified: true, blockedCallsAppendedNoRows: true };
 }
 
-export async function verifyDailyReset({ pool, audit, ask, direct, attempts, waitForClearMinute, race, pair }) {
+export async function prepareFinalDailySlot({ pool, audit, ask, direct, attempts, waitForClearMinute }) {
   await waitForClearMinute(await audit());
   const cloned = await audit();
   const baseline = await counters(pool);
@@ -186,6 +191,11 @@ export async function verifyDailyReset({ pool, audit, ask, direct, attempts, wai
   const expired = await audit();
   assert.equal(expired.rows.length, capAudit.rows.length);
   assert.equal(expired.tip, capAudit.tip);
+  return { cloned, capped, opened, expired, blockedStatus: blocked.status };
+}
+
+export async function verifyDailyReset({ pool, audit, ask, direct, attempts, waitForClearMinute, race, pair }) {
+  const { cloned, capped, opened, expired, blockedStatus } = await prepareFinalDailySlot({ pool, audit, ask, direct, attempts, waitForClearMinute });
   const concurrentRequests = pair ? 2 : race ? 8 : 1;
   let blockedWhileMockPending = 0;
   const paired = pair ? await pair() : null;
@@ -221,7 +231,7 @@ export async function verifyDailyReset({ pool, audit, ask, direct, attempts, wai
   return { clonedTip: cloned.tip, clonedRows: cloned.rows.length, dailyAtCap: capped.daily,
     minuteAtCap: capped.minute, dailyAfterExpiry: opened.daily, minuteAfterExpiry: opened.minute,
     dailyAfterSearch: renewed.daily, minuteAfterSearch: renewed.minute, chatBlockedBeforeExpiry: true,
-    directStatusBeforeExpiry: blocked.status, avaChatResult: found.result, candidates: found.candidates.length,
+    directStatusBeforeExpiry: blockedStatus, avaChatResult: found.result, candidates: found.candidates.length,
     concurrentRequests, admitted: admitted.length, quotaBlocked, blockedWhileMockPending, mockAttempts,
     ...(paired ? { replicas: paired.map(({ reply, ...replica }) => ({ ...replica, result: reply.result })) } : {}),
     fixtureRowsBefore: expired.rows.length, fixtureRowsAfter: final.rows.length,

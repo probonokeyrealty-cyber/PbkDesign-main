@@ -272,8 +272,9 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // require an approved dispatch and keep their receipts outside seller records and learning.
   // Staff price rehearsals assemble transcript fragments and verify recall against the saved turn without writing spoken text to shared diagnostics.
   // Calendar requires a staff session and serves a range-bounded, read-only schedule.
+  // The PBK Codex pilot binds the approved brief to one desktop runner and verifies its signed receipt.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '8e01fe6e34b94bf3671086c4881c48864ac107747c71f9ad6749f95d4e608095');
+    'f9482961d88f758072281400a99e5328548479f8e1f99d18a9e2299f59bde16e');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

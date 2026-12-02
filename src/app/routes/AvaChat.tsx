@@ -83,6 +83,7 @@ type AvaCommandAction =
   | 'send_email'
   | 'send_sms'
   | 'execute_safe_script'
+  | 'codex_build'
   | 'search_leads'
   | 'analyze_deal'
   | 'prepare_contract'
@@ -140,6 +141,7 @@ const LOCAL_CONTROL_ACTIONS = new Set<AvaCommandAction>([
   'screenshot',
   'type_text',
   'execute_safe_script',
+  'codex_build',
 ]);
 const DOMAIN_ASSISTANT_ACTIONS = new Set<AvaCommandAction>([
   'send_email',
@@ -426,6 +428,9 @@ function buildCommandParams(action: AvaCommandAction, command: string) {
 
 function classifyConversationalCommand(command: string, selectedAction: AvaCommandAction) {
   const text = command.trim();
+  if (/^build with codex[:\s]+\S/i.test(text)) {
+    return { action: 'codex_build' as const, requiresApproval: true };
+  }
   const routes: Array<{
     pattern: RegExp;
     action: AvaCommandAction;
@@ -889,7 +894,12 @@ function AvaMissionTimeline({ exchange }: { exchange: AvaAssistantExchange }) {
 }
 
 function getResultText(command: LocalCommandRecord) {
-  if (command.error) return command.error;
+  if (command.error) {
+    if (command.action === 'codex_build' && typeof command.result?.output === 'string') {
+      return [command.error, command.result.output].filter(Boolean).join('\n\n');
+    }
+    return command.error;
+  }
   const result = command.result;
   if (!result) return '';
   const payload = getResultPayload(command);
@@ -980,6 +990,11 @@ function getAssistantMessage(command: LocalCommandRecord) {
       : 'Ava could not finish that request.';
   }
   if (status === 'approved' || status === 'dispatched' || status === 'running') {
+    if (command.action === 'codex_build') {
+      return status === 'approved'
+        ? 'Approved. Waiting for the PBK desktop runner.'
+        : 'Handed off to the PBK desktop runner. The build result will appear here when it is received.';
+    }
     return 'Approved. I am working on it and will bring the result back here.';
   }
   if (command.requiresApproval || status === 'pending_approval') {
@@ -1024,7 +1039,7 @@ function isActiveCommand(command?: LocalCommandRecord) {
 
 function shouldShowCommandInDefaultChat(command: LocalCommandRecord) {
   const status = String(command.status || 'queued').toLowerCase();
-  if (!['queued', 'pending', 'pending_approval', 'dispatched', 'running'].includes(status)) {
+  if (command.action !== 'codex_build' && !['queued', 'pending', 'pending_approval', 'dispatched', 'running'].includes(status)) {
     return false;
   }
   const timestamp = Date.parse(
@@ -2398,8 +2413,9 @@ function CommandExchange({
                   Review before Ava continues
                 </div>
                 <p className="mb-3 text-xs leading-5 text-[var(--ava-text-muted)]">
-                  Ava paused because this could send a message, read your screen, or change
-                  something important. Approve only when the next step looks right.
+                  {command.action === 'codex_build'
+                    ? 'Review the brief above. Approval lets Codex edit a separate worktree for PBK Command Center.'
+                    : 'Ava paused because this could send a message, read your screen, or change something important. Approve only when the next step looks right.'}
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                   <PbkButton

@@ -14338,7 +14338,7 @@ function classifyLocalCommandRisk(action = '') {
   const normalized = String(action || '').trim().toLowerCase();
   const lowRiskActions = ['ping', 'status', 'chat', 'research', 'draft_email', 'draft_sms', 'llm_query', 'search_leads', 'analyze_deal'];
   if (lowRiskActions.includes(normalized)) return 'low';
-  if (['type_text', 'clickui', 'send_email', 'send_sms', 'execute_safe_script'].includes(normalized)) return 'high';
+  if (['type_text', 'clickui', 'send_email', 'send_sms', 'execute_safe_script', 'codex_build'].includes(normalized)) return 'high';
   if (['screenshot', 'screenshot_ocr', 'read_file', 'list_dir', 'watch_folder'].includes(normalized)) {
     return 'medium';
   }
@@ -14353,6 +14353,7 @@ function getLocalCommandRiskReason(action = '', riskLevel = 'medium') {
   if (riskLevel === 'low') return 'Read-only health check allowed for automatic sidecar dispatch.';
   if (normalized === 'type_text') return 'Keyboard input can mutate applications and must be operator-approved.';
   if (normalized === 'clickui') return 'GUI automation may click or inspect sensitive desktop state.';
+  if (normalized === 'codex_build') return 'Codex edits a separate PBK worktree after approval.';
   if (['send_email', 'send_sms'].includes(normalized)) {
     return 'Provider messages must be drafted and approved before sending.';
   }
@@ -14746,6 +14747,17 @@ async function listLocalCommands({ status = 'all', limit = 40, pendingOnly = fal
 }
 
 async function queueLocalCommand(params = {}) {
+  if (normalizeLocalCommandAction(params) === 'codex_build') {
+    const brief = String(params.command || params.text || params.transcript || '').trim();
+    if (!/^build with codex[:\s]+\S/i.test(brief) || brief.length > 8000) {
+      return { ok: false, result: 'invalid_codex_brief', error: 'Use “Build with Codex:” followed by a PBK brief of up to 8,000 characters.' };
+    }
+    if (!getPgPool() || !codexSidecarId || codexBuildSecret.length < 32) {
+      return { ok: false, result: 'codex_pilot_unavailable', error: 'The PBK Codex desktop pilot is not configured.' };
+    }
+    params = { action: 'codex_build', command: brief, sidecarId: codexSidecarId,
+      params: { workspace: codexBuildWorkspace, sidecarId: codexSidecarId }, source: 'ava-chat', dryRun: params.dryRun };
+  }
   let record = buildLocalCommandRecord(params);
   if (!record.command) {
     return { ok: false, result: 'missing_command', error: 'A local command transcript is required.' };
@@ -14758,8 +14770,10 @@ async function queueLocalCommand(params = {}) {
       sidecarStatus: buildDesktopSidecarStatus(),
     };
   }
-  upsertLocalCommandState(record);
+  if (record.action !== 'codex_build') upsertLocalCommandState(record);
   const initialPersistence = await persistLocalCommandRecordToPg(record);
+  if (record.action === 'codex_build' && !initialPersistence.ok) return initialPersistence;
+  if (record.action === 'codex_build') upsertLocalCommandState(record);
   if (initialPersistence.ok === false && initialPersistence.result === 'local_command_digest_conflict') {
     return initialPersistence;
   }
@@ -14768,12 +14782,12 @@ async function queueLocalCommand(params = {}) {
   if (record.requiresApproval) {
     approvalResult = await toolHandlers.createApproval({
       type: 'local_command',
-      leadName: 'Ava local command',
-      address: record.action,
+      leadName: record.action === 'codex_build' ? 'Build with Codex' : 'Ava local command',
+      address: record.action === 'codex_build' ? codexBuildWorkspace : record.action,
       provider: 'openclaw-sidecar',
       source: record.source,
       approvalAction: 'executeLocalCommand',
-      notes: `Approve local desktop command requested by ${record.requestedBy}: ${record.command}`,
+      notes: record.action === 'codex_build' ? record.command : `Approve local desktop command requested by ${record.requestedBy}: ${record.command}`,
       metadata: {
         kind: 'local_command',
         commandId: record.id,
@@ -14871,6 +14885,11 @@ async function syncLocalCommandApprovalDecision(approval = {}, options = {}) {
       metadata.approval_digest ||
       ''
   ).trim();
+  if (existing.action === 'codex_build' && (
+    !existing.approvalId || existing.approvalId !== approval.id || approvalDigest !== computeLocalCommandDigest(existing)
+  )) {
+    return { ok: false, result: 'codex_approval_binding_required', commandId };
+  }
   if (approvalDigest && commandDigest && approvalDigest !== commandDigest) {
     addActivity(
       state,
@@ -14965,11 +14984,24 @@ async function dispatchApprovedLocalCommand(command = {}, options = {}) {
     };
   }
 
+  const isCodex = action === 'codex_build';
+  if (isCodex) {
+    if (!getPgPool() || !codexSidecarId || codexBuildSecret.length < 32 ||
+        command.tenantId !== 'pbk' || command.sidecarId !== codexSidecarId ||
+        command.params?.sidecarId !== codexSidecarId || command.params?.workspace !== codexBuildWorkspace ||
+        !command.approvalId || command.approvalDigest !== computeLocalCommandDigest(command)) {
+      return { ok: false, result: 'codex_approval_binding_required', command };
+    }
+    if (!getActiveDesktopSidecar(codexSidecarId)?.meta?.capabilities?.codexBuild) {
+      return { ok: true, result: 'local_command_waiting_for_sidecar', dispatched: false, command };
+    }
+  }
   const claim = await claimApprovedLocalCommandForDispatch(command, action);
   if (!claim.ok || !claim.claimed) return claim;
   const dispatched = claim.command;
 
   try {
+    const expiresAt = Date.now() + 60000;
     const sidecarResult = await sendDesktopSidecarCommand({
       id: commandId,
       action,
@@ -14977,7 +15009,14 @@ async function dispatchApprovedLocalCommand(command = {}, options = {}) {
       command: dispatched.command || '',
       sidecarId: dispatched.sidecarId || '',
       allowAutomation: true,
-      wait: true,
+      wait: !isCodex,
+      ...(isCodex ? {
+        commandDigest: dispatched.commandDigest,
+        approvalId: dispatched.approvalId,
+        expiresAt,
+        signature: signCodexBuild('dispatch', [commandId, dispatched.command, dispatched.commandDigest,
+          dispatched.approvalId, expiresAt, codexSidecarId, codexBuildWorkspace]),
+      } : {}),
     });
 
     if (sidecarResult?.result === 'no_sidecar_connected') {
@@ -14999,6 +15038,7 @@ async function dispatchApprovedLocalCommand(command = {}, options = {}) {
       };
     }
 
+    if (isCodex) return { ...sidecarResult, command: dispatched };
     return await completeLocalCommand(commandId, {
       ok: sidecarResult?.ok !== false,
       result: sidecarResult?.payload || sidecarResult,
@@ -15006,6 +15046,7 @@ async function dispatchApprovedLocalCommand(command = {}, options = {}) {
       actor: options.actor || 'PBK Approval',
     });
   } catch (error) {
+    if (isCodex) return { ok: false, result: 'codex_dispatch_uncertain', command: dispatched };
     return await completeLocalCommand(commandId, {
       ok: false,
       error: error?.message || String(error),
@@ -15016,7 +15057,7 @@ async function dispatchApprovedLocalCommand(command = {}, options = {}) {
   }
 }
 
-async function completeLocalCommand(commandId = '', payload = {}) {
+async function completeLocalCommand(commandId = '', payload = {}, signedCodexReceipt = false) {
   const id = String(commandId || payload.id || payload.commandId || payload.command_id || '').trim();
   if (!id) return { ok: false, result: 'missing_command_id', error: 'Command id is required.' };
   let existing = (state.localCommands || []).find((item) => String(item.id || '') === id);
@@ -15045,6 +15086,9 @@ async function completeLocalCommand(commandId = '', payload = {}) {
     };
   }
   const existingStatus = normalizeLocalCommandStatus(existing.status);
+  if (existing.action === 'codex_build' && (!signedCodexReceipt || existingStatus !== 'dispatched')) {
+    return { ok: false, result: 'codex_signed_receipt_required' };
+  }
   if (['pending_approval', 'rejected'].includes(existingStatus)) {
     return {
       ok: false,
@@ -15070,8 +15114,12 @@ async function completeLocalCommand(commandId = '', payload = {}) {
     completedAt: payload.completedAt || payload.completed_at || isoNow(),
     updatedAt: isoNow(),
   };
+  if (signedCodexReceipt) {
+    const saved = await persistLocalCommandRecordToPg(patched);
+    if (!saved.ok) return saved;
+  }
   upsertLocalCommandState(patched);
-  await persistLocalCommandRecordToPg(patched);
+  if (!signedCodexReceipt) await persistLocalCommandRecordToPg(patched);
   addActivity(
     state,
     makeActivity({
@@ -85385,7 +85433,42 @@ browserVoiceWss.on('connection', (socket, request) => {
 const desktopSidecarSockets = new Map();
 const pendingSidecarCommands = new Map();
 const desktopSidecarEvents = [];
-const DESKTOP_SIDECAR_ALLOWED_ACTIONS = new Set(['ping', 'status', 'read_file', 'list_dir', 'screenshot', 'screenshot_ocr', 'type_text', 'llm_query', 'watch_folder']);
+const DESKTOP_SIDECAR_ALLOWED_ACTIONS = new Set(['ping', 'status', 'read_file', 'list_dir', 'screenshot', 'screenshot_ocr', 'type_text', 'llm_query', 'watch_folder', 'codex_build']);
+const codexBuildWorkspace = 'probonokeyrealty-cyber/PbkDesign-main';
+const codexSidecarId = String(process.env.PBK_CODEX_SIDECAR_ID || '').trim();
+const codexBuildSecret = String(process.env.PBK_CODEX_BUILD_SECRET || '').trim();
+
+function signCodexBuild(kind, data) {
+  return createHmac('sha256', codexBuildSecret).update(JSON.stringify([kind, data])).digest('hex');
+}
+
+async function acceptCodexBuildReceipt(socket, message, id) {
+  const sidecarId = socket.meta?.sidecarId;
+  if (!codexSidecarId || sidecarId !== codexSidecarId || codexBuildSecret.length < 32) return;
+  const receipt = { ok: message.ok, payload: message.payload, error: message.error };
+  if (!safeCompareString(signCodexBuild('result', [id, message.commandDigest, sidecarId, receipt]), message.signature)) return;
+  const command = await findLocalCommandRecordById(id);
+  if (command?.action !== 'codex_build' || command.commandDigest !== message.commandDigest ||
+      command.sidecarId !== sidecarId) return;
+  if (command.status === 'dispatched') {
+    const completed = await completeLocalCommand(id, { ok: receipt.ok, result: receipt.payload, error: receipt.error }, true);
+    if (!['local_command_completed', 'local_command_failed'].includes(completed.result)) return;
+  } else if (!['completed', 'failed'].includes(command.status)) return;
+  sendDesktopSidecarSocketMessage(socket, { type: 'sidecar.codex.receipt.ack', commandId: id });
+}
+
+async function resumeApprovedCodexBuild(socket) {
+  if (!codexSidecarId || codexBuildSecret.length < 32 || socket.meta?.sidecarId !== codexSidecarId ||
+      !socket.meta.capabilities?.codexBuild) return;
+  const pool = getPgPool();
+  if (!pool) return;
+  await ensureLocalCommandQueueSchema(pool);
+  const { rows } = await pool.query(
+    `SELECT * FROM public.pbk_local_commands
+      WHERE tenant_id = 'pbk' AND action = 'codex_build' AND sidecar_id = $1 AND status = 'approved'
+      ORDER BY approved_at LIMIT 1`, [codexSidecarId]);
+  if (rows[0]) await dispatchApprovedLocalCommand(mapLocalCommandRow(rows[0]));
+}
 const DESKTOP_SIDECAR_STALE_MS = 45 * 1000;
 const DESKTOP_SIDECAR_BRIDGE_PING_INTERVAL_MS = 15 * 1000;
 
@@ -85637,6 +85720,7 @@ function handleDesktopSidecarMessage(socket, raw) {
   const message = safeJsonParse(String(raw || ''), {});
   if (message.type === 'sidecar.hello') {
     const sidecarId = registerDesktopSidecarPresence(socket, message);
+    void resumeApprovedCodexBuild(socket).catch(() => console.warn('[pbk-codex] Could not inspect queued builds.'));
     pushDesktopSidecarEvent({
       type: 'sidecar_connected',
       sidecarId,
@@ -85662,6 +85746,12 @@ function handleDesktopSidecarMessage(socket, raw) {
   }
   if (message.type === 'sidecar.command.result') {
     const commandId = String(message.commandId || message.id || '').trim();
+    if (message.action === 'codex_build') {
+      void acceptCodexBuildReceipt(socket, message, commandId).catch(() => {
+        console.warn('[pbk-codex] Could not persist the desktop receipt.');
+      });
+      return;
+    }
     const pending = pendingSidecarCommands.get(commandId);
     if (pending) {
       pendingSidecarCommands.delete(commandId);

@@ -130,6 +130,9 @@ jobs:
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium webkit
 
+      - name: Verify runtime snapshot stream cleanup
+        run: npm run test:runtime-snapshot-lifecycle
+
       - name: Verify private Property Log and investor packets
         run: |
           node scripts/staff-property-log-browser-smoke.mjs

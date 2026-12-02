@@ -128,6 +128,7 @@
     "test:ui-feedback-truncation-responsive": "node ./scripts/ui-feedback-truncation-responsive-smoke.mjs",
     "test:ui-playwright": "node ./scripts/ui-playwright-smoke.mjs",
     "test:ui-prototype-upgrades": "node ./scripts/ui-prototype-upgrades-smoke.mjs",
+    "test:runtime-snapshot-lifecycle": "node --test ./scripts/runtime-snapshot-lifecycle-browser.node-test.mjs",
     "test:operator-list-pagination-ux": "node ./scripts/operator-list-pagination-ux-smoke.mjs",
     "test:operator-copy": "node ./scripts/operator-copy-smoke.mjs",
     "test:command-center-prototype-visual": "node ./scripts/command-center-prototype-visual-smoke.mjs",

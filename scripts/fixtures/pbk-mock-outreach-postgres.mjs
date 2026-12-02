@@ -4,14 +4,46 @@ import { isDeepStrictEqual } from 'node:util';
 import { bindMockLaneWork } from './pbk-mock-outreach.mjs';
 import { pollMockOutreach } from './pbk-mock-outreach-worker.mjs';
 import { getRetentionPostgresLease } from './recording-retention-postgres.mjs';
+import { expectedRenderMockDb, mockDatabase, mockDatabaseUser } from './pbk-render-mock-outreach-contract.mjs';
 
-// No connection-string override: only the disposable fixture can issue this binding.
 export async function openPostgresMockOutreachLane({ binding, approvalId, now = Date.now, readLead, leaseMs = 30_000 }) {
   const url = getRetentionPostgresLease(binding);
   if (!url || !/^fixture-[a-z0-9-]{1,64}$/.test(approvalId)) throw new Error('disposable_outreach_fixture_required');
-  if (!Number.isSafeInteger(leaseMs) || leaseMs < 1 || leaseMs > 300_000) throw new Error('invalid_job_lease');
-  const pool = new pg.Pool({ connectionString: url, ssl: false, max: 1, connectionTimeoutMillis: 15_000, statement_timeout: 15_000 });
+  return openLane({ pool: makePool(url), approvalId, now, readLead, leaseMs });
+}
+
+export async function openRenderMockOutreachFixture({ env, approvalId, readLead, policyAt }) {
+  const url = expectedRenderMockDb(env);
+  if (!/^fixture-[a-z0-9-]{1,64}$/.test(approvalId) || typeof policyAt !== 'function') {
+    throw new Error('invalid_hosted_fixture_parameters');
+  }
+  const pool = makePool(url.href, 2);
   try {
+    const { rows: [identity] } = await pool.query(`SELECT current_database() AS db, current_user AS role,
+      to_regclass('public.leads') AS leads, to_regclass('public.pbk_knowledge') AS knowledge`);
+    if (identity.db !== mockDatabase || identity.role !== mockDatabaseUser || identity.leads || identity.knowledge) {
+      throw new Error('invalid_mock_staging_database');
+    }
+    await pool.query(`CREATE TABLE IF NOT EXISTS public.approvals (
+      id text PRIMARY KEY, workspace_id text NOT NULL, status text NOT NULL,
+      type text NOT NULL, decided_at timestamptz NOT NULL, payload jsonb NOT NULL
+    ); CREATE TABLE IF NOT EXISTS public.pbk_mock_restart_probe (
+      order_id text PRIMARY KEY, first_boot text NOT NULL
+    );`);
+  } catch (error) {
+    await pool.end();
+    throw error;
+  }
+  return { pool, lane: await openLane({ pool, approvalId, readLead, policyAt }) };
+}
+
+function makePool(connectionString, max = 1) {
+  return new pg.Pool({ connectionString, ssl: false, max, connectionTimeoutMillis: 15_000, statement_timeout: 15_000 });
+}
+
+async function openLane({ pool, approvalId, now = Date.now, policyAt = now, readLead, leaseMs = 30_000 }) {
+  try {
+    if (!Number.isSafeInteger(leaseMs) || leaseMs < 1 || leaseMs > 300_000) throw new Error('invalid_job_lease');
     await pool.query(`
       CREATE TABLE IF NOT EXISTS public.pbk_mock_outreach_receipts (
         order_id text PRIMARY KEY,
@@ -69,7 +101,7 @@ export async function openPostgresMockOutreachLane({ binding, approvalId, now = 
 
   async function dispatchInTransaction(client, grant, request) {
       await assertOpen(client);
-      const { orderId, channel, fingerprint } = bindMockLaneWork({ grant, laneId: approvalId, request, at: now() });
+      const { orderId, channel, fingerprint } = bindMockLaneWork({ grant, laneId: approvalId, request, at: policyAt() });
       const { rows: [existing] } = await client.query('SELECT approval_id, receipt FROM public.pbk_mock_outreach_receipts WHERE order_id = $1', [orderId]);
       if (existing) {
         if (existing.approval_id !== approvalId || existing.receipt.fingerprint !== fingerprint) throw new Error('work_order_mismatch');

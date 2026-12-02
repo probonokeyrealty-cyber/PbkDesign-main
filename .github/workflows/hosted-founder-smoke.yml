@@ -34,4 +34,4 @@ jobs:
         run: npm run test:bridge-isolation
 
       - name: Verify mock outreach approvals, stop and replay
-        run: node --test --test-concurrency=1 scripts/pbk-mock-outreach-worker.node-test.mjs scripts/pbk-outreach-autonomy-pilot.node-test.mjs scripts/pbk-outreach-postgres.node-test.mjs
+        run: node --test --test-concurrency=1 scripts/pbk-render-mock-outreach.node-test.mjs scripts/pbk-mock-outreach-worker.node-test.mjs scripts/pbk-outreach-autonomy-pilot.node-test.mjs scripts/pbk-outreach-postgres.node-test.mjs

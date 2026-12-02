@@ -22,6 +22,14 @@ function isTrustedManualSource(params = {}) {
 
 const INTENT_ROUTES = [
   {
+    id: 'codex_build',
+    action: 'codex_build',
+    risk: 'high',
+    needsApproval: true,
+    pattern: /^build with codex[:\s]+\S/i,
+    summary: 'Ava can queue an approved build in a separate PBK worktree.',
+  },
+  {
     id: 'chat',
     action: 'chat',
     risk: 'low',

@@ -25,6 +25,7 @@
     },
     "files": [
       "main.js",
+      "codex-build.js",
       "sidecar-core.js",
       "preload.js",
       "package.json"

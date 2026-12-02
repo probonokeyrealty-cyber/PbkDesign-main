@@ -95,17 +95,9 @@ async function counters(pool) {
   return row;
 }
 
-export async function verifyDailyQuota({ pool, audit, ask, direct, attempts, waitForClearMinute }) {
-  await waitForClearMinute(await audit());
-  const cloned = await audit();
-  const baseline = await counters(pool);
-  assert.equal(baseline.minute, 0);
-  const synthetic = 199 - baseline.daily;
-  assert.ok(synthetic >= 5 && synthetic <= 199, 'unexpected daily fixture history');
-  let tip = cloned.tip;
-  for (let i = 0; i < synthetic; i++) {
-    const recent = i >= synthetic - 5;
-    const occurredAt = new Date(baseline.checked_at.getTime() - (recent ? 0 : 120_000)).toISOString();
+async function seedReservations(pool, tip, count, timestampFor) {
+  for (let i = 0; i < count; i++) {
+    const occurredAt = timestampFor(i).toISOString();
     const requestId = randomUUID();
     for (const phase of ['started', 'finished']) {
       const event = { requestId, workspace: 'pbk', operatorBucket: 'team', scope: { type: 'zip', value: '90221' },
@@ -117,6 +109,17 @@ export async function verifyDailyQuota({ pool, audit, ask, direct, attempts, wai
       tip = hash;
     }
   }
+}
+
+export async function verifyDailyQuota({ pool, audit, ask, direct, attempts, waitForClearMinute }) {
+  await waitForClearMinute(await audit());
+  const cloned = await audit();
+  const baseline = await counters(pool);
+  assert.equal(baseline.minute, 0);
+  const synthetic = 199 - baseline.daily;
+  assert.ok(synthetic >= 5 && synthetic <= 199, 'unexpected daily fixture history');
+  await seedReservations(pool, cloned.tip, synthetic, i =>
+    new Date(baseline.checked_at.getTime() - (i >= synthetic - 5 ? 0 : 120_000)));
   const before = await counters(pool);
   assert.equal(before.daily, 199);
   assert.equal(before.minute, 5);
@@ -148,4 +151,62 @@ export async function verifyDailyQuota({ pool, audit, ask, direct, attempts, wai
     cappedDaily: capped.daily, minuteAtCap: capped.minute, dailyAfterReset: cleared.daily, minuteAfterReset: cleared.minute,
     mockAttempts: attempts(), chatBlockedBefore: true, chatBlockedAfter: true, directRetryAfterSeconds: 86400,
     fixtureRows: final.rows.length, fixtureAuditChainVerified: true, blockedCallsAppendedNoRows: true };
+}
+
+export async function verifyDailyReset({ pool, audit, ask, direct, attempts, waitForClearMinute }) {
+  await waitForClearMinute(await audit());
+  const cloned = await audit();
+  const baseline = await counters(pool);
+  assert.equal(baseline.minute, 0);
+  const synthetic = 200 - baseline.daily;
+  assert.ok(synthetic >= 1 && synthetic <= 200, 'unexpected daily fixture history');
+  // Seed the boundary, but let PostgreSQL's real clock advance across it.
+  const { rows: [{ created_at: boundary }] } = await pool.query(
+    "SELECT clock_timestamp() - interval '1 day' + interval '25 seconds' AS created_at");
+  await seedReservations(pool, cloned.tip, synthetic, i =>
+    i === 0 ? boundary : new Date(baseline.checked_at.getTime() - 120_000));
+  const capped = await counters(pool);
+  assert.equal(capped.daily, 200);
+  assert.equal(capped.minute, 0);
+  const capAudit = await audit();
+  assert.equal(capAudit.rows.length, cloned.rows.length + synthetic * 2);
+  assert.equal(capAudit.rows[cloned.rows.length].previous_hash, cloned.tip);
+  assert.equal((await ask())?.result, 'fsbo_search_quota_exceeded');
+  const blocked = await direct();
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get('retry-after'), '86400');
+  assert.equal(attempts(), 0);
+  const { rows: [{ remaining_ms: remaining }] } = await pool.query(
+    "SELECT (EXTRACT(EPOCH FROM ($1::timestamptz + interval '1 day' - statement_timestamp())) * 1000)::float8 AS remaining_ms", [boundary]);
+  assert.ok(remaining > 0 && remaining <= 25_000, 'expiry probe must straddle the 24-hour cutoff');
+  await delay(Math.ceil(remaining) + 250);
+  const opened = await counters(pool);
+  assert.equal(opened.daily, 199);
+  assert.equal(opened.minute, 0);
+  const expired = await audit();
+  assert.equal(expired.rows.length, capAudit.rows.length);
+  assert.equal(expired.tip, capAudit.tip);
+  const found = await ask();
+  assert.equal(found?.result, 'fsbo_research');
+  assert.equal(found.candidates.length, 5);
+  assert.equal(attempts(), 1);
+  const renewed = await counters(pool);
+  assert.equal(renewed.daily, 200);
+  assert.equal(renewed.minute, 1);
+  const final = await audit();
+  const additions = final.rows.slice(expired.rows.length);
+  assert.deepEqual(additions.map(row => row.phase), ['started', 'finished']);
+  const [reservation, outcome] = additions;
+  assert.equal(outcome.event.requestId, reservation.event.requestId);
+  assert.ok(outcome.event.ok && outcome.event.result === 'fsbo_research');
+  assert.equal(reservation.previous_hash, expired.tip);
+  assert.equal(outcome.previous_hash, reservation.event_hash);
+  assert.equal(final.tip, outcome.event_hash);
+  return { clonedTip: cloned.tip, clonedRows: cloned.rows.length, dailyAtCap: capped.daily,
+    minuteAtCap: capped.minute, dailyAfterExpiry: opened.daily, minuteAfterExpiry: opened.minute,
+    dailyAfterSearch: renewed.daily, minuteAfterSearch: renewed.minute, chatBlockedBeforeExpiry: true,
+    directStatusBeforeExpiry: blocked.status, avaChatResult: found.result, candidates: found.candidates.length,
+    mockAttempts: attempts(), fixtureRowsBefore: expired.rows.length, fixtureRowsAfter: final.rows.length,
+    fixtureAuditTipBefore: expired.tip, fixtureAuditTipAfter: final.tip, fixtureAuditChainVerified: true,
+    appended: additions.map(row => ({ id: row.id, phase: row.phase, previous: row.previous_hash, hash: row.event_hash })) };
 }

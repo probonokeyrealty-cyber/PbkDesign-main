@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { hashFsboAuditEntry } from './ava-fsbo-governance.mjs';
 import { connectFsboRestartHandoff } from './fsbo-render-restart-handoff.mjs';
-import { dailyChildFlag, isDailyFixtureDatabase, runDailyQuotaInDisposableDatabase, verifyDailyQuota } from './fsbo-render-daily-quota.mjs';
+import { dailyChildFlag, isDailyFixtureDatabase, runDailyQuotaInDisposableDatabase, verifyDailyQuota, verifyDailyReset } from './fsbo-render-daily-quota.mjs';
 import { fsboMockPayload, fsboMockUrl, validFsboToken } from './fixtures/ava-fsbo-staging-contract.mjs';
 
 async function run() {
@@ -23,7 +23,10 @@ async function run() {
   const databaseUrl = env.PBK_FSBO_STAGING_DATABASE_URL;
   const databaseHost = env.PBK_FSBO_STAGING_DATABASE_HOST;
   const revision = env.RENDER_GIT_COMMIT;
-  const verifyDailyOnBoot = /^[a-f0-9]{40}$/.test(revision) && env.PBK_FSBO_DAILY_QUOTA_PROBE === revision;
+  const dailyProbe = /^[a-f0-9]{40}$/.test(revision) && env.PBK_FSBO_DAILY_QUOTA_PROBE;
+  const resetProbe = dailyProbe === `${revision}:reset`;
+  const verifyDailyOnBoot = resetProbe || dailyProbe === revision;
+  assert.ok(!dailyChild || verifyDailyOnBoot, 'staging fixture requires a matching revision');
   const instance = env.RENDER_INSTANCE_ID;
   const healthPort = Number(env.PORT || 10000);
   assert.ok(env.RENDER === 'true' && env.RENDER_SERVICE_NAME === 'pbk-fsbo-mock-staging' &&
@@ -134,7 +137,8 @@ async function run() {
       if (ms > 0) await delay(Math.ceil(ms) + 250);
     };
     if (dailyChild) {
-      const proof = await verifyDailyQuota({ pool, audit, ask, direct, attempts: () => attempts, waitForClearMinute });
+      const verify = resetProbe ? verifyDailyReset : verifyDailyQuota;
+      const proof = await verify({ pool, audit, ask, direct, attempts: () => attempts, waitForClearMinute });
       await new Promise((resolve, reject) => process.send({ type: 'fsbo-daily-proof', proof },
         error => error ? reject(error) : resolve()));
       process.exit(0);
@@ -160,7 +164,8 @@ async function run() {
     if (dailyProof) {
       assert.equal(inherited.tip, dailyProof.stagingTip);
       assert.equal(inherited.rows.length, dailyProof.stagingRows);
-      console.log('FSBO_DAILY_WINDOW_VERIFIED ' + JSON.stringify({ revision, instance, ...dailyProof, disposableDatabaseDropped: true }));
+      const marker = resetProbe ? 'FSBO_DAILY_RESET_VERIFIED' : 'FSBO_DAILY_WINDOW_VERIFIED';
+      console.log(marker + ' ' + JSON.stringify({ revision, instance, ...dailyProof, disposableDatabaseDropped: true }));
       serveHandoff();
       return;
     }

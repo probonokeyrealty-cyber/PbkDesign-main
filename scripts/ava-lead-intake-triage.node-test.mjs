@@ -18,8 +18,8 @@ test('new intake records a reviewable Ava handoff without any outreach', async (
     const payload = {
       leadId: 'qa-ava-triage-event',
       eventId: 'qa-ava-triage-event-1',
-      property: { address: '123 Fixture Ave, Denver CO' },
-      seller: { notes: 'Synthetic intake note: executor is coordinating an estate sale.' },
+      property: { address: '123 Fixture Ave Unit A, Denver CO' },
+      seller: { relationshipToProperty: 'Property owner', notes: 'Synthetic intake note: executor is coordinating an estate sale.' },
       score: 88,
       source: 'triage-fixture',
     };
@@ -102,6 +102,12 @@ test('new intake records a reviewable Ava handoff without any outreach', async (
     const review = (await readReview(intakeId)).review;
     assert.equal(review.leadId, intakeId);
     assert.equal(review.writeMode, 'read_only');
+    assert.deepEqual(review.evidence.contact.role, { status: 'recorded', roles: ['seller'], source: 'saved_relationship' });
+    assert.deepEqual(review.intakeReceipt, { id: first.leadTriage.id, createdAt: recorded.createdAt });
+    assert.deepEqual(recorded.metadata.contactRole, review.evidence.contact.role);
+    assert.ok(review.evidence.qualification.questions.some(({ field }) => field === 'authority'));
+    assert.ok(review.evidence.qualification.questions.some(({ field }) => field === 'condition'));
+    assert.ok(review.evidence.qualification.questions.some(({ field }) => field === 'asking_price'));
     assert.deepEqual(review.consultationDecisions, reasons, 'Review preserves the reasons recorded at intake');
     assert.deepEqual(review.consultationRecords, handoffs.map((task) => ({
       id: task.id, specialist: task.toAgent, status: task.status, summary: task.summary, createdAt: task.createdAt,
@@ -230,13 +236,17 @@ test('new intake records a reviewable Ava handoff without any outreach', async (
       ['revoked', { dncStatus: 'clear', tcpaConsent: 'yes', consentStatus: 'revoked' }],
     ]) {
       const fixture = await request('/api/leads', {
-        leadId: `qa-ava-review-${id}`, address: `${id === 'requested' ? 101 : 202} Fictional Way, Denver CO`, compliance,
+        leadId: `qa-ava-review-${id}`, address: `${id === 'requested' ? 101 : 202} Fictional Way, Denver CO`,
+        relationshipToProperty: 'Homeowner', compliance,
       });
       const restricted = (await readReview(fixture.leadTriage.correlationId)).review;
       assert.equal(restricted.evidence.contact.status, 'restricted', id);
       assert.equal(restricted.nextStep.code, 'hold_contact', id);
+      assert.equal(restricted.evidence.contact.role.roles[0], 'seller', id);
+      assert.deepEqual(restricted.evidence.qualification.questions, [], id);
       const chatRestriction = await askAva('What evidence is missing for this lead?', fixture.leadTriage.correlationId);
       assert.equal(chatRestriction.toolResult?.nextStep?.code, 'hold_contact', id);
+      assert.doesNotMatch(chatRestriction.answer, /discovery question|decision-maker|seller’s timeline|seller’s asking price/i, id);
     }
     const unscored = await request('/api/leads', {
       leadId: 'qa-ava-unscored-notes', address: '303 Fictional Way, Denver CO', sellerNotes: 'Synthetic tenant signal.',
@@ -244,6 +254,61 @@ test('new intake records a reviewable Ava handoff without any outreach', async (
     assert.deepEqual(unscored.leadTriage.metadata.consultationDecisions, {
       version: 1, rex: 'score_unavailable', hermes: 'tenant_pressure',
     });
+
+    const readyContact = { dncStatus: 'clear', tcpaConsent: 'yes' };
+    const mixed = await request('/api/leads', {
+      leadId: 'qa-ava-intake-other-unit', address: '123 Fixture Ave Unit B, Denver CO',
+      relationshipToProperty: 'Owner and cash buyer', compliance: readyContact,
+    });
+    assert.notEqual(mixed.leadId, intakeId);
+    const mixedReview = (await readReview(mixed.leadId)).review;
+    assert.deepEqual(mixedReview.evidence.contact.role, { status: 'ambiguous', roles: ['seller', 'buyer'], source: 'saved_relationship' });
+    assert.equal(mixedReview.nextStep.code, 'clarify_contact_role');
+    assert.deepEqual(mixedReview.evidence.qualification.questions, []);
+    assert.notEqual(mixedReview.intakeReceipt.id, review.intakeReceipt.id);
+    assert.deepEqual((await readReview(intakeId)).review.evidence.contact.role, review.evidence.contact.role);
+
+    const buyer = await request('/api/leads', {
+      leadId: 'qa-ava-intake-buyer', address: '404 Fictional Way, Denver CO',
+      relationshipToProperty: 'Cash buyer', compliance: readyContact,
+    });
+    const buyerReview = (await readReview(buyer.leadId)).review;
+    assert.equal(buyerReview.nextStep.code, 'review_buyer');
+    assert.deepEqual(buyerReview.evidence.qualification.questions, []);
+    const buyerChat = await askAva('What should I do next for this lead?', buyer.leadId);
+    assert.equal(buyerChat.toolResult?.nextStep?.code, 'review_buyer');
+    assert.doesNotMatch(buyerChat.answer, /qualification|seller’s asking price/i);
+    await request('/api/leads', {
+      leadId: buyer.leadId, address: '404 Fictional Way, Denver CO',
+      relationshipToProperty: 'Cash buyer', compliance: { dncStatus: 'clear', tcpaConsent: 'revoked' },
+    });
+    const revokedReview = (await readReview(buyer.leadId)).review;
+    assert.equal(revokedReview.nextStep.code, 'hold_contact');
+    assert.deepEqual(revokedReview.intakeReceipt, buyerReview.intakeReceipt);
+    const agent = await request('/api/leads', {
+      leadId: 'qa-ava-intake-agent', address: '505 Fictional Way, Denver CO',
+      seller: { relationshipToProperty: 'listing_agent' }, compliance: readyContact,
+    });
+    const agentReview = (await readReview(agent.leadId)).review;
+    assert.deepEqual(agentReview.evidence.contact.role, { status: 'recorded', roles: ['agent'], source: 'saved_relationship' });
+    assert.equal(agentReview.nextStep.code, 'review_agent');
+    const legacy = await request('/api/leads', {
+      leadId: 'qa-ava-intake-legacy-relationship', address: '606 Fictional Way, Denver CO',
+      seller: { relationship: 'co-owner' }, compliance: readyContact,
+      bant: { authority: 'co-owner', timeline: 'unknown' },
+      property: { askingPrice: 'unknown' }, motivation: { askingPrice: '$175,000' },
+    });
+    const legacyReview = (await readReview(legacy.leadId)).review;
+    assert.deepEqual(legacyReview.evidence.contact.role,
+      { status: 'recorded', roles: ['seller'], source: 'saved_relationship' });
+    for (const field of ['authority', 'timeline']) {
+      assert.ok(legacyReview.evidence.qualification.questions.some(question => question.field === field), field);
+    }
+    assert.ok(!legacyReview.evidence.qualification.questions.some(question => question.field === 'asking_price'));
+    const afterPilot = await request('/state');
+    for (const key of ['calls', 'messages', 'contracts', 'approvals']) {
+      assert.deepEqual(afterPilot[key], before[key], 'Intake pilot writes no ' + key);
+    }
   } finally {
     await bridge.stop();
   }

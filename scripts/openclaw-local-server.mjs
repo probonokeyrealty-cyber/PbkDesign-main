@@ -34492,6 +34492,11 @@ async function storeRexConversationMemory(stateRef, params = {}, result = {}) {
   };
 }
 
+function readSavedLeadRelationship(lead) {
+  return [lead.seller?.relationshipToProperty, lead.relationshipToProperty, lead.seller?.relationship, lead.relationship]
+    .find((value) => typeof value === 'string' && value.trim()) || '';
+}
+
 function normalizeLeadIntake(payload = {}) {
   const createdAt = payload.createdAt || isoNow();
   const seller = payload.seller || {};
@@ -34526,7 +34531,7 @@ function normalizeLeadIntake(payload = {}) {
       email: seller.email ?? payload.email ?? '',
       preferredChannel: seller.preferredChannel || payload.preferredChannel || 'unknown',
       bestTimeToCall: seller.bestTimeToCall || payload.bestTimeToCall || '',
-      relationshipToProperty: seller.relationshipToProperty || payload.relationshipToProperty || '',
+      relationshipToProperty: readSavedLeadRelationship(payload),
       notes: seller.notes || payload.sellerNotes || '',
     },
     property: {
@@ -62252,18 +62257,87 @@ async function loadSavedLeadReviewProfile(leadId) {
   return { status: 200, lead, contactRestricted, reviewEvidence };
 }
 
+const AVA_INTAKE_RELATIONSHIP_ROLES = new Map([
+  ['seller', 'seller'], ['owner', 'seller'], ['property owner', 'seller'], ['homeowner', 'seller'], ['co owner', 'seller'],
+  ['buyer', 'buyer'], ['cash buyer', 'buyer'],
+  ['agent', 'agent'], ['listing agent', 'agent'], ['buyer agent', 'agent'], ['broker', 'agent'],
+]);
+
+function normalizeAvaIntakeLabel(value) {
+  return value.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function hasAvaIntakeFact(value) {
+  const label = normalizeBantValue(value);
+  return Boolean(label) && !/^(?:unknown|unspecified|not provided|n\/a)$/i.test(label);
+}
+
+function resolveAvaIntakeContactRole(lead) {
+  const relationship = readSavedLeadRelationship(lead);
+  const parts = relationship.length <= 120
+    ? normalizeAvaIntakeLabel(relationship).split(/\s*(?:[,/;|&]|\band\b)\s*/).filter(Boolean)
+    : [];
+  const mapped = parts.map((part) => AVA_INTAKE_RELATIONSHIP_ROLES.get(part));
+  const roles = [...new Set(mapped.filter(Boolean))];
+  if (roles.length > 1) return { status: 'ambiguous', roles, source: 'saved_relationship' };
+  if (roles.length === 1 && mapped.every(Boolean)) return { status: 'recorded', roles, source: 'saved_relationship' };
+  return { status: 'unknown', roles: [], source: null };
+}
+
+function getAvaIntakeRoleStep(role) {
+  if (role.status !== 'recorded') {
+    return { code: 'clarify_contact_role', title: 'Confirm the contact’s role', detail: 'Check whether this contact is a seller, buyer, or agent for this property.' };
+  }
+  if (role.roles[0] === 'buyer') {
+    return { code: 'review_buyer', title: 'Review buyer criteria', detail: 'Check the saved buying criteria and the deal’s availability for internal review.' };
+  }
+  if (role.roles[0] === 'agent') {
+    return { code: 'review_agent', title: 'Review the agent’s role', detail: 'Confirm who the agent represents and what the operator needs to review.' };
+  }
+  return null;
+}
+
 function buildAvaLeadReview(lead, leadId, contactRestricted, records) {
   const leadReview = resolveLeadReviewEvidence(lead, leadId, records);
   const address = String(lead.property?.address || lead.address || '').trim();
   const addressRecorded = Boolean(address && !/^unknown(?: property| address)?$/i.test(address));
   const contact = contactRestricted ? 'restricted' : getAvaReviewContactStatus(lead);
+  const role = resolveAvaIntakeContactRole(lead);
+  const roleStep = getAvaIntakeRoleStep(role);
   const bant = normalizeBantInfo(lead.bant || lead.metadata?.bant, getLeadOwnedCallContext(lead, leadId).bant);
-  const missing = getMissingBantFields(bant);
+  const missing = new Set(getMissingBantFields(bant));
   if (leadReview?.authority.status === 'confirmed') {
-    const index = missing.indexOf('authority');
-    if (index >= 0) missing.splice(index, 1);
-  } else if (['unresolved', 'conflicting', 'unverified'].includes(leadReview?.authority.status) && !missing.includes('authority')) {
-    missing.push('authority');
+    missing.delete('authority');
+  } else if (['unresolved', 'conflicting', 'unverified'].includes(leadReview?.authority.status)) {
+    missing.add('authority');
+  }
+  const questions = [];
+  if (contact !== 'restricted' && !roleStep) {
+    const authority = normalizeAvaIntakeLabel(normalizeBantValue(bant.authority));
+    const relationshipOnly = AVA_INTAKE_RELATIONSHIP_ROLES.has(authority)
+      || authority === normalizeAvaIntakeLabel(readSavedLeadRelationship(lead));
+    if (leadReview?.authority.status !== 'confirmed'
+      && (missing.has('authority') || !hasAvaIntakeFact(bant.authority) || relationshipOnly)) {
+      missing.add('authority');
+      questions.push({ field: 'authority', text: 'Who has authority to make the sale decision?' });
+    }
+    if (!hasAvaIntakeFact(bant.timeline) && !hasAvaIntakeFact(lead.motivation?.timeline)) {
+      missing.add('timeline');
+      questions.push({ field: 'timeline', text: 'What is the seller’s timeline?' });
+    } else {
+      missing.delete('timeline');
+    }
+    if (![lead.property?.condition, lead.condition].some((value) => typeof value === 'string' && hasAvaIntakeFact(value))) {
+      questions.push({ field: 'condition', text: 'What condition is the property in?' });
+    }
+    const priceStatus = leadReview?.askingPrice.status;
+    const hasSavedPrice = [lead.property?.askingPrice, lead.motivation?.askingPrice, lead.askingPrice].some((value) =>
+      (typeof value === 'number' || typeof value === 'string') && toNumber(String(value).replace(/[$,\s]/g, '')) > 0);
+    if (priceStatus === 'conflicting' || priceStatus === 'unverified') {
+      questions.push({ field: 'asking_price', text: 'Which saved asking price is current?' });
+    } else if (priceStatus !== 'confirmed' && !hasSavedPrice) {
+      questions.push({ field: 'asking_price', text: 'What is the seller’s asking price?' });
+    }
   }
   const [analysis] = sortNewest((state.analyzerRuns || []).filter((run) => run.leadId === leadId));
   const underwritingRecorded = [analysis?.arv ?? analysis?.analysis?.arv, analysis?.mao ?? analysis?.analysis?.mao]
@@ -62276,7 +62350,9 @@ function buildAvaLeadReview(lead, leadId, contactRestricted, records) {
     nextStep = { code: 'confirm_property', title: 'Confirm the property', detail: 'Verify the address before using property or deal evidence.' };
   } else if (contact === 'needs_review') {
     nextStep = { code: 'review_contact', title: 'Review contact records', detail: 'Verify consent and do-not-contact status before proposing outreach.' };
-  } else if (missing.length) {
+  } else if (roleStep) {
+    nextStep = roleStep;
+  } else if (missing.size || questions.length) {
     nextStep = { code: 'review_qualification', title: 'Complete qualification', detail: 'Check the saved lead and call notes for missing qualification details.' };
   } else if (!underwritingRecorded) {
     nextStep = { code: 'review_underwriting', title: 'Review underwriting', detail: 'Open the Analyzer and verify the assumptions for this lead.' };
@@ -62290,8 +62366,8 @@ function buildAvaLeadReview(lead, leadId, contactRestricted, records) {
     writeMode: 'read_only',
     evidence: {
       property: { recorded: addressRecorded },
-      contact: { status: contact },
-      qualification: { missing },
+      contact: { status: contact, role },
+      qualification: { missing: [...missing], questions },
       leadReview,
       underwriting: { recorded: underwritingRecorded, recordedAt: underwritingRecorded ? getItemTimestamp(analysis) || null : null },
     },
@@ -62364,6 +62440,10 @@ async function loadAvaConsultationEvidence(leadId) {
     if (result.ok) tasks = result.rows;
   }
   const triage = tasks.find((task) => task.id === triageId && task.taskType === 'lead_intake_triage');
+  const intakeReceipt = recordsAvailable && triage?.status === 'complete' && triage.providerWrites === 'blocked'
+    && Number.isFinite(Date.parse(triage.createdAt))
+    ? { id: triage.id, createdAt: triage.createdAt }
+    : undefined;
   const reasons = triage?.metadata?.consultationDecisions;
   const { rex, hermes } = reasons || {};
   const shared = ['contact_restricted', 'property_address_missing'];
@@ -62380,7 +62460,7 @@ async function loadAvaConsultationEvidence(leadId) {
       && task.status === 'complete' && task.providerWrites === 'blocked')
       .map(({ id, toAgent, status, summary, createdAt }) => ({ id, specialist: toAgent, status, summary, createdAt }))
     : [];
-  return { consultationDecisions, consultationRecords, recordsAvailable };
+  return { consultationDecisions, consultationRecords, recordsAvailable, intakeReceipt };
 }
 
 const HERMES_TRIAGE_REVIEW = {
@@ -62400,7 +62480,8 @@ async function recordAvaLeadTriage(lead, intake) {
   const qualification = reviewBantQualification({ bant: record.bant || record.metadata?.bant });
   const address = String(record.property?.address || '').trim();
   const hasAddress = Boolean(address && !/^unknown(?: property| address)?$/i.test(address));
-  const { blocked } = getConversationDncStatus({ runtimeLead: record, phone: record.seller?.phone });
+  const blocked = getAvaReviewContactStatus(record) === 'restricted';
+  const contactRole = resolveAvaIntakeContactRole(record);
   const score = record.score;
   const taskId = leadTriageTaskId(leadId);
   const consultationIds = [];
@@ -62451,11 +62532,12 @@ async function recordAvaLeadTriage(lead, intake) {
   if (blocked) {
     summary = 'Do not contact this lead. Review the saved contact restriction.';
   } else {
+    const qualificationStep = qualification.complete
+      ? 'Review the saved qualification and analyzer results before preparing an offer.'
+      : `Confirm missing seller qualification details: ${qualification.missing.join(', ')}.`;
     const nextStep = !hasAddress
       ? 'Confirm the property address before running the analyzer.'
-      : qualification.complete
-        ? 'Review the saved qualification and analyzer results before preparing an offer.'
-        : `Confirm missing seller qualification details: ${qualification.missing.join(', ')}.`;
+      : getAvaIntakeRoleStep(contactRole)?.detail || qualificationStep;
     summary = priority?.level === 'high' ? `Prioritize internal review. ${nextStep}` : nextStep;
     if (patternAdvice) summary += ` ${patternAdvice}`;
   }
@@ -62472,6 +62554,7 @@ async function recordAvaLeadTriage(lead, intake) {
       source: intake,
       crm: { source: 'bridge_state.leadImports', result: 'canonical_lead_found', leadId, hasAddress },
       qualification: { source: 'bant-enforcer', missing: qualification.missing },
+      contactRole,
       contactRestricted: blocked,
       consultationIds,
       consultationDecisions,
@@ -84101,7 +84184,7 @@ const server = createServer(async (request, response) => {
           loadAvaConsultationEvidence(leadId),
           consultationId === null ? loadAvaPriceObjectionReceipts(leadId) : null,
         ]);
-        const { consultationDecisions, consultationRecords, recordsAvailable } = consultationEvidence;
+        const { consultationDecisions, consultationRecords, recordsAvailable, intakeReceipt } = consultationEvidence;
         if (consultationId !== null) {
           if (!recordsAvailable) {
             json(response, 503, { ok: false, error: 'Saved consultation is temporarily unavailable.' });
@@ -84119,6 +84202,7 @@ const server = createServer(async (request, response) => {
           ...buildAvaLeadReview(exactLead, leadId, contactRestricted, reviewEvidence),
           consultationDecisions,
           consultationRecords,
+          intakeReceipt,
           priceObjectionHistory,
         } });
         return;

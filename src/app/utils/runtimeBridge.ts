@@ -3463,6 +3463,7 @@ export type AvaLeadReview = {
   leadId: string;
   reviewedAt: string;
   writeMode: 'read_only';
+  intakeReceipt?: { id: string; createdAt: string };
   consultationRecords?: AvaConsultationRecord[];
   priceObjectionHistory?: {
     status: 'available' | 'unavailable';
@@ -3495,8 +3496,15 @@ export type AvaLeadReview = {
   } | null;
   evidence: {
     property: { recorded: boolean };
-    contact: { status: 'restricted' | 'recorded' | 'needs_review' };
-    qualification: { missing: string[] };
+    contact: {
+      status: 'restricted' | 'recorded' | 'needs_review';
+      role?: {
+        status: 'recorded' | 'ambiguous' | 'unknown';
+        roles: ('seller' | 'buyer' | 'agent')[];
+        source: 'saved_relationship' | null;
+      };
+    };
+    qualification: { missing: string[]; questions?: { field: string; text: string }[] };
     underwriting: { recorded: boolean; recordedAt: string | null };
   };
   nextStep: { code: string; title: string; detail: string };

@@ -1,11 +1,14 @@
 import pg from 'pg';
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { bindMockLaneWork } from './pbk-mock-outreach.mjs';
 import { getRetentionPostgresLease } from './recording-retention-postgres.mjs';
 
 // No connection-string override: only the disposable fixture can issue this binding.
-export async function openPostgresMockOutreachLane({ binding, approvalId, now = Date.now }) {
+export async function openPostgresMockOutreachLane({ binding, approvalId, now = Date.now, readLead, leaseMs = 30_000 }) {
   const url = getRetentionPostgresLease(binding);
   if (!url || !/^fixture-[a-z0-9-]{1,64}$/.test(approvalId)) throw new Error('disposable_outreach_fixture_required');
+  if (!Number.isSafeInteger(leaseMs) || leaseMs < 1 || leaseMs > 300_000) throw new Error('invalid_job_lease');
   const pool = new pg.Pool({ connectionString: url, ssl: false, max: 1, connectionTimeoutMillis: 15_000, statement_timeout: 15_000 });
   try {
     await pool.query(`
@@ -17,6 +20,16 @@ export async function openPostgresMockOutreachLane({ binding, approvalId, now = 
       CREATE TABLE IF NOT EXISTS public.pbk_mock_outreach_stops (
         approval_id text PRIMARY KEY REFERENCES public.approvals(id),
         stopped_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS public.pbk_mock_outreach_jobs (
+        order_id text PRIMARY KEY,
+        approval_id text NOT NULL REFERENCES public.approvals(id),
+        request jsonb NOT NULL,
+        status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','leased','completed','blocked')),
+        lease_token text,
+        lease_until timestamptz,
+        result jsonb,
+        created_at timestamptz NOT NULL DEFAULT now()
       );
     `);
   } catch (error) {
@@ -47,16 +60,14 @@ export async function openPostgresMockOutreachLane({ binding, approvalId, now = 
     }
   }
 
-  let close;
-  return Object.freeze({
-    close: () => close ??= pool.end(),
-    stop: () => withApprovedLane(async (client) => {
-      await client.query('INSERT INTO public.pbk_mock_outreach_stops (approval_id) VALUES ($1) ON CONFLICT DO NOTHING', [approvalId]);
-    }),
-    dispatch: (request) => withApprovedLane(async (client, grant) => {
+  async function assertOpen(client) {
       if ((await client.query('SELECT 1 FROM public.pbk_mock_outreach_stops WHERE approval_id = $1', [approvalId])).rowCount) {
         throw new Error('lane_stopped');
       }
+  }
+
+  async function dispatchInTransaction(client, grant, request) {
+      await assertOpen(client);
       const { orderId, channel, fingerprint } = bindMockLaneWork({ grant, laneId: approvalId, request, at: now() });
       const { rows: [existing] } = await client.query('SELECT approval_id, receipt FROM public.pbk_mock_outreach_receipts WHERE order_id = $1', [orderId]);
       if (existing) {
@@ -72,6 +83,75 @@ export async function openPostgresMockOutreachLane({ binding, approvalId, now = 
         VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [orderId, approvalId, receipt]);
       if (!inserted.rowCount) throw new Error('work_order_mismatch');
       return { receipt, replayed: false };
+  }
+
+  async function claimNext() {
+    const ts = now();
+    const { rows: [job] } = await pool.query(`WITH candidate AS (
+      SELECT order_id FROM public.pbk_mock_outreach_jobs WHERE approval_id = $1 AND
+        (status = 'queued' OR (status = 'leased' AND lease_until <= $2))
+      ORDER BY created_at, order_id LIMIT 1 FOR UPDATE SKIP LOCKED
+    ) UPDATE public.pbk_mock_outreach_jobs AS job
+      SET status = 'leased', lease_token = $3, lease_until = $4
+      FROM candidate WHERE job.order_id = candidate.order_id
+      RETURNING job.order_id AS "orderId", job.lease_token AS token`,
+    [approvalId, new Date(ts), randomUUID(), new Date(ts + leaseMs)]);
+    return job ?? null;
+  }
+
+  const blockedReasons = new Set(['lane_stopped', 'outside_lane_scope', 'outside_lane_hours', 'lane_inactive',
+    'lane_budget_exhausted', 'exact_fixture_lead_required', 'synthetic_target_required', 'unsupported_fixture_outreach',
+    'recipient_mismatch', 'missing_channel_consent', 'dnc_block', 'tcpa_consent_missing', 'outside_calling_hours',
+    'safety_review_required', 'work_order_mismatch']);
+
+  function processClaim(claim) {
+    return withApprovedLane(async (client, grant) => {
+      const { rows: [job] } = await client.query(`SELECT request, lease_until FROM public.pbk_mock_outreach_jobs
+        WHERE approval_id = $1 AND order_id = $2 AND status = 'leased' AND lease_token = $3 FOR UPDATE`,
+      [approvalId, claim?.orderId, claim?.token]);
+      if (!job || Date.parse(job.lease_until) <= now()) throw new Error('job_lease_lost');
+      let result;
+      try {
+        await assertOpen(client);
+        const lead = await readLead(job.request.leadId);
+        if (Date.parse(job.lease_until) <= now()) throw new Error('job_lease_lost');
+        const { receipt } = await dispatchInTransaction(client, grant, { ...job.request, leads: lead ? [lead] : [] });
+        result = { status: 'completed', receipt };
+      } catch (error) {
+        if (!blockedReasons.has(error.message)) throw error;
+        result = { status: 'blocked', reason: error.message };
+      }
+      // The mock receipt and completion commit together. A failed transaction leaves neither.
+      await client.query(`UPDATE public.pbk_mock_outreach_jobs SET status = $1, result = $2,
+        lease_token = NULL, lease_until = NULL WHERE order_id = $3`, [result.status, result, claim.orderId]);
+      return result;
+    });
+  }
+
+  let close;
+  return Object.freeze({
+    close: () => close ??= pool.end(),
+    stop: () => withApprovedLane(async (client) => {
+      await client.query('INSERT INTO public.pbk_mock_outreach_stops (approval_id) VALUES ($1) ON CONFLICT DO NOTHING', [approvalId]);
     }),
+    dispatch: (request) => withApprovedLane((client, grant) => dispatchInTransaction(client, grant, request)),
+    enqueue: ({ orderId, leadId, senderId, command }) => withApprovedLane(async (client) => {
+      await assertOpen(client);
+      if (![orderId, leadId, senderId].every(id => typeof id === 'string' && /^fixture-[a-z0-9-]{1,64}$/.test(id)) ||
+          typeof command !== 'string' || !command.trim() || command.length > 400) throw new Error('invalid_fixture_job');
+      const request = { orderId, leadId, senderId, command };
+      const inserted = await client.query(`INSERT INTO public.pbk_mock_outreach_jobs (order_id, approval_id, request)
+        VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [orderId, approvalId, request]);
+      if (inserted.rowCount) return;
+      const { rows: [current] } = await client.query('SELECT approval_id, request FROM public.pbk_mock_outreach_jobs WHERE order_id = $1', [orderId]);
+      if (current?.approval_id !== approvalId || !isDeepStrictEqual(current.request, request)) throw new Error('work_order_mismatch');
+    }),
+    claimNext,
+    processClaim,
+    runNext: async () => {
+      if (typeof readLead !== 'function') throw new Error('fixture_lead_reader_required');
+      const claim = await claimNext();
+      return claim ? processClaim(claim) : null;
+    },
   });
 }

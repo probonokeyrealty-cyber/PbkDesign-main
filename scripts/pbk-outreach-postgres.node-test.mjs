@@ -58,6 +58,10 @@ test('the actual PBK approval gates durable mock outreach, including restart and
       payload: { mockOutreachLane: { ...grant, laneId: 'fixture-unrelated' } } });
     await post('/api/approvals/fixture-unrelated/approve', { actor: 'Fixture operator' });
     await assert.rejects((await open('fixture-unrelated')).dispatch(request('call')), /lane_approval_required/);
+    const workerApproval = 'fixture-worker-lane';
+    await post('/api/approvals', { id: workerApproval, type: 'mock-outreach-lane', source: 'outreach-lane-fixture',
+      payload: { mockOutreachLane: { ...grant, laneId: workerApproval, maxActions: 10 } } });
+    await post(`/api/approvals/${workerApproval}/approve`, { actor: 'Fixture operator' });
     await bridge.stop();
     bridge = null;
 
@@ -85,6 +89,56 @@ test('the actual PBK approval gates durable mock outreach, including restart and
     const receipts = await pool.query('SELECT receipt FROM public.pbk_mock_outreach_receipts ORDER BY order_id');
     assert.equal(receipts.rowCount, 3);
     assert.deepEqual(receipts.rows.map(({ receipt }) => receipt.channel).sort(), ['call', 'email', 'sms']);
+
+    let at = Date.parse('2026-12-02T13:00:00Z');
+    let currentLead = lead;
+    const openWorker = async () => {
+      const worker = await openPostgresMockOutreachLane({ binding, approvalId: workerApproval, now: () => at,
+        readLead: async () => currentLead, leaseMs: 1_000 });
+      runners.push(worker);
+      return worker;
+    };
+    const worker = await openWorker();
+    assert.equal(await worker.runNext(), null);
+    const queued = request('call', 'fixture-worker-call');
+    await worker.enqueue(queued);
+    await worker.enqueue(queued);
+    await assert.rejects(worker.enqueue({ ...queued, command: command.sms }), /work_order_mismatch/);
+    const abandoned = await worker.claimNext();
+    assert.equal(abandoned.orderId, queued.orderId);
+    await worker.close();
+    const restartedWorker = await openWorker();
+    assert.equal(await restartedWorker.runNext(), null, 'a claimed job is not reclaimed early');
+    at += 1_100;
+    const parallelWorker = await openWorker();
+    await assert.rejects(parallelWorker.processClaim(abandoned), /job_lease_lost/);
+    const results = await Promise.all([restartedWorker.runNext(), parallelWorker.runNext()]);
+    assert.equal(results.filter(Boolean).length, 1);
+    assert.equal(results.find(Boolean).status, 'completed');
+
+    const interrupted = request('email', 'fixture-worker-rollback');
+    await restartedWorker.enqueue(interrupted);
+    const interruptedClaim = await restartedWorker.claimNext();
+    await pool.query(`CREATE FUNCTION public.pbk_mock_fail_completion() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'fixture_completion_failure'; END; $$;
+      CREATE TRIGGER pbk_mock_fail_completion BEFORE UPDATE ON public.pbk_mock_outreach_jobs
+      FOR EACH ROW WHEN (NEW.status = 'completed' AND NEW.order_id = 'fixture-worker-rollback')
+      EXECUTE FUNCTION public.pbk_mock_fail_completion();`);
+    await assert.rejects(restartedWorker.processClaim(interruptedClaim), /fixture_completion_failure/);
+    assert.equal((await pool.query('SELECT 1 FROM public.pbk_mock_outreach_receipts WHERE order_id=$1', [interrupted.orderId])).rowCount, 0);
+    await pool.query('DROP TRIGGER pbk_mock_fail_completion ON public.pbk_mock_outreach_jobs');
+    at += 1_100;
+    assert.equal((await parallelWorker.runNext()).receipt.orderId, interrupted.orderId);
+
+    await restartedWorker.enqueue(request('sms', 'fixture-worker-sms'));
+    currentLead = { ...lead, optedOut: { sms: true } };
+    assert.equal((await parallelWorker.runNext()).reason, 'dnc_block');
+    await restartedWorker.enqueue(request('email', 'fixture-worker-email'));
+    await parallelWorker.stop();
+    assert.equal((await restartedWorker.runNext()).reason, 'lane_stopped');
+    assert.equal(await restartedWorker.runNext(), null);
+    const workerReceipts = await pool.query('SELECT order_id FROM public.pbk_mock_outreach_receipts WHERE approval_id=$1 ORDER BY order_id', [workerApproval]);
+    assert.deepEqual(workerReceipts.rows, [{ order_id: queued.orderId }, { order_id: interrupted.orderId }]);
   } finally {
     await bridge?.stop();
     await Promise.all(runners.map(runner => runner.close()));

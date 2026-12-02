@@ -30,7 +30,7 @@ export async function readHighLevelLeadTasks(leadId, {
     return { ...base, status: 'not_configured' };
   }
   const contactId = Object.hasOwn(contacts, leadId) ? contacts[leadId] : null;
-  if (!validId(contactId) || !validId(opportunityLink?.opportunityId) ||
+  if (!validId(contactId) || opportunityLink?.leadId !== leadId || !validId(opportunityLink.opportunityId) ||
       !validId(opportunityLink.pipelineId) || opportunityLink.locationId !== locationId) {
     return { ...base, status: 'unmatched' };
   }

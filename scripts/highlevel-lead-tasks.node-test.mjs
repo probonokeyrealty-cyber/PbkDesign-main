@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readHighLevelLeadTasks } from './highlevel-lead-tasks.mjs';
 
 const opportunityLink = {
-  opportunityId: 'property-one', pipelineId: 'seller-pipeline', locationId: 'staff-location',
+  leadId: 'lead-one', opportunityId: 'property-one', pipelineId: 'seller-pipeline', locationId: 'staff-location',
 };
 const options = {
   token: 'fixture',
@@ -37,9 +37,21 @@ test('two opportunities on the same contact only see their own open tasks', asyn
     { id: 'later', title: 'Later', dueAt: null, assigned: false },
   ]);
   const second = await readHighLevelLeadTasks('lead-two', {
-    ...options, opportunityLink: { ...opportunityLink, opportunityId: 'property-two' }, fetchTasks,
+    ...options, opportunityLink: { ...opportunityLink, leadId: 'lead-two', opportunityId: 'property-two' }, fetchTasks,
   });
   assert.deepEqual(second.tasks.map((task) => task.id), ['other-property']);
+});
+
+test('a link saved for a different lead never sends a provider read', async () => {
+  let reads = 0;
+  const result = await readHighLevelLeadTasks('lead-one', {
+    ...options,
+    opportunityLink: { ...opportunityLink, leadId: 'lead-two', opportunityId: 'property-two' },
+    async readOpportunity(id) { reads++; return options.readOpportunity(id); },
+    async fetchTasks() { reads++; return Response.json({ tasks: [] }); },
+  });
+  assert.equal(result.status, 'unmatched');
+  assert.equal(reads, 0);
 });
 
 test('unmatched and misconfigured leads never request provider data', async () => {

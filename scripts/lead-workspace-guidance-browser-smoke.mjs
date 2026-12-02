@@ -58,11 +58,11 @@ async function verify(browserType, width) {
     if (!/^\/(?:api(?:\/|$)|\.netlify\/functions\/|state$|status$|health$|events$|invoke$|metrics$)/.test(path)) return route.continue();
     if (path === '/api/property-data/attom-preview') lookups.push(path);
     if (path === '/api/state/stream/session') return route.fulfill({ json: { ok: false } });
-    if (path === leadApiPath && request.method() === 'PATCH' && Object.hasOwn(request.postDataJSON(), 'relationship')) {
+    if (path === leadApiPath && request.method() === 'PATCH' && Object.hasOwn(request.postDataJSON(), 'leadRelationship')) {
       const body = request.postDataJSON();
       profileWrites.push(body);
-      relationship = body.relationship;
-      return route.fulfill({ json: { ok: true, lead: lead() } });
+      relationship = body.leadRelationship;
+      return route.fulfill({ json: { ok: true, leadId, relationship } });
     }
     if (ghlPipeline && path === leadApiPath && request.method() === 'PATCH') {
       const body = request.postDataJSON();
@@ -253,16 +253,16 @@ async function verify(browserType, width) {
       await review.screenshot({ path: `.pbk-local/ava-contact-role-${browserType.name()}-${width}.png` });
     }
     await editRelationship.press('Enter');
-    const relationshipEditor = page.getByRole('dialog', { name: 'Edit complete seller profile' });
+    const relationshipEditor = page.getByRole('dialog', { name: 'Edit contact relationship' });
     const relationshipField = relationshipEditor.getByLabel('Relationship', { exact: true });
     await expect(relationshipField).toBeFocused();
     await expect(relationshipField).toHaveValue('owner / agent');
     await relationshipField.fill('agent');
     assert.equal(profileWrites.length, 0, 'Opening and editing the profile does not save it');
-    await relationshipEditor.getByRole('button', { name: 'Save seller profile', exact: true }).click();
+    await relationshipEditor.getByRole('button', { name: 'Save relationship', exact: true }).click();
     await expect(relationshipEditor).toHaveCount(0);
     assert.equal(profileWrites.length, 1);
-    assert.equal(profileWrites[0].seller.relationshipToProperty, 'agent');
+    assert.deepEqual(profileWrites[0], { leadRelationship: 'agent' });
     await expect(page.locator('.pbk-lead-portal-overview').getByText('Agent', { exact: true })).toBeVisible();
     await review.getByRole('button', { name: 'Run read-only review', exact: true }).click();
     await expect(review).toHaveCount(1);

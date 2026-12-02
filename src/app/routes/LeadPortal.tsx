@@ -94,30 +94,17 @@ type FieldProps = {
   value: string;
   type?: 'text' | 'email' | 'number';
   multiline?: boolean;
-  inputId?: string;
   onChange: (value: string) => void;
 };
 
-function PortalField({
-  label,
-  value,
-  type = 'text',
-  multiline = false,
-  inputId,
-  onChange,
-}: FieldProps) {
+function PortalField({ label, value, type = 'text', multiline = false, onChange }: FieldProps) {
   return (
     <label className={multiline ? 'wide' : ''}>
       <span>{label}</span>
       {multiline ? (
         <textarea value={value} onChange={(event) => onChange(event.target.value)} rows={4} />
       ) : (
-        <input
-          id={inputId}
-          type={type}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-        />
+        <input type={type} value={value} onChange={(event) => onChange(event.target.value)} />
       )}
     </label>
   );
@@ -206,7 +193,7 @@ export function LeadPortal() {
   const [error, setError] = useState('');
   const [timelineError, setTimelineError] = useState('');
   const [editOpen, setEditOpen] = useState(false);
-  const focusRelationshipOnEdit = useRef(false);
+  const [editingRelationship, setEditingRelationship] = useState(false);
   const [draft, setDraft] = useState<LeadPortalDraft | null>(null);
   const [draftLeadId, setDraftLeadId] = useState('');
   const [noteOpen, setNoteOpen] = useState(false);
@@ -431,6 +418,7 @@ export function LeadPortal() {
 
   const startEdit = () => {
     if (!lead) return;
+    setEditingRelationship(false);
     setDraft(createLeadPortalDraft(lead));
     setDraftLeadId(lead.id || leadId);
     setEditOpen(true);
@@ -441,6 +429,7 @@ export function LeadPortal() {
     const requestKey = `${leadId}:${lead.id || leadId}`;
     if (editRequestHandled.current === requestKey) return;
     editRequestHandled.current = requestKey;
+    setEditingRelationship(false);
     setDraft(createLeadPortalDraft(lead));
     setDraftLeadId(lead.id || leadId);
     setEditOpen(true);
@@ -466,27 +455,35 @@ export function LeadPortal() {
       });
       return;
     }
-    if (!draft.name.trim()) {
+    if (!editingRelationship && !draft.name.trim()) {
       showUiToast({ tone: 'error', title: 'Seller name is required' });
       return;
     }
     const actionLeadId = draftLeadId;
     const actionToken = beginAction('save');
     try {
-      const response = await patchLeadRequest(actionLeadId, buildLeadPortalPatch(draft));
+      const response = await patchLeadRequest(
+        actionLeadId,
+        editingRelationship ? { leadRelationship: draft.relationship } : buildLeadPortalPatch(draft)
+      );
       if (response.ok === false) {
         throw new Error(String(response.error || 'The bridge rejected the profile update.'));
       }
+      if (editingRelationship && (response.ok !== true || response.leadId !== actionLeadId)) {
+        throw new Error('The bridge did not confirm the saved contact relationship.');
+      }
       if (currentLeadIdRef.current === actionLeadId) {
-        setLeadPayload({ ...leadPayload, lead: unwrapLead(response) });
+        if (!editingRelationship) setLeadPayload({ ...leadPayload, lead: unwrapLead(response) });
         setEditOpen(false);
         setDraft(null);
         setDraftLeadId('');
       }
       showUiToast({
         tone: 'success',
-        title: 'Seller profile updated',
-        desc: 'Ava, Rex, approvals, analyzer, and contracts now read the same bridge record.',
+        title: editingRelationship ? 'Contact relationship saved' : 'Seller profile updated',
+        desc: editingRelationship
+          ? 'Run Ava’s review again to see the updated relationship.'
+          : 'Ava, Rex, approvals, analyzer, and contracts now read the same bridge record.',
       });
       if (currentLeadIdRef.current === actionLeadId) await loadPortal();
     } catch (nextError) {
@@ -949,8 +946,8 @@ export function LeadPortal() {
               analyzerLink={analyzerLink}
               onJumpToSection={jumpToSection}
               onEditRelationship={() => {
-                focusRelationshipOnEdit.current = true;
                 startEdit();
+                setEditingRelationship(true);
               }}
               pipelineStages={ghlPipeline?.stages.filter(
                 (stage) => stage.id !== ghlPipeline.currentStageId
@@ -1009,25 +1006,27 @@ export function LeadPortal() {
       </details>
 
       <Dialog open={editOpen} onOpenChange={setEditOpen}>
-        <DialogContent
-          className="pbk-lead-portal-edit"
-          onOpenAutoFocus={(event) => {
-            if (!focusRelationshipOnEdit.current) return;
-            focusRelationshipOnEdit.current = false;
-            const field = document.getElementById('lead-edit-relationship');
-            if (!field) return;
-            event.preventDefault();
-            field.focus();
-          }}
-        >
+        <DialogContent className="pbk-lead-portal-edit">
           <DialogHeader>
-            <DialogTitle>Edit complete seller profile</DialogTitle>
+            <DialogTitle>
+              {editingRelationship ? 'Edit contact relationship' : 'Edit complete seller profile'}
+            </DialogTitle>
             <DialogDescription>
-              This PATCH updates the shared bridge record used by Ava, Rex, approvals, analyzer,
-              calls, and contracts.
+              {editingRelationship
+                ? 'Record how this contact is related to the property.'
+                : 'Update the shared seller profile used by Ava, Rex, approvals, Analyzer, calls, and contracts.'}
             </DialogDescription>
           </DialogHeader>
-          {draft && (
+          {draft && editingRelationship && (
+            <div className="pbk-lead-portal-edit-grid">
+              <PortalField
+                label="Relationship"
+                value={draft.relationship}
+                onChange={(value) => updateDraft('relationship', value)}
+              />
+            </div>
+          )}
+          {draft && !editingRelationship && (
             <div className="pbk-lead-portal-edit-grid">
               <PortalField
                 label="Seller name"
@@ -1062,7 +1061,6 @@ export function LeadPortal() {
                 onChange={(value) => updateDraft('bestTimeToCall', value)}
               />
               <PortalField
-                inputId="lead-edit-relationship"
                 label="Relationship"
                 value={draft.relationship}
                 onChange={(value) => updateDraft('relationship', value)}
@@ -1284,7 +1282,7 @@ export function LeadPortal() {
               />
             </div>
           )}
-          {editOpen && draft && draftLeadId === leadId && (
+          {editOpen && draft && draftLeadId === leadId && !editingRelationship && (
             <LeadEvidenceConfirmation
               key={draftLeadId}
               leadId={draftLeadId}
@@ -1306,7 +1304,7 @@ export function LeadPortal() {
               disabled={pendingAction === 'save'}
             >
               {pendingAction === 'save' ? <Loader2 className="animate-spin" /> : <Save />}
-              Save seller profile
+              {editingRelationship ? 'Save relationship' : 'Save seller profile'}
             </button>
           </DialogFooter>
           <PbkDataSource

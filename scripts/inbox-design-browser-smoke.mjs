@@ -37,6 +37,10 @@ async function verify(engine, viewport, device = {}) {
     const context = await browser.newContext({ ...device, viewport, serviceWorkers: 'block' });
     const page = await context.newPage();
     await context.routeWebSocket('**/*', (socket) => socket.close());
+    if (!hosted && viewport.width === 320) {
+      // Local HTTP deployments do not have native SubtleCrypto.
+      await context.addInitScript(() => Object.defineProperty(window.crypto, 'subtle', { value: undefined }));
+    }
     await context.addInitScript(() => {
       window.__qaComposeWrites = [];
       const setItem = Storage.prototype.setItem;

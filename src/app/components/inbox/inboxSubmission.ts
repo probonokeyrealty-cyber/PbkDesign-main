@@ -1,3 +1,4 @@
+import { Sha256 } from '@aws-crypto/sha256-js';
 import { useEffect, useState } from 'react';
 
 const holdPrefix = 'pbk:inbox-submission:v1:';
@@ -9,10 +10,17 @@ export function useInboxSubmission(key: string) {
     let current = true;
     void (async () => {
       try {
-        const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
-        const value = Array.from(new Uint8Array(bytes), (byte) =>
-          byte.toString(16).padStart(2, '0')
-        ).join('');
+        const input = new TextEncoder().encode(key);
+        let bytes: Uint8Array;
+        if (globalThis.crypto?.subtle) {
+          bytes = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', input));
+        } else {
+          // The local HTTP shell cannot use SubtleCrypto but must retain the same fingerprint.
+          const hash = new Sha256();
+          hash.update(input);
+          bytes = hash.digestSync();
+        }
+        const value = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
         if (current) setDigest({ key, value });
       } catch {
         if (current) setDigest({ key, value: '' });

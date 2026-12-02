@@ -82,3 +82,26 @@ tests run with provider/database credentials removed and a loopback-only
 network guard. No live data is used for reproduction.
 The transport is simulated: these tests do not certify native WebSocket
 performance, reproduce an out-of-memory crash, or prove historical causation.
+
+## CI Diagnostic Follow-up
+
+At `27cf5909`, Founder Verify passed, including the full 96-suite unit run
+(2,673 passed, 13 skipped). Release Qualification passed all 12 new stream
+lifecycle cases but failed its existing saved-lead handoff browser check:
+mobile WebKit timed out waiting for the seller-profile Save button to become
+actionable. Both Chromium sizes had passed. The unchanged WebKit fixture then
+passed locally with its existing trace mode enabled, so the CI timeout's cause
+is not established and no seller-profile product fix is claimed.
+
+The follow-up enables that existing trace mode in the qualification step using
+an isolated runner-temp directory. Only when that step fails, CI retains its
+synthetic screenshots and Playwright traces for one day. Upload paths exclude
+browser profiles, Vite caches, local draft backups and all other files. There
+are no real leads or provider credentials in this browser fixture. The artifact
+action is pinned to the verified `actions/upload-artifact` v7 commit.
+
+The new workflow contract test failed before this wiring, then all 97 tests in
+`release-qualification-ci.test.mjs` passed after it. The browser commands,
+assertions, action deadlines, job deadline and fail-closed qualification reader
+are unchanged. This is evidence collection, not a suppressed failure or proof
+that the intermittent timeout is fixed.

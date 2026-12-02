@@ -3,7 +3,71 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { runAvaMissionController } from './ava-mission-controller.mjs';
+import { formatAvaIntelligenceCoverage, runAvaMissionController } from './ava-mission-controller.mjs';
+
+assert.equal(formatAvaIntelligenceCoverage({ used: 0, total: 10 }), 'PBK intelligence coverage: 0 of 10 layers used.');
+assert.match(formatAvaIntelligenceCoverage({}), /unavailable/);
+
+const sameAddress = '1 Example Lane';
+const exactRequest = {
+  text: 'Review the selected lead.',
+  leadId: 'fixture-exact',
+  state: { leadImports: [
+    { id: 'fixture-wrong', leadName: 'WRONG_FIXTURE', address: sameAddress },
+    { id: 'fixture-alias', leadId: 'fixture-exact', leadName: 'EXACT_FIXTURE', address: sameAddress },
+  ] },
+  assistantPlan: { action: 'tool_plan', toolPlan: { toolName: 'analyzeDeal', params: { address: sameAddress } } },
+};
+const exact = await runAvaMissionController(exactRequest);
+assert.match(JSON.stringify(exact.orchestration), /EXACT_FIXTURE/);
+assert.doesNotMatch(JSON.stringify(exact.orchestration), /WRONG_FIXTURE/);
+assert.equal(exact.mission.status, 'pending_execution');
+assert.equal(exact.mission.currentStep, 'execute');
+for (const request of [
+  { ...exactRequest, leadId: 'fixture-missing' },
+  { ...exactRequest, state: { leadImports: [
+    ...exactRequest.state.leadImports, { id: 'fixture-exact', leadName: 'DUPLICATE_FIXTURE' },
+  ] } },
+  { ...exactRequest, assistantPlan: { action: 'tool_plan', toolPlan: {
+    toolName: 'analyzeDeal', params: { address: sameAddress, lead_id: 'fixture-wrong' },
+  } } },
+]) {
+  const unresolved = await runAvaMissionController(request);
+  assert.equal(unresolved.controlEnvelope.authorizesExecution, false);
+  assert.equal(unresolved.controlEnvelope.decision, 'blocked');
+  assert.equal(unresolved.mission.leadId, '');
+  assert.notEqual(unresolved.mission.currentStep, 'complete');
+  assert.doesNotMatch(JSON.stringify(unresolved.orchestration), /WRONG_FIXTURE|EXACT_FIXTURE|DUPLICATE_FIXTURE/);
+}
+const alias = await runAvaMissionController({ ...exactRequest, leadId: 'fixture-alias' });
+assert.equal(alias.controlEnvelope.leadId, 'fixture-exact');
+for (const [action, toolResult, status, step] of [
+  ['mission_intake', null, 'planning', 'plan'],
+  ['tool_plan', { ok: false, result: 'analysis_failed' }, 'needs_review', 'review'],
+  ['tool_plan', { ok: true, result: 'queued' }, 'pending_execution', 'execute'],
+  ['tool_plan', { ok: true, result: 'queued_for_worker' }, 'pending_execution', 'execute'],
+  ['tool_plan', { ok: false, result: 'provider_delivery_unknown' }, 'needs_reconciliation', 'reconcile'],
+]) {
+  const response = await runAvaMissionController({
+    ...exactRequest, assistantPlan: { ...exactRequest.assistantPlan, action }, toolResult,
+  });
+  assert.equal(response.mission.status, status);
+  assert.equal(response.mission.currentStep, step);
+  assert.notEqual(response.mission.steps.find(({ id }) => id === 'execute').status, 'completed');
+}
+
+const savedReview = {
+  text: 'Review this saved lead.', leadId: 'fixture-exact', state: {},
+  assistantIntent: { intent: 'saved_lead_review' },
+  assistantPlan: { action: 'tool_plan', toolPlan: { toolName: 'getSavedLeadReview', params: { leadId: 'fixture-exact' } } },
+};
+assert.equal((await runAvaMissionController(savedReview)).controlEnvelope.authorizesExecution, true);
+assert.equal((await runAvaMissionController({
+  ...savedReview, toolResult: { ok: true, result: 'ava_lead_review_summary', leadId: 'fixture-wrong' },
+})).mission.status, 'blocked');
+assert.equal((await runAvaMissionController({
+  ...savedReview, toolResult: { ok: true, result: 'ava_lead_review_summary', leadId: 'fixture-exact' },
+})).mission.status, 'completed');
 
 const mission = await runAvaMissionController({
   sessionId: 'ava_chat_controller_smoke',
@@ -190,7 +254,7 @@ assert.match(
 );
 assert(
   controlEnvelopeSource.indexOf('} else if (guardBlocked)') <
-    controlEnvelopeSource.indexOf('providerWrite ||'),
+    controlEnvelopeSource.indexOf('    providerWrite ||'),
   'Guard blocked/handoff must take precedence over approval-required provider-write routing.'
 );
 const intakeOffset = internalHandlerSource.indexOf("initialMissionController = await requestTiming.measure('controller_intake'");

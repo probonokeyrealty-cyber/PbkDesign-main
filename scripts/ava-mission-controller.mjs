@@ -16,23 +16,44 @@ function lower(value = '') {
   return cleanString(value).toLowerCase();
 }
 
-function pickLead(state = {}, leadId = '', toolParams = {}) {
-  const candidates = Array.isArray(state.leadImports) ? state.leadImports : [];
-  const cleanLeadId = cleanString(leadId || toolParams.leadId || toolParams.lead_id);
+export function resolveAvaLeadContext(leads, leadId = '', toolParams = {}) {
+  const candidates = Array.isArray(leads) ? leads.filter(Boolean) : [];
+  const ids = [...new Set([leadId, toolParams.leadId, toolParams.lead_id].map(cleanString).filter(Boolean))];
+  if (ids.length) {
+    const matches = ids.map(id => candidates.filter(lead =>
+      [lead.id, lead.leadId, lead.lead_id].map(cleanString).includes(id)));
+    if (matches.some(group => group.length > 1)) return { lead: null, status: 'ambiguous_id' };
+    if (matches.some(group => !group.length)) return { lead: null, status: 'missing_id' };
+    if (matches.some(([lead]) => lead !== matches[0][0])) return { lead: null, status: 'conflicting_ids' };
+    return { lead: matches[0][0], status: 'exact_id' };
+  }
   const address = lower(toolParams.address || toolParams.propertyAddress);
   const query = lower(toolParams.query);
-  return (
-    candidates.find((lead) => {
-      const ids = [lead.id, lead.leadId, lead.lead_id].map(cleanString).filter(Boolean);
-      if (cleanLeadId && ids.includes(cleanLeadId)) return true;
+  if (!address && !query) return { lead: null, status: 'not_requested' };
+  const matches = candidates.filter((lead) => {
       const haystack = lower(
         [lead.leadName, lead.name, lead.sellerName, lead.address, lead.phone, lead.email]
           .filter(Boolean)
           .join(' ')
       );
       return Boolean((address && haystack.includes(address)) || (query && haystack.includes(query)));
-    }) || null
-  );
+  });
+  return matches.length === 1
+    ? { lead: matches[0], status: 'query_match' }
+    : { lead: null, status: matches.length ? 'ambiguous_query' : 'no_query_match' };
+}
+
+const LEAD_CONTEXT_ERRORS = {
+  missing_id: 'I could not find the selected lead. Reopen the exact lead and try again.',
+  ambiguous_id: 'More than one record uses that lead ID. No action was taken.',
+  conflicting_ids: 'The selected lead and the requested lead do not agree. Choose the exact record before continuing.',
+};
+
+export function formatAvaIntelligenceCoverage(coverage) {
+  const { used, total } = coverage || {};
+  return Number.isInteger(used) && Number.isInteger(total) && used >= 0 && total > 0 && used <= total
+    ? `PBK intelligence coverage: ${used} of ${total} layers used.`
+    : 'PBK intelligence coverage is unavailable for this check.';
 }
 
 function inferActionType(toolName = '', assistantPlan = {}) {
@@ -42,21 +63,35 @@ function inferActionType(toolName = '', assistantPlan = {}) {
   return '';
 }
 
-function inferMissionStatus({ assistantPlan = {}, toolResult = null, orchestration = {} }) {
+function inferMissionStatus({ assistantPlan = {}, toolResult = null, orchestration = {}, leadError, providerWrite }) {
   const action = lower(assistantPlan.action);
   const result = lower(toolResult?.result || toolResult?.outcome || toolResult?.status);
   const decision = lower(orchestration.actionDecision?.decision);
-  const completedApprovalRead = assistantPlan.toolPlan?.toolName === 'getApprovals'
-    && assistantPlan.toolPlan.providerWrite === false && assistantPlan.toolPlan.approvalRequired !== true
-    && toolResult?.ok === true && toolResult.approvalRequired !== true && result === 'approval_summary';
+  if (leadError || decision === 'blocked' || orchestration.guard?.blocked === true ||
+      ['blocked', 'handoff'].includes(lower(orchestration.guard?.result))) return 'blocked';
   if (action === 'mission_intake') return 'planning';
-  if (action === 'approval_required' || (!completedApprovalRead && result.includes('approval')) || result.includes('queued')) {
+  if (action === 'lead_confirmation_required') return 'needs_input';
+  if (toolResult?.reconciliationRequired === true ||
+      ['provider_delivery_unknown', 'reconciliation_required', 'dispatch_outcome_unknown'].includes(result)) {
+    return 'needs_reconciliation';
+  }
+  if (toolResult?.ok === false) return 'needs_review';
+  if (toolResult?.approvalRequired === true ||
+      ['approval_required', 'queued_for_approval', 'waiting_on_approval', 'approval_pending'].includes(result) ||
+      (!toolResult && (action === 'approval_required' || providerWrite || assistantPlan.toolPlan?.approvalRequired === true))) {
     return 'waiting_on_approval';
   }
-  if (decision === 'blocked' || orchestration.guard?.result === 'blocked') return 'blocked';
-  if (toolResult?.ok === false) return 'needs_review';
+  // A provider attempt or accepted request is not a matched delivery receipt.
+  if (providerWrite || /^(queued|pending|accepted|processing|scheduled|running|in_progress|dispatching)(_|$)/.test(result) ||
+      (assistantPlan.toolPlan?.toolName && toolResult?.ok !== true)) return 'pending_execution';
   return 'completed';
 }
+
+const CURRENT_STEP = {
+  planning: 'plan', needs_input: 'understand', waiting_on_approval: 'execute',
+  pending_execution: 'execute', needs_review: 'review', needs_reconciliation: 'reconcile',
+  blocked: 'review', completed: 'complete',
+};
 
 function stableHash(value = '') {
   let hash = 0;
@@ -87,6 +122,8 @@ function buildAvaControlEnvelope({
   status = '',
   orchestration = {},
   controllerStage = 'final',
+  leadError = '',
+  resolvedLeadId = '',
 }) {
   const guardResult = lower(orchestration.guard?.result);
   const guardBlocked = orchestration.guard?.blocked === true || guardResult === 'blocked' || guardResult === 'handoff';
@@ -102,6 +139,9 @@ function buildAvaControlEnvelope({
   } else if (guardBlocked) {
     decision = 'blocked';
     reason = actionDecision.reason || orchestration.guard?.reasons?.[0] || 'Ava blocked this step for safety.';
+  } else if (leadError) {
+    decision = 'blocked';
+    reason = leadError;
   } else if (orchestratorDecision === 'blocked') {
     decision = 'blocked';
     reason = actionDecision.reason || 'Ava blocked this step for safety.';
@@ -131,6 +171,7 @@ function buildAvaControlEnvelope({
     input.text || '',
     assistantPlan.action || '',
     toolName,
+    resolvedLeadId,
     paramsFingerprint,
     decision,
   ].join('|');
@@ -141,7 +182,8 @@ function buildAvaControlEnvelope({
     controllerStage,
     source: input.source || 'ava-assistant-chat',
     sessionId: input.sessionId || '',
-    leadId: input.leadId || '',
+    leadId: resolvedLeadId,
+    leadContextBlocked: Boolean(leadError),
     intent: input.assistantIntent?.intent || assistantPlan.usedIntent || '',
     action: assistantPlan.action || 'answered',
     decision,
@@ -159,11 +201,9 @@ function buildAvaControlEnvelope({
   };
 }
 
-function buildMissionSteps({ text, assistantPlan = {}, toolResult = null, orchestration = {} }) {
+function buildMissionSteps({ text, assistantPlan = {}, toolResult = null, orchestration = {}, status }) {
   const toolName = cleanString(assistantPlan.toolPlan?.toolName);
-  const executionStatus = toolResult?.ok === false ? 'needs_review' : 'completed';
-  const approvalStatus =
-    assistantPlan.action === 'approval_required' ? 'waiting_on_approval' : executionStatus;
+  const executionStatus = ['planning', 'needs_input'].includes(status) ? 'not_started' : status;
   return [
     {
       id: 'understand',
@@ -180,13 +220,13 @@ function buildMissionSteps({ text, assistantPlan = {}, toolResult = null, orches
     {
       id: 'plan',
       label: toolName ? `Plan ${toolName}` : 'Plan reply',
-      status: assistantPlan.action ? 'completed' : 'needs_review',
+      status: status === 'planning' ? 'in_progress' : (assistantPlan.action ? 'completed' : 'needs_review'),
       summary: assistantPlan.action || 'answered',
     },
     {
       id: 'execute',
       label: assistantPlan.action === 'approval_required' ? 'Prepare approval' : 'Return result',
-      status: approvalStatus,
+      status: executionStatus,
       summary:
         toolResult?.result ||
         toolResult?.outcome ||
@@ -231,19 +271,31 @@ export async function runAvaMissionController(input = {}) {
   const controllerStage = cleanString(input.controllerStage || input.controller_stage || 'final') || 'final';
   const toolPlan = assistantPlan.toolPlan || {};
   const toolName = cleanString(toolPlan.toolName);
-  const lead = pickLead(input.state || {}, input.leadId, toolPlan.params || {});
   const actionType = inferActionType(toolName, assistantPlan);
-  const providerWrite = Boolean(toolPlan.providerWrite || PROVIDER_WRITE_TO_ACTION_TYPE[toolName]);
+  const providerWrite = Boolean(toolPlan.providerWrite || PROVIDER_WRITE_TO_ACTION_TYPE[toolName] || assistantPlan.action === 'approval_required');
+  const { lead, status: resolution } = resolveAvaLeadContext(input.state?.leadImports, input.leadId, toolPlan.params);
+  const selectedId = cleanString(input.leadId);
+  const delegatedRead = resolution === 'missing_id' && !providerWrite &&
+    input.assistantIntent?.intent === 'saved_lead_review' && toolName === 'getSavedLeadReview' &&
+    selectedId && selectedId === cleanString(toolPlan.params?.leadId) &&
+    (!toolPlan.params?.lead_id || selectedId === cleanString(toolPlan.params.lead_id));
+  const readMatched = delegatedRead && input.toolResult?.ok === true &&
+    input.toolResult?.result === 'ava_lead_review_summary' && input.toolResult?.leadId === selectedId;
+  const leadError = input.toolResult?.result === 'ava_control_lead_unresolved'
+    ? input.toolResult.reason || 'The selected lead could not be verified.'
+    : delegatedRead
+    ? (input.toolResult?.ok === true && !readMatched ? 'The saved review did not match the selected lead.' : '')
+    : (assistantPlan.action === 'mission_intake' ? ''
+      : LEAD_CONTEXT_ERRORS[resolution] ||
+        (providerWrite && resolution === 'ambiguous_query' ? 'More than one lead matches. Select the exact record first.' : ''));
+  const resolvedLeadId = cleanString(lead?.leadId || lead?.lead_id || lead?.id || (readMatched ? selectedId : ''));
   const orchestration = orchestrateAvaTurn({
     sessionId: input.sessionId,
     query: input.text,
     text: input.text,
     transcript: input.text,
-    leadId: input.leadId || lead?.id || lead?.leadId || '',
-    lead: lead || {
-      id: input.leadId || '',
-      address: toolPlan.params?.address || '',
-    },
+    leadId: resolvedLeadId,
+    lead: lead || (leadError ? {} : { address: toolPlan.params?.address || '' }),
     history: input.assistantSession?.history || input.messages || [],
     memories: input.memories || [],
     availableTools: toolName ? [toolName] : [],
@@ -260,7 +312,7 @@ export async function runAvaMissionController(input = {}) {
     candidateAnswer: input.answer || assistantPlan.answer || '',
   });
   const compact = compactOrchestration(orchestration);
-  const status = inferMissionStatus({ assistantPlan, toolResult: input.toolResult, orchestration });
+  const status = inferMissionStatus({ assistantPlan, toolResult: input.toolResult, orchestration, leadError, providerWrite });
   const controlEnvelope = buildAvaControlEnvelope({
     input,
     assistantPlan,
@@ -270,18 +322,20 @@ export async function runAvaMissionController(input = {}) {
     status,
     orchestration,
     controllerStage,
+    leadError,
+    resolvedLeadId,
   });
   const mission = {
     schema: 'pbk.ava.mission_controller.v1',
     id: `${input.sessionId || 'ava-session'}:${Date.now()}`,
     sessionId: input.sessionId || '',
-    leadId: input.leadId || lead?.id || lead?.leadId || '',
+    leadId: resolvedLeadId,
     source: input.source || 'ava-assistant-chat',
     controllerStage,
     goal: cleanString(input.text).slice(0, 280),
     status,
     approvalRequired: status === 'waiting_on_approval' || orchestration.actionDecision?.approvalRequired === true,
-    currentStep: status === 'waiting_on_approval' ? 'execute' : 'complete',
+    currentStep: CURRENT_STEP[status],
     nextAction: {
       type: assistantPlan.action || 'answered',
       toolName,
@@ -293,6 +347,7 @@ export async function runAvaMissionController(input = {}) {
       assistantPlan,
       toolResult: input.toolResult,
       orchestration,
+      status,
     }),
   };
   const trace = {

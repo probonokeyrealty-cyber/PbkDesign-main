@@ -126,7 +126,7 @@ import { recordAvaResponseLatencyStatus } from './ava-latency-status.mjs';
 import { readPhoneTtsAudio, summarizePhoneTurnTiming } from './ava-phone-latency.mjs';
 import { createAvaStaffVoiceTurnBuffer, planStaffAvaPriceTurn, renderStaffAvaPriceRecall } from './ava-staff-voice-turn.mjs';
 import { appendAssistantMessage, buildAssistantPrompt, createAssistantSessionId, detectAssistantIntent, findAssistantLeadMatch, findAssistantStreetLeads, normalizeAssistantSession, planAssistantIntent, readAvaSavedLeadReviewId, sanitizeAssistantTurn, summarizeAvaSavedLeadReview, summarizeAvaTodayWorkQueue } from './ava-assistant-chat.mjs';
-import { runAvaMissionController } from './ava-mission-controller.mjs';
+import { formatAvaIntelligenceCoverage, resolveAvaLeadContext, runAvaMissionController } from './ava-mission-controller.mjs';
 import { bindAnalyzerScenario, createAnalyzerContextStore, resolveAgentContext, summarizeAnalyzerContext } from './agent-context-resolver.mjs';
 import { buildLeadCommitEnvelope } from './lead-field-provenance.mjs';
 import { loadBatchReviewRoster } from './batch-review-roster.mjs';
@@ -16089,10 +16089,12 @@ function findLeadContext(params = {}) {
     address: explicitAddress,
     email: params.email || '',
   };
-  const matchedLeadImport = hasExplicitContext ? (state.leadImports || []).find((lead) => leadMatchesIdentifiers(lead, explicitIdentifiers)) || null : null;
+  const matchedLeadImport = explicitLeadId
+    ? resolveAvaLeadContext(state.leadImports, params.leadId, { lead_id: params.lead_id }).lead
+    : hasExplicitContext ? (state.leadImports || []).find((lead) => leadMatchesIdentifiers(lead, explicitIdentifiers)) || null : null;
   const matchedCall = hasExplicitContext
     ? (state.calls || []).find((call) =>
-        leadMatchesIdentifiers(
+        explicitLeadId ? String(call.leadId || call.lead_id || '').trim() === explicitLeadId : leadMatchesIdentifiers(
           {
             id: call.id,
             leadId: call.leadId,
@@ -16106,7 +16108,7 @@ function findLeadContext(params = {}) {
     : null;
   const matchedApproval = hasExplicitContext
     ? (state.approvals || []).find((approval) =>
-        leadMatchesIdentifiers(
+        explicitLeadId ? String(approval.leadId || approval.lead_id || '').trim() === explicitLeadId : leadMatchesIdentifiers(
           {
             id: approval.id,
             leadId: approval.leadId,
@@ -66576,13 +66578,7 @@ function getInternalAssistantLeadId(lead = {}) {
 
 function findInternalAssistantLeadById(leadId = '') {
   const cleanLeadId = String(leadId || '').trim();
-  if (!cleanLeadId) return null;
-  return (
-    (state.leadImports || []).find((lead) => {
-      const ids = [lead.id, lead.leadId, lead.lead_id].map((item) => String(item || '').trim()).filter(Boolean);
-      return ids.includes(cleanLeadId);
-    }) || null
-  );
+  return cleanLeadId ? resolveAvaLeadContext(state.leadImports, cleanLeadId).lead : null;
 }
 
 function looksLikeCurrentLeadContextRequest(text = '') {
@@ -67197,6 +67193,15 @@ function enforceAvaControlEnvelope(missionController = {}, assistantPlan = {}) {
     };
   }
 
+  if (controlEnvelope.leadContextBlocked) {
+    return {
+      ok: false,
+      decision: 'blocked',
+      answer: controlEnvelope.reason,
+      toolResult: { ok: false, result: 'ava_control_lead_unresolved', reason: controlEnvelope.reason },
+      controlEnvelope,
+    };
+  }
   const safeReadOnlyPause = !providerWrite;
   return {
     ok: false,
@@ -67520,6 +67525,7 @@ async function handleInternalAvaAssistantChatRequest(request) {
     const approvalToolName = assistantPlan.toolPlan.toolName;
     toolResult = await invokeToolWithOperatingGuard(approvalToolName, {
       ...(assistantPlan.toolPlan.params || {}),
+      ...(missionController.mission.leadId ? { leadId: missionController.mission.leadId } : {}),
       actor: 'Ava Assistant',
       source: 'ava-assistant-chat',
       forceApproval: true,
@@ -67560,7 +67566,7 @@ async function handleInternalAvaAssistantChatRequest(request) {
     const nextAction = toolResult?.nextAction || {};
     const coverage = toolResult?.coverage || {};
     const providerAugmentation = toolResult?.providerAugmentation || {};
-    answer = [`Full PBK intelligence check is synced across ${coverage.used || 10}/${coverage.total || 10} layers.`, providerAugmentation.ready !== undefined ? `Provider readiness: ${providerAugmentation.ready || 0}/${providerAugmentation.configured || 0} configured external providers ready; PBK fallback is active.` : '', nextAction.action ? `Next action: ${String(nextAction.action).replace(/^consider_tool:/, 'consider ')}` : '', nextAction.reason ? `Why: ${String(nextAction.reason).slice(0, 260)}` : '', 'Messages, desktop actions, and contracts still wait for approval before anything changes.'].filter(Boolean).join(' ');
+    answer = [formatAvaIntelligenceCoverage(toolResult?.ok === false ? null : coverage), providerAugmentation.ready !== undefined ? `Provider readiness: ${providerAugmentation.ready || 0}/${providerAugmentation.configured || 0} configured external providers ready; PBK fallback is active.` : '', nextAction.action ? `Next action: ${String(nextAction.action).replace(/^consider_tool:/, 'consider ')}` : '', nextAction.reason ? `Why: ${String(nextAction.reason).slice(0, 260)}` : '', 'Messages, desktop actions, and contracts still wait for approval before anything changes.'].filter(Boolean).join(' ');
   } else if (assistantPlan.toolPlan?.toolName === 'findLead') {
     const { query = '', exactStreet } = assistantPlan.toolPlan.params || {};
     const linkedLeadId = String(body.leadId || body.lead_id || '').trim();
@@ -67573,7 +67579,8 @@ async function handleInternalAvaAssistantChatRequest(request) {
     const scopedStreetMiss = Boolean(linkedLeadId && streetLookup?.count === 0);
     const lead = streetLookup
       ? (streetLookup.count === 1 ? streetLookup.leads[0] : null)
-      : requestTiming.measureSync('lead_lookup', () => findInternalAssistantLead(query));
+      : requestTiming.measureSync('lead_lookup', () =>
+        linkedLeadId ? findInternalAssistantLeadById(linkedLeadId) : findInternalAssistantLead(query));
     const leadName = String(lead?.leadName || lead?.name || '').trim();
     const displayName = leadName && !/^unknown\s+seller$/i.test(leadName) ? leadName : 'a matching lead';
     const foundLeadId = getInternalAssistantLeadId(lead);
@@ -67655,7 +67662,7 @@ async function handleInternalAvaAssistantChatRequest(request) {
     answer = buildInternalAssistantSummaryAnswer();
     toolResult = { ok: true, result: 'runtime_summary' };
   } else if (assistantPlan.action === 'general' && activeAssistantLeadId && looksLikeCurrentLeadContextRequest(text)) {
-    const activeLead = findInternalAssistantLeadById(activeAssistantLeadId) || findInternalAssistantLead(activeAssistantLeadId);
+    const activeLead = findInternalAssistantLeadById(activeAssistantLeadId);
     answer = activeLead
       ? buildInternalAssistantCurrentLeadAnswer(activeLead, text)
       : 'I had a selected lead id in this session, but I could not find the current lead record in the Command Center snapshot. Give me the seller phone, address, or name and I will reattach the right profile.';

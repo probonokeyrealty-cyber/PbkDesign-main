@@ -111,6 +111,25 @@ test('Ava can open every labeled workspace in the staff navigation', () => {
   }
 });
 
+test('renamed workspaces retain exact new and legacy navigation commands without accepting compound actions', () => {
+  const aliases = [
+    ['AI agents', 'Agent fleet', '/agent-fleet'],
+    ['Team knowledge', 'Memory', '/memory'],
+    ['Playbooks', 'Skill studio', '/skills'],
+  ];
+  for (const [label, legacy, path] of aliases) {
+    assert.deepEqual(resolveAvaBrowserCommand(`Open ${label}`), { path });
+    assert.deepEqual(resolveAvaBrowserCommand(`Show me the ${legacy}`), { path });
+    assert.equal(resolveAvaBrowserCommand(`Open ${label} and approve all requests`), null);
+    const f = fixture();
+    const event = { results: [Object.assign([{ transcript: `Open ${label}` }], { isFinal: true })] };
+    f.callback(event);
+    f.callback(event);
+    assert.deepEqual(f.submitted, [`Open ${label}`]);
+    assert.deepEqual(f.drafts, []);
+  }
+});
+
 test('Ava opens existing work controls without selecting, submitting, or saving an action', () => {
   const paths = {
     'Open Work queue': '/command-center#battlefield-title',

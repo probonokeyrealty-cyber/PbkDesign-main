@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { LeadPortalModel } from './leadPortalModel';
 import { freshAnalyzerHref } from '../../utils/analyzerStorage';
+import { formatLeadReference } from '../../utils/leadTriage';
 
 type LeadPortalHeaderProps = {
   lead: LeadPortalModel;
@@ -82,6 +83,9 @@ export function LeadPortalHeader({
             <span className="pbk-kicker">Seller workspace</span>
             <h1>{lead.name}</h1>
             <p>{lead.address || 'Property address not captured'}</p>
+            <code className="pbk-triage-lead-id" data-triage-lead-id={lead.id} title={lead.id}>
+              {formatLeadReference(lead.id)}
+            </code>
             <p className="pbk-portal-contact-summary">
               {[lead.phone || lead.email, lead.assignedAgent].filter(Boolean).join(' / ')}
             </p>

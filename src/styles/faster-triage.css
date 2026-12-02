@@ -74,6 +74,14 @@
 .pbk-triage-queue .pbk-bf-chip-body { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; font: 500 14px/1.5 var(--font-ui); }
 .pbk-faster-triage #approvals .pbk-decision-rail > ol { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .pbk-triage-lead-id { color: var(--sky); font: 11px/1.5 var(--font-mono); overflow-wrap: anywhere; }
+
+@media (max-width: 767px) {
+  .pbk-shell-content:has(.pbk-lead-portal) {
+    margin-block-end: var(--pbk-mobile-nav-clearance);
+    padding-block-end: 0;
+    scroll-padding-block-end: 12px;
+  }
+}
 .pbk-triage-next-step { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-secondary); font: 14px/1.5 var(--font-ui); }
 .pbk-triage-destination { color: var(--sky); font: 500 12px/1.5 var(--font-ui); }
 .pbk-triage-queue .pbk-bf-reason {

@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
-import { chromium, devices, expect, webkit } from '@playwright/test';
-import { createServer } from 'vite';
+import { chromium, devices, expect as baseExpect, webkit } from '@playwright/test';
+import { createServer, preview } from 'vite';
+
+const expect = baseExpect.configure({ timeout: 15_000 });
 
 const hosted = process.env.PBK_INBOX_HOSTED_PROOF === '1';
-const server = hosted ? null : await createServer({ server: { host: '127.0.0.1', port: 0 } });
-await server?.listen();
+const usePreview = !hosted && process.argv.includes('--preview');
+const address = { host: '127.0.0.1', port: 0 };
+const server = hosted ? null : usePreview ? await preview({ preview: address }) : await createServer({ server: address });
+if (!usePreview) await server?.listen();
 const origin = hosted
   ? 'https://pbk-openclaw-bridge.onrender.com'
   : `http://127.0.0.1:${server.httpServer.address().port}`;
@@ -50,12 +54,21 @@ async function verify(engine, viewport, device = {}) {
           expiresAt: new Date(Date.now() + 600_000).toISOString(),
         }));
       }, origin);
+    } else {
+      await context.addInitScript((fixtureOrigin) => {
+        if (location.origin !== fixtureOrigin) return;
+        localStorage.setItem('pbk:local:openclaw-config', JSON.stringify({
+          endpoint: fixtureOrigin,
+          apiKey: 'fixture-only',
+        }));
+      }, origin);
     }
     const sends = [];
     const decisions = [];
     let resolved = false;
     let mismatchedThread = false;
     let wrongThreadReads = 0;
+    let phoneInventoryUnavailable = true;
     const wrongThread = { ...thread, id: 'qa-wrong-thread', leadId: 'qa-other-lead' };
     await context.route('**/*', (route) => {
       const req = route.request();
@@ -82,6 +95,13 @@ async function verify(engine, viewport, device = {}) {
       if (path.endsWith('/timeline')) return route.fulfill({ json: { ok: true, items: [] } });
       if (path === '/api/communication-identities') {
         return route.fulfill({ json: { ok: true, items: [sender] } });
+      }
+      if (path === '/api/phone-numbers') {
+        return phoneInventoryUnavailable
+          ? route.fulfill({ status: 503, json: { ok: false, error: 'Fixture phone inventory outage' } })
+          : route.fulfill({ json: { ok: true, lines: [{
+            provider: 'telnyx', phoneNumber: sender.address, sms: { sendingAllowed: true },
+          }] } });
       }
       if (path.includes('recommend')) return route.fulfill({ json: { ok: true, recommended: sender } });
       if (path === '/api/approvals/qa-approval' && req.method() === 'PUT') {
@@ -207,6 +227,7 @@ async function verify(engine, viewport, device = {}) {
     await expect(send).toBeDisabled();
     assert.equal(sends.length, 1);
     await compose.getByRole('button', { name: 'Close compose' }).click();
+    await page.reload();
     await page.getByRole('button', { name: 'Compose', exact: true }).first().click();
     await expect(compose.getByPlaceholder('Write a seller-facing message...')).toHaveValue('Fixture draft only');
     await expect(send).toBeDisabled();
@@ -233,9 +254,26 @@ async function verify(engine, viewport, device = {}) {
     await expect(composer).toBeVisible();
     await composer.locator('textarea').fill('Fixture conversation draft');
     const sendConversation = composer.getByRole('button', { name: 'Send message', exact: true });
+    const retrySender = composer.getByRole('button', { name: 'Retry sender check', exact: true });
+    await expect(retrySender).toBeVisible();
+    await expect(sendConversation).toBeDisabled();
+    await expect(composer.getByText('Fixture phone inventory outage')).toHaveCount(0);
+    if (process.env.PBK_INBOX_SCREENSHOTS === '1') {
+      await composer.screenshot({ path: `.pbk-local/inbox-sender-outage-${engine.name()}-${viewport.width}.png` });
+    }
+    phoneInventoryUnavailable = false;
+    await retrySender.click();
+    await expect(composer.locator('textarea')).toHaveValue('Fixture conversation draft');
+    assert.equal(sends.length, 2, 'Retrying sender eligibility does not submit the draft');
     await expect(sendConversation).toBeEnabled();
     await doubleClick(sendConversation);
     await expect(composer.getByText('Send unconfirmed')).toBeVisible();
+    await expect(sendConversation).toBeDisabled();
+    assert.equal(sends.length, 3);
+    await page.reload();
+    await expect(composer).toBeVisible();
+    await composer.locator('textarea').fill('Fixture conversation draft');
+    await expect(composer.getByText(/already submitted/i)).toBeVisible();
     await expect(sendConversation).toBeDisabled();
     assert.equal(sends.length, 3);
     await checkWidth();
@@ -282,5 +320,6 @@ try {
   await verify(webkit, { width: 390, height: 844 }, devices['iPhone 13']);
   await verify(webkit, { width: 320, height: 740 }, devices['iPhone 13']);
 } finally {
-  await server?.close();
+  if (usePreview) await new Promise(resolve => server.httpServer.close(resolve));
+  else await server?.close();
 }

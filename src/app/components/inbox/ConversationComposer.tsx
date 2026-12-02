@@ -16,7 +16,7 @@ import {
   WandSparkles,
 } from 'lucide-react';
 import { getSmsSegmentInfo } from '../../routes/inboxRuntimeLogic.js';
-import { beginInboxSubmission, isInboxSubmissionHeld } from './inboxSubmission';
+import { useInboxSubmission } from './inboxSubmission';
 import {
   fetchReplyTemplatesRequest,
   fetchSenderIdentitiesRequest,
@@ -300,7 +300,8 @@ export function ConversationComposer({
     body: body.trim(),
     scheduledFor: sendLater ? scheduledFor : '',
   });
-  const exactMessageAlreadyQueued = isInboxSubmissionHeld(sendFingerprint);
+  const submission = useInboxSubmission(sendFingerprint);
+  const exactMessageAlreadyQueued = submission.held;
   const sendDisabledReason = blockedByDnc
     ? 'This seller is marked do not contact.'
     : recommendationGuard
@@ -319,9 +320,11 @@ export function ConversationComposer({
                   ? 'Write a message to enable Send.'
                   : scheduleInvalid
                     ? 'Choose a future schedule time.'
-                    : exactMessageAlreadyQueued
-                      ? 'This draft was already submitted. Check the conversation before sending another message.'
-                      : '';
+                    : !submission.checking && !submission.available
+                      ? 'Inbox could not save send protection in this tab. Check browser storage before submitting.'
+                      : exactMessageAlreadyQueued
+                        ? 'This draft was already submitted. Check the conversation before sending another message.'
+                        : '';
   const canSend =
     Boolean(recipient && body.trim() && senderIdentityId && senderMatchesChannel) &&
     !senderLoading &&
@@ -329,6 +332,7 @@ export function ConversationComposer({
     !blockedByDnc &&
     !recommendationGuard &&
     !scheduleInvalid &&
+    submission.available &&
     !exactMessageAlreadyQueued &&
     !sending;
   const showSendGuard = Boolean(
@@ -340,6 +344,7 @@ export function ConversationComposer({
     !senderMatchesChannel ||
     senderRestriction ||
     scheduleInvalid ||
+    (!submission.checking && !submission.available) ||
     exactMessageAlreadyQueued
   );
 
@@ -407,15 +412,17 @@ export function ConversationComposer({
         }
         return '';
       });
-    } catch (error) {
+    } catch {
       if (requestId !== senderRequestSequence.current) return;
       setSenderIdentities([]);
       setSenderIdentityId('');
+      setRecommendedId('');
       setRecommendationGuard('Sender eligibility could not be verified.');
       setNotice({
         tone: 'error',
         title: 'Sender inventory unavailable',
-        detail: error instanceof Error ? error.message : 'Unable to load connected senders.',
+        detail: 'Your draft is still here. Retry the sender check to continue.',
+        actionLabel: 'Retry sender check',
       });
     } finally {
       if (requestId === senderRequestSequence.current) setSenderLoading(false);
@@ -554,7 +561,18 @@ export function ConversationComposer({
 
   const sendMessage = async () => {
     if (sendingRef.current || !canSend) return;
-    const finish = beginInboxSubmission(sendFingerprint);
+    let finish;
+    try {
+      finish = submission.begin();
+    } catch {
+      setSendOutcome({
+        tone: 'error',
+        title: 'Draft not submitted',
+        detail:
+          'Inbox could not save send protection in this tab. Check browser storage before submitting.',
+      });
+      return;
+    }
     if (!finish) return;
     sendingRef.current = true;
     const submittedChannel = channel;
@@ -795,6 +813,7 @@ export function ConversationComposer({
             outcome={notice}
             label="composer notice"
             onDismiss={() => setNotice(null)}
+            onAction={() => void loadSenders()}
           />
         )}
         {sendOutcome && (

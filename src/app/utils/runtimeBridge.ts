@@ -3551,6 +3551,7 @@ export type HighLevelTaskReview = {
   writeMode: 'read_only';
 } & (
   | { status: 'ready'; checkedAt: string; contactUrl: string; tasks: HighLevelTask[] }
+  | { status: 'tasks_unbound'; contactUrl: string }
   | { status: 'unmatched' | 'not_configured' | 'unavailable' }
 );
 

@@ -94,17 +94,30 @@ type FieldProps = {
   value: string;
   type?: 'text' | 'email' | 'number';
   multiline?: boolean;
+  inputId?: string;
   onChange: (value: string) => void;
 };
 
-function PortalField({ label, value, type = 'text', multiline = false, onChange }: FieldProps) {
+function PortalField({
+  label,
+  value,
+  type = 'text',
+  multiline = false,
+  inputId,
+  onChange,
+}: FieldProps) {
   return (
     <label className={multiline ? 'wide' : ''}>
       <span>{label}</span>
       {multiline ? (
         <textarea value={value} onChange={(event) => onChange(event.target.value)} rows={4} />
       ) : (
-        <input type={type} value={value} onChange={(event) => onChange(event.target.value)} />
+        <input
+          id={inputId}
+          type={type}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+        />
       )}
     </label>
   );
@@ -193,6 +206,7 @@ export function LeadPortal() {
   const [error, setError] = useState('');
   const [timelineError, setTimelineError] = useState('');
   const [editOpen, setEditOpen] = useState(false);
+  const focusRelationshipOnEdit = useRef(false);
   const [draft, setDraft] = useState<LeadPortalDraft | null>(null);
   const [draftLeadId, setDraftLeadId] = useState('');
   const [noteOpen, setNoteOpen] = useState(false);
@@ -227,9 +241,11 @@ export function LeadPortal() {
     },
   };
   const nextStep = readStoredNextStep(lead?.id === leadId ? leadPayload : null);
-  const ghlPipeline = lead?.id === leadId ? (leadPayload?.ghlPipeline as GhlPipeline | undefined) : undefined;
+  const ghlPipeline =
+    lead?.id === leadId ? (leadPayload?.ghlPipeline as GhlPipeline | undefined) : undefined;
   const ghlPipelineKey = ghlPipeline ? `${leadId}:${ghlPipeline.occurredAt}` : '';
-  const currentAvaPipelineSuggestion = avaPipelineSuggestion?.key === ghlPipelineKey ? avaPipelineSuggestion : undefined;
+  const currentAvaPipelineSuggestion =
+    avaPipelineSuggestion?.key === ghlPipelineKey ? avaPipelineSuggestion : undefined;
   const focusSection = useCallback((id: string, smooth: boolean) => {
     const section = workspaceRootRef.current?.querySelector<HTMLElement>(`#${id}`);
     if (!section) return;
@@ -928,24 +944,34 @@ export function LeadPortal() {
         <div className="pbk-portal-context-column">
           {!loading && lead.id === leadId && (
             <AvaLeadReviewCard
-              key={leadId}
+              key={`review:${leadId}`}
               leadId={leadId}
               analyzerLink={analyzerLink}
               onJumpToSection={jumpToSection}
-              pipelineStages={ghlPipeline?.stages.filter((stage) => stage.id !== ghlPipeline.currentStageId)}
-              onSuggestPipelineStage={(stageId) => setAvaPipelineSuggestion((prior) => ({
-                key: ghlPipelineKey,
-                stageId,
-                revision: (prior?.revision ?? 0) + 1,
-              }))}
+              onEditRelationship={() => {
+                focusRelationshipOnEdit.current = true;
+                startEdit();
+              }}
+              pipelineStages={ghlPipeline?.stages.filter(
+                (stage) => stage.id !== ghlPipeline.currentStageId
+              )}
+              onSuggestPipelineStage={(stageId) =>
+                setAvaPipelineSuggestion((prior) => ({
+                  key: ghlPipelineKey,
+                  stageId,
+                  revision: (prior?.revision ?? 0) + 1,
+                }))
+              }
             />
           )}
           <LeadPortalDealContext lead={lead} />
           <LeadPortalContactability lead={lead} />
           {!loading && lead.id === leadId && (
-            <AvaAppointmentSetter key={leadId} leadId={leadId} leadName={lead.name} />
+            <AvaAppointmentSetter key={`setter:${leadId}`} leadId={leadId} leadName={lead.name} />
           )}
-          {!loading && lead.id === leadId && <LeadPortalHighLevelTasks key={leadId} leadId={leadId} />}
+          {!loading && lead.id === leadId && (
+            <LeadPortalHighLevelTasks key={`tasks:${leadId}`} leadId={leadId} />
+          )}
         </div>
       </div>
 
@@ -983,7 +1009,17 @@ export function LeadPortal() {
       </details>
 
       <Dialog open={editOpen} onOpenChange={setEditOpen}>
-        <DialogContent className="pbk-lead-portal-edit">
+        <DialogContent
+          className="pbk-lead-portal-edit"
+          onOpenAutoFocus={(event) => {
+            if (!focusRelationshipOnEdit.current) return;
+            focusRelationshipOnEdit.current = false;
+            const field = document.getElementById('lead-edit-relationship');
+            if (!field) return;
+            event.preventDefault();
+            field.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>Edit complete seller profile</DialogTitle>
             <DialogDescription>
@@ -1026,6 +1062,7 @@ export function LeadPortal() {
                 onChange={(value) => updateDraft('bestTimeToCall', value)}
               />
               <PortalField
+                inputId="lead-edit-relationship"
                 label="Relationship"
                 value={draft.relationship}
                 onChange={(value) => updateDraft('relationship', value)}

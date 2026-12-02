@@ -231,7 +231,12 @@ export function buildLeadPortalModel(payload: BridgeRecord): LeadPortalModel {
     preferredChannel: firstText(seller.preferredChannel, lead.preferredChannel) || 'unknown',
     bestTimeToCall: firstText(seller.bestTimeToCall, lead.bestTimeToCall),
     relationship:
-      firstText(seller.relationship, seller.relationshipToProperty, lead.relationship) || 'unknown',
+      firstText(
+        seller.relationshipToProperty,
+        lead.relationshipToProperty,
+        seller.relationship,
+        lead.relationship
+      ) || 'unknown',
     tcpaConsent:
       firstText(compliance.tcpaConsent, compliance.consentStatus, lead.tcpaConsent) || 'unknown',
     dncStatus: firstText(compliance.dncStatus, lead.dncStatus) || 'needs_review',

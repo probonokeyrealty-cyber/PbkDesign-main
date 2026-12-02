@@ -84225,7 +84225,9 @@ const server = createServer(async (request, response) => {
           return;
         }
         if (highLevelTasksOnly && !reviewOnly && consultationId === null) {
-          json(response, 200, { ok: true, taskReview: await readHighLevelLeadTasks(leadId) });
+          json(response, 200, { ok: true, taskReview: await readHighLevelLeadTasks(leadId, {
+            opportunityLink: exactLead.ghlPipeline,
+          }) });
           return;
         }
         const [consultationEvidence, priceObjectionHistory] = await Promise.all([

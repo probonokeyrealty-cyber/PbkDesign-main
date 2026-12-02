@@ -126,7 +126,7 @@ export function ParadiseLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const [prefs, setPrefs] = useState(() => readPbkPrefs());
-  const [prefsSource, setPrefsSource] = useState('Device prefs');
+  const [prefsSource, setPrefsSource] = useState('This browser');
   const [shortcutOpen, setShortcutOpen] = useState(false);
   const [skeletonOn, setSkeletonOn] = useState(false);
   const bridgePrefsHydratedRef = useRef(false);
@@ -143,10 +143,10 @@ export function ParadiseLayout() {
           ui: updates,
           actor: 'ParadiseLayout',
         });
-        setPrefsSource('Bridge settings');
+        setPrefsSource('Account preferences');
         await refresh();
       } catch {
-        setPrefsSource('Device prefs');
+        setPrefsSource('This browser');
         showUiToast({
           tone: 'warning',
           title: 'Preference saved on this device',
@@ -167,7 +167,7 @@ export function ParadiseLayout() {
     const hasBridgePrefs = bridgePrefs.theme || typeof bridgePrefs.railCollapsed === 'boolean';
     if (!hasBridgePrefs) return;
     bridgePrefsHydratedRef.current = true;
-    setPrefsSource('Bridge settings');
+    setPrefsSource('Account preferences');
     setPrefs((current) => {
       const nextUpdates: Partial<PbkPrefs> = {};
       if (bridgePrefs.theme && bridgePrefs.theme !== current.theme) {

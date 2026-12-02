@@ -30,9 +30,9 @@ export const SHELL_NAV_ITEMS: Array<{ to: string; label: string; icon: typeof La
   { to: '/property-log', label: 'Property log', icon: ClipboardCheck },
   { to: '/inbox', label: 'Inbox', icon: InboxIcon },
   { to: '/calendar', label: 'Calendar', icon: CalendarDays },
-  { to: '/fleet', label: 'Agent Fleet', icon: Bot },
-  { to: '/memory', label: 'Memory', icon: BrainCircuit },
-  { to: '/skills', label: 'Skill Studio', icon: Sparkles },
+  { to: '/fleet', label: 'AI agents', icon: Bot },
+  { to: '/memory', label: 'Team knowledge', icon: BrainCircuit },
+  { to: '/skills', label: 'Playbooks', icon: Sparkles },
   { to: '/analytics', label: 'Analytics', icon: BarChart3 },
   { to: '/campaigns', label: 'Campaigns', icon: Megaphone },
   { to: '/dialer', label: 'Dialer', icon: PhoneCall },
@@ -76,7 +76,7 @@ interface SidebarProps {
 export function Sidebar({
   collapsed,
   pendingApprovals = 0,
-  prefsSource = 'Device prefs',
+  prefsSource = 'This browser',
   onToggleRail,
 }: SidebarProps) {
   return (
@@ -146,7 +146,14 @@ export function Sidebar({
         className="pbk-shell-release p-3 text-[11px] text-slate-500 border-t border-slate-800"
         data-source="build env"
       >
-        {buildReleaseLabel(collapsed)}
+        {collapsed ? (
+          <span title={`Source details: ${buildReleaseLabel(true)}`}>PBK</span>
+        ) : (
+          <details className="pbk-tech-details">
+            <summary>Source details</summary>
+            <span>{buildReleaseLabel(false)}</span>
+          </details>
+        )}
       </div>
     </aside>
   );

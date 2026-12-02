@@ -15,13 +15,13 @@ const PAGE_LABELS: Record<string, string> = {
   '/analyzer': 'Analyzer',
   '/inbox': 'Inbox',
   '/calendar': 'Calendar',
-  '/fleet': 'Agent Fleet',
-  '/agent-fleet': 'Agent Fleet',
+  '/fleet': 'AI agents',
+  '/agent-fleet': 'AI agents',
   '/agent': 'Ava Agent',
-  '/agent-console': 'Agent Console',
-  '/memory': 'Memory',
-  '/skills': 'Skills',
-  '/skill-studio': 'Skill Studio',
+  '/agent-console': 'Ava Chat',
+  '/memory': 'Team knowledge',
+  '/skills': 'Playbooks',
+  '/skill-studio': 'Playbooks',
   '/ava-chat': 'Ava Chat',
   '/analytics': 'Analytics',
   '/campaigns': 'Campaigns',
@@ -84,7 +84,7 @@ type FavoritesBarProps = {
 export function FavoritesBar({ snapshot, refresh }: FavoritesBarProps = {}) {
   const location = useLocation();
   const [favorites, setFavorites] = useState(() => readFavorites());
-  const [favoriteSource, setFavoriteSource] = useState('Device prefs');
+  const [favoriteSource, setFavoriteSource] = useState('This browser');
   const [favoritePending, setFavoritePending] = useState(false);
   const currentPath = normalizePath(location.pathname);
   const currentPinned = Boolean(currentPath) && favorites.includes(currentPath);
@@ -98,7 +98,7 @@ export function FavoritesBar({ snapshot, refresh }: FavoritesBarProps = {}) {
     if (!bridgeFavorites) return;
     setFavorites(bridgeFavorites);
     saveLocalFavorites(bridgeFavorites);
-    setFavoriteSource('Bridge settings');
+    setFavoriteSource('Account preferences');
   }, [snapshot]);
 
   const visibleFavorites = useMemo(
@@ -114,17 +114,14 @@ export function FavoritesBar({ snapshot, refresh }: FavoritesBarProps = {}) {
         ui: { favorites: next },
         actor: 'FavoritesBar',
       });
-      setFavoriteSource('Bridge settings');
+      setFavoriteSource('Account preferences');
       await refresh?.();
-    } catch (error) {
-      setFavoriteSource('Device prefs');
+    } catch {
+      setFavoriteSource('This browser');
       showUiToast({
         tone: 'warning',
-        title: 'Favorites saved locally',
-        desc:
-          error instanceof Error
-            ? error.message
-            : 'Bridge unavailable; favorites remain on this browser.',
+        title: 'Pinned pages saved on this browser',
+        desc: 'Your account could not be updated. Your pinned pages are still available here.',
       });
     } finally {
       setFavoritePending(false);
@@ -136,7 +133,7 @@ export function FavoritesBar({ snapshot, refresh }: FavoritesBarProps = {}) {
       showUiToast({
         tone: 'info',
         title: 'Page cannot be pinned',
-        desc: 'This route is not part of the production shell navigation yet.',
+        desc: 'This page cannot be added to your pinned pages.',
       });
       return;
     }
@@ -167,14 +164,14 @@ export function FavoritesBar({ snapshot, refresh }: FavoritesBarProps = {}) {
         ))}
       </div>
       <span className="pbk-shell-favorites-source" title={favoriteSource}>
-        {favoritePending ? 'Syncing' : favoriteSource}
+        {favoritePending ? 'Saving' : favoriteSource}
       </span>
       <button
         type="button"
         className="pbk-shell-favorite-pin favorite-pin"
         onClick={toggleCurrent}
         disabled={favoritePending || !currentPath}
-        title={currentPath ? undefined : 'This route is not pinnable yet'}
+        title={currentPath ? undefined : 'This page cannot be pinned'}
       >
         <Star size={13} fill={currentPinned ? 'currentColor' : 'none'} />
         {favoritePending ? 'Saving' : currentPinned ? 'Pinned' : 'Pin page'}

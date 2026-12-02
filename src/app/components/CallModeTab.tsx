@@ -128,7 +128,7 @@ export function CallModeTab({
     if (!note || note === lastSavedNotes.trim()) return;
     const leadId = getDealLeadId(deal);
     if (!leadId) {
-      setPostCallStatus(getMissingLeadSyncMessage('saving call notes to the bridge'));
+      setPostCallStatus(getMissingLeadSyncMessage('saving call notes'));
       return;
     }
     try {
@@ -142,14 +142,14 @@ export function CallModeTab({
         actor: 'Call Mode',
         source: 'deal-view-call-mode',
       });
-      if (response.ok === false) throw new Error('The bridge did not save the call notes.');
+      if (response.ok === false) throw new Error('The call notes could not be saved.');
       setLastSavedNotes(note);
-      setPostCallStatus('Call notes saved to the bridge.');
+      setPostCallStatus('Call notes saved for your team.');
     } catch (error) {
       showUiToast({
         tone: 'error',
         title: 'Call notes not saved',
-        desc: error instanceof Error ? error.message : 'The bridge did not accept the note.',
+        desc: error instanceof Error ? error.message : 'The call notes could not be saved.',
       });
     }
   }, [callNotes, deal, lastSavedNotes]);
@@ -159,7 +159,7 @@ export function CallModeTab({
     if (!leadId) {
       showUiToast({
         tone: 'warning',
-        title: 'Lead sync required',
+        title: 'Save this lead first',
         desc: getMissingLeadSyncMessage('scheduling a follow-up'),
       });
       return;
@@ -180,17 +180,17 @@ export function CallModeTab({
         actor: 'Call Mode',
         notes: callNotes.trim() || `Follow-up for ${getPathLabel(activePath)} path.`,
       });
-      setPostCallStatus(`Follow-up call scheduled for ${new Date(startTime).toLocaleString()}.`);
+      setPostCallStatus(`Callback added to PBK for ${new Date(startTime).toLocaleString()}. A calendar booking has not been confirmed.`);
       showUiToast({
         tone: 'success',
-        title: 'Follow-up scheduled',
-        desc: 'The bridge appointment queue was updated.',
+        title: 'Callback added to PBK',
+        desc: 'The callback is on your PBK list. A calendar booking has not been confirmed.',
       });
     } catch (error) {
       showUiToast({
         tone: 'error',
         title: 'Follow-up failed',
-        desc: error instanceof Error ? error.message : 'The bridge did not schedule the call.',
+        desc: error instanceof Error ? error.message : 'The callback could not be added to PBK.',
       });
     } finally {
       setPendingPostCallAction('');
@@ -202,7 +202,7 @@ export function CallModeTab({
     if (!leadId) {
       showUiToast({
         tone: 'warning',
-        title: 'Lead sync required',
+        title: 'Save this lead first',
         desc: getMissingLeadSyncMessage('sending an offer email'),
       });
       return;
@@ -240,20 +240,20 @@ export function CallModeTab({
         status.includes('queued') ||
         Boolean(result.approval || result.approvalId);
       setPostCallStatus(
-        queued ? 'Offer email queued for approval.' : 'Offer email handed to the bridge.'
+        queued ? 'Offer email queued for approval.' : 'Offer email request submitted; delivery is not confirmed.'
       );
       showUiToast({
         tone: queued ? 'info' : 'success',
-        title: queued ? 'Offer email queued' : 'Offer email submitted',
+        title: queued ? 'Offer email queued for approval' : 'Offer email request submitted',
         desc: queued
-          ? 'Provider send is approval-gated.'
-          : 'The bridge accepted the offer email request.',
+          ? 'Your approval is required before the email can be sent.'
+          : 'Check the lead timeline for send and delivery confirmation.',
       });
     } catch (error) {
       showUiToast({
         tone: 'error',
         title: 'Offer email failed',
-        desc: error instanceof Error ? error.message : 'The bridge did not accept the offer email.',
+        desc: error instanceof Error ? error.message : 'The offer email request was not accepted.',
       });
     } finally {
       setPendingPostCallAction('');
@@ -265,8 +265,8 @@ export function CallModeTab({
     if (!leadId) {
       showUiToast({
         tone: 'warning',
-        title: 'Lead sync required',
-        desc: getMissingLeadSyncMessage('syncing CRM activity'),
+        title: 'Save this lead first',
+        desc: getMissingLeadSyncMessage('updating lead details'),
       });
       return;
     }
@@ -291,14 +291,14 @@ export function CallModeTab({
       setPostCallStatus(`Lead profile ${status}.`);
       showUiToast({
         tone: 'success',
-        title: 'Lead profile updated',
-        desc: 'Saved quietly to the lead profile. No approval or Slack review was needed.',
+        title: 'Lead update submitted',
+        desc: 'Review the lead record to confirm the latest details.',
       });
     } catch (error) {
       showUiToast({
         tone: 'error',
-        title: 'CRM update failed',
-        desc: error instanceof Error ? error.message : 'The bridge did not accept the CRM update.',
+        title: 'Lead update failed',
+        desc: error instanceof Error ? error.message : 'The lead update was not accepted.',
       });
     } finally {
       setPendingPostCallAction('');

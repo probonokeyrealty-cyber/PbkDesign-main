@@ -289,7 +289,8 @@
   background: var(--lime-glow);
 }
 
-.pbk-leads-surface .pbk-lead-workflow-next {
+.pbk-leads-surface .pbk-lead-workflow-next,
+.pbk-lead-quick-preview-panel .pbk-lead-workflow-next {
   display: flex;
   flex-wrap: wrap;
   column-gap: 7px;

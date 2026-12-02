@@ -17,10 +17,14 @@ import {
 } from 'lucide-react';
 import { getSmsSegmentInfo } from '../../routes/inboxRuntimeLogic.js';
 import { beginInboxSubmission, isInboxSubmissionHeld } from './inboxSubmission';
+import { conversationDraftNamespace, createMemoryDraftNamespaces } from './conversationDraftStore';
+import { useConversationDraft } from './useConversationDraft';
 import {
   fetchReplyTemplatesRequest,
   fetchSenderIdentitiesRequest,
   fetchSenderRecommendationRequest,
+  getRuntimeConfig,
+  getRuntimeTeamSession,
   refineConversationDraftRequest,
   RuntimeBridgeError,
   sendConversationMessageRequest,
@@ -73,6 +77,7 @@ type ComposerOutcome = {
   tone: 'success' | 'warning' | 'error';
   title: string;
   detail: string;
+  source?: string;
   actionLabel?: string;
 };
 
@@ -96,15 +101,15 @@ function buildOutboxSendOutcome({
 }): ComposerOutcome | null {
   const tone = getOutboxSendTone(outbox);
   if (!tone || !outbox) return null;
-  const provider = outbox.provider ? `${outbox.provider} ` : '';
   if (tone === 'success') {
     return {
       tone,
-      title: channel === 'sms' ? 'SMS accepted by provider' : 'Email accepted by provider',
-      detail: `${provider || 'Provider '}accepted the message. This does not confirm delivery.`,
+      title: channel === 'sms' ? 'SMS accepted for sending' : 'Email accepted for sending',
+      detail: 'The sending service accepted the message. Delivery is not confirmed.',
+      source: outbox.provider,
     };
   }
-  const reason = outbox.error || fallbackResult || 'Provider did not confirm delivery.';
+  const reason = outbox.error || fallbackResult || 'Delivery was not confirmed.';
   return {
     tone,
     title: 'Send unconfirmed',
@@ -195,8 +200,8 @@ function explainRecommendationGuard(reasonCodes: string[]) {
     return 'No eligible sender is connected for this channel.';
   }
   return reasonCodes.length
-    ? `The bridge did not approve a sender: ${reasonCodes.join(', ').replace(/_/g, ' ')}.`
-    : 'The bridge did not approve a sender for this channel.';
+    ? `No sender was approved: ${reasonCodes.join(', ').replace(/_/g, ' ')}.`
+    : 'No sender was approved for this channel.';
 }
 
 function ComposerOutcomeBanner({
@@ -220,6 +225,12 @@ function ComposerOutcomeBanner({
       <span>
         <strong>{outcome.title}</strong>
         <small>{outcome.detail}</small>
+        {outcome.source && (
+          <details>
+            <summary>Source details</summary>
+            <small>{outcome.source}</small>
+          </details>
+        )}
       </span>
       {outcome.actionLabel && onAction && (
         <button type="button" onClick={onAction}>
@@ -233,7 +244,37 @@ function ComposerOutcomeBanner({
   );
 }
 
-export function ConversationComposer({
+export function ConversationComposer(props: ConversationComposerProps) {
+  const [, refreshContext] = useState(0);
+  const config = getRuntimeConfig();
+  const sessionToken = getRuntimeTeamSession()?.token || '';
+  const credential = config.apiKey || sessionToken ? JSON.stringify([config.apiKey || '', sessionToken]) : '';
+  const context = JSON.stringify([config.endpoint || '', credential]);
+  const [resolved, setResolved] = useState<{ context: string; namespace: string } | null>(null);
+  const [memoryNamespaces] = useState(createMemoryDraftNamespaces);
+  useEffect(() => {
+    const refresh = () => refreshContext(value => value + 1);
+    window.addEventListener('storage', refresh);
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.removeEventListener('storage', refresh);
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
+  useEffect(() => {
+    let current = true;
+    conversationDraftNamespace(config.endpoint || '', credential)
+      .catch(() => null)
+      .then(namespace => { if (current) setResolved({ context, namespace: namespace || memoryNamespaces.get(context) }); });
+    return () => { current = false; };
+  }, [context, config.endpoint, credential, memoryNamespaces]);
+  if (resolved?.context !== context) {
+    return <section className="pbk-conversation-composer" aria-label="Message composer" aria-busy="true">Preparing your draft...</section>;
+  }
+  return <ScopedConversationComposer key={resolved.namespace} {...props} draftNamespace={resolved.namespace} />;
+}
+
+function ScopedConversationComposer({
   thread,
   lead,
   recipientSummary,
@@ -241,16 +282,13 @@ export function ConversationComposer({
   initialChannel = 'sms',
   focusToken = 0,
   onSent,
-}: ConversationComposerProps) {
+  draftNamespace,
+}: ConversationComposerProps & { draftNamespace: string }) {
   const [channel, setChannel] = useState<Channel>(initialChannel);
   const [senderIdentities, setSenderIdentities] = useState<CommunicationSenderIdentity[]>([]);
   const [senderIdentityId, setSenderIdentityId] = useState('');
   const [recommendedId, setRecommendedId] = useState('');
   const [senderLoading, setSenderLoading] = useState(false);
-  const [subject, setSubject] = useState('');
-  const [body, setBody] = useState('');
-  const [sendLater, setSendLater] = useState(false);
-  const [scheduledFor, setScheduledFor] = useState('');
   const [refining, setRefining] = useState(false);
   const [sending, setSending] = useState(false);
   const [listening, setListening] = useState(false);
@@ -266,12 +304,6 @@ export function ConversationComposer({
   const senderSyncAttempted = useRef(false);
   const templateRequestSequence = useRef(0);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const bodyRef = useRef(body);
-  const subjectRef = useRef(subject);
-  const channelRef = useRef(channel);
-  bodyRef.current = body;
-  subjectRef.current = subject;
-  channelRef.current = channel;
 
   const profile = getLeadProfile(lead);
   const seller = record(profile.seller);
@@ -280,6 +312,23 @@ export function ConversationComposer({
   const templateAddress = text(profile.address || property.address || property.propertyAddress);
   const templateInboundBody = useMemo(() => latestInboundBody(events) || '', [events]);
   const recipient = getRecipient(thread, lead, recipientSummary, channel);
+  const { store: draftStore, snapshot: draftSnapshot, reviewRequired, confirmRecipient } = useConversationDraft({
+    namespace: draftNamespace, threadId: thread.id, leadId: thread.leadId || '', channel, recipient,
+  });
+  const { body, subject, sendLater, scheduledFor } = draftSnapshot.draft;
+  const setBody = (value: string) => draftStore.update({ body: value });
+  const setSubject = (value: string) => draftStore.update({ subject: value });
+  const setSendLater = (value: boolean) => draftStore.update({ sendLater: value });
+  const setScheduledFor = (value: string) => draftStore.update({ scheduledFor: value });
+  const draftStoreRef = useRef(draftStore);
+  draftStoreRef.current = draftStore;
+  const mounted = useRef(true);
+  const bodyRef = useRef(body);
+  const subjectRef = useRef(subject);
+  const channelRef = useRef(channel);
+  bodyRef.current = body;
+  subjectRef.current = subject;
+  channelRef.current = channel;
   const selectedSender =
     senderIdentities.find((identity) => identity.id === senderIdentityId) || null;
   const senderRestriction = selectedSender ? getSenderRestrictionReason(selectedSender) : '';
@@ -300,17 +349,17 @@ export function ConversationComposer({
     body: body.trim(),
     scheduledFor: sendLater ? scheduledFor : '',
   });
-  const exactMessageAlreadyQueued = isInboxSubmissionHeld(sendFingerprint);
+  const exactMessageAlreadyQueued = isInboxSubmissionHeld(sendFingerprint) || draftStore.isSubmissionHeld();
   const sendDisabledReason = blockedByDnc
     ? 'This seller is marked do not contact.'
     : recommendationGuard
       ? recommendationGuard
       : !recipient
-        ? `Add a canonical ${channel === 'sms' ? 'phone number' : 'email address'} to this lead.`
+        ? `Add ${channel === 'sms' ? 'a phone number' : 'an email address'} to this lead.`
         : senderLoading
           ? 'Connected senders are still loading.'
           : !senderIdentityId
-            ? `Choose an eligible ${channel === 'sms' ? 'Telnyx number' : 'Instantly email account'}.`
+            ? `Choose an eligible ${channel === 'sms' ? 'texting number' : 'email account'}.`
             : !senderMatchesChannel
               ? 'Choose a sender that matches the active channel.'
               : senderRestriction
@@ -321,17 +370,20 @@ export function ConversationComposer({
                     ? 'Choose a future schedule time.'
                     : exactMessageAlreadyQueued
                       ? 'This draft was already submitted. Check the conversation before sending another message.'
-                      : '';
+                      : draftSnapshot.warning || (reviewRequired
+                        ? 'Review the recovered draft and confirm its recipient before sending.' : '');
   const canSend =
     Boolean(recipient && body.trim() && senderIdentityId && senderMatchesChannel) &&
     !senderLoading &&
     !senderRestriction &&
     !blockedByDnc &&
     !recommendationGuard &&
+    !reviewRequired &&
     !scheduleInvalid &&
     !exactMessageAlreadyQueued &&
     !sending;
   const showSendGuard = Boolean(
+    draftSnapshot.warning || reviewRequired ||
     blockedByDnc ||
     recommendationGuard ||
     !recipient ||
@@ -386,7 +438,7 @@ export function ConversationComposer({
       if (!recommended) {
         setRecommendationGuard(explainRecommendationGuard(recommendation.reasonCodes || []));
       } else if (channel === 'sms' && !identities.length) {
-        setRecommendationGuard('No Telnyx numbers are enabled for outbound SMS.');
+        setRecommendationGuard('No connected numbers are enabled for outgoing texts.');
       } else if (recommendation.reasonCodes?.includes('approval_required')) {
         setNotice({
           tone: 'warning',
@@ -455,8 +507,19 @@ export function ConversationComposer({
   }, [channel, templateAddress, templateInboundBody, templateLeadName]);
 
   useEffect(
-    () => () => {
-      recognitionRef.current?.stop();
+    () => {
+      mounted.current = true;
+      return () => {
+        mounted.current = false;
+        const recognition = recognitionRef.current;
+        if (recognition) {
+          recognition.onresult = null;
+          recognition.onstart = null;
+          recognition.onend = null;
+          recognition.onerror = null;
+          try { recognition.stop(); } catch { /* Already stopped. */ }
+        }
+      };
     },
     []
   );
@@ -484,6 +547,7 @@ export function ConversationComposer({
       return;
     }
     const recognition = new SpeechRecognition();
+    let dictationRevision = draftStore.getSnapshot().revision;
     recognition.continuous = false;
     recognition.interimResults = true;
     recognition.lang = 'en-US';
@@ -498,11 +562,15 @@ export function ConversationComposer({
       });
     };
     recognition.onresult = (event) => {
+      if (!mounted.current || draftStoreRef.current !== draftStore || draftStore.getSnapshot().revision !== dictationRevision) return;
       const transcript = Array.from(event.results)
         .map((result) => result[0]?.transcript || '')
         .join(' ')
         .trim();
-      if (transcript) setBody(transcript);
+      if (transcript) {
+        setBody(transcript);
+        dictationRevision = draftStore.getSnapshot().revision;
+      }
     };
     recognitionRef.current = recognition;
     recognition.start();
@@ -513,6 +581,8 @@ export function ConversationComposer({
     const requestedChannel = channel;
     const requestedBody = body;
     const requestedSubject = subject;
+    const requestedStore = draftStore;
+    const requestedRevision = draftStore.getSnapshot().revision;
     setRefining(true);
     setNotice(null);
     try {
@@ -523,6 +593,8 @@ export function ConversationComposer({
       });
       if (!response.refinedDraft) throw new Error(response.error || 'Ava returned no revision.');
       if (
+        mounted.current && draftStoreRef.current === requestedStore &&
+        requestedStore.getSnapshot().revision === requestedRevision &&
         channelRef.current === requestedChannel &&
         bodyRef.current === requestedBody &&
         subjectRef.current === requestedSubject
@@ -556,6 +628,8 @@ export function ConversationComposer({
     if (sendingRef.current || !canSend) return;
     const finish = beginInboxSubmission(sendFingerprint);
     if (!finish) return;
+    const submission = draftStore.beginSubmission();
+    if (!submission) { finish(false); return; }
     sendingRef.current = true;
     const submittedChannel = channel;
     const submittedBody = body.trim();
@@ -563,6 +637,7 @@ export function ConversationComposer({
     setSending(true);
     setSendOutcome(null);
     let hold = true;
+    let clearAcceptedRevision = false;
     try {
       const response = await sendConversationMessageRequest(thread.id, {
         channel,
@@ -587,6 +662,7 @@ export function ConversationComposer({
         (outboxOutcome?.tone === 'success' || response.providerDeliveryClaimed === true);
       hold = approvalRequired || Boolean(response.scheduled) || !providerAccepted;
       setSendOutcome({
+        source: outboxOutcome?.source,
         tone:
           approvalRequired || response.scheduled
             ? 'warning'
@@ -597,25 +673,17 @@ export function ConversationComposer({
           ? 'Awaiting approval'
           : response.scheduled
             ? 'Message scheduled'
-            : outboxOutcome?.title || (providerAccepted ? 'Provider accepted' : 'Send unconfirmed'),
+            : outboxOutcome?.title || (providerAccepted ? 'Accepted for sending' : 'Send unconfirmed'),
         detail: approvalRequired
           ? 'This message will not send unless it is approved.'
           : response.scheduled
             ? `Scheduled for ${new Date(response.scheduledFor || scheduledFor).toLocaleString()}.`
             : outboxOutcome?.detail ||
               (providerAccepted
-                ? 'Provider acceptance does not confirm delivery.'
-                : 'No provider receipt was returned. Check the conversation before sending another message.'),
+                ? 'Acceptance for sending does not confirm delivery.'
+                : 'No sending confirmation was returned. Check the conversation before sending another message.'),
       });
-      if (
-        !hold &&
-        channelRef.current === submittedChannel &&
-        bodyRef.current.trim() === submittedBody &&
-        (submittedChannel !== 'email' || subjectRef.current.trim() === submittedSubject)
-      ) {
-        setBody('');
-        if (submittedChannel === 'email') setSubject('');
-      }
+      clearAcceptedRevision = !hold;
       onSent();
     } catch (error) {
       if (error instanceof RuntimeBridgeError && error.code === 'draft_only') {
@@ -631,6 +699,7 @@ export function ConversationComposer({
       });
       onSent();
     } finally {
+      submission.finish(hold, clearAcceptedRevision);
       finish(hold);
       sendingRef.current = false;
       setSending(false);
@@ -797,6 +866,15 @@ export function ConversationComposer({
             onDismiss={() => setNotice(null)}
           />
         )}
+        {draftSnapshot.warning && (
+          <div className="pbk-composer-guard" role="alert"><span>{draftSnapshot.warning}</span></div>
+        )}
+        {reviewRequired && (
+          <div className="pbk-composer-guard pbk-composer-draft-recovery neutral" role="status">
+            <span>Draft recovered for {channel === 'sms' ? 'SMS' : 'email'} to {recipient}.</span>
+            <button type="button" className="pbk-btn pbk-btn-ghost pbk-btn-sm" onClick={confirmRecipient}>Confirm recipient</button>
+          </div>
+        )}
         {sendOutcome && (
           <ComposerOutcomeBanner
             outcome={sendOutcome}
@@ -851,8 +929,8 @@ export function ConversationComposer({
           </button>
         </div>
         <span className="pbk-composer-send-assurance">
-          Ava edits the draft. The bridge sends only when you press{' '}
-          {sendLater ? 'Schedule' : 'Send'}.
+          Ava edits the draft. Review the recipient before you press{' '}
+          {sendLater ? 'Schedule' : 'Send'}. Required checks and approvals still apply.
         </span>
       </div>
     </section>

@@ -9,6 +9,8 @@ on:
       - 'index.shell.html'
       - 'vite.config.ts'
       - 'scripts/command-center-polish*'
+      - 'scripts/real-estate-copy*'
+      - 'scripts/leads-design-browser-smoke.mjs'
       - 'scripts/fixtures/command-center-polish-preview.mjs'
       - 'scripts/fixtures/faster-triage-fixture.mjs'
       - '.github/workflows/command-center-polish-verify.yml'
@@ -33,9 +35,22 @@ jobs:
       - run: npm ci
       - name: Verify shell contracts and sample isolation
         run: node --test scripts/command-center-polish.node-test.mjs scripts/command-center-polish-fixture.node-test.mjs
+      - name: Verify operator wording and draft protections
+        run: |
+          npm run test:real-estate-copy
+          npm run test:real-estate-notification-copy
+          npm run test:real-estate-deal-copy
+          npm run test:conversation-drafts
+          npm run test:vendor-presentation
       - name: Build local frontend assets
         run: npm run build
       - name: Install disposable desktop and mobile browsers
         run: npx playwright install --with-deps chromium webkit
       - name: Run sample-only desktop and mobile regressions
         run: node --test scripts/command-center-polish-browser.node-test.mjs
+      - name: Verify business wording and Smart Lists together on desktop and mobile
+        run: node scripts/real-estate-copy-browser-smoke.mjs --build=dist
+      - name: Verify lead previews and exact record navigation on desktop and mobile
+        run: node scripts/leads-design-browser-smoke.mjs --build=dist
+      - name: Verify isolated Inbox draft recovery on desktop and mobile
+        run: node scripts/conversation-draft-recovery-browser-smoke.mjs --build=dist

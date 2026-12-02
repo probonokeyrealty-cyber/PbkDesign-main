@@ -35,14 +35,14 @@ assert(
 
 assert(
   /localStorage:pbk:favorites:v1/.test(favorites) &&
-    /Device prefs|bridge unavailable/i.test(favorites),
+    /This browser/.test(favorites) && /Your account could not be updated/.test(favorites),
   'FavoritesBar must retain and honestly label device/localStorage preferences.'
 );
 
 assert(
-  /'\/skill-studio': 'Skill Studio'/.test(favorites) &&
+  /'\/skill-studio': 'Playbooks'/.test(favorites) &&
     /'\/ava-chat': 'Ava Chat'/.test(favorites) &&
-    /'\/agent-console': 'Agent Console'/.test(favorites),
+    /'\/agent-console': 'Ava Chat'/.test(favorites),
   'FavoritesBar must recognize production shell routes instead of normalizing them away.'
 );
 

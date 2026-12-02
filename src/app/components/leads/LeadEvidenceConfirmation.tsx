@@ -42,7 +42,7 @@ export function LeadEvidenceConfirmation({
     void bridgeRequest<{ evidence: Evidence }>({ path, signal: controller.signal })
       .then((result) => {
         if (result.evidence?.leadId !== leadId)
-          throw new Error('The bridge returned evidence for a different lead.');
+          throw new Error('The saved evidence belongs to a different lead. Reload this lead before continuing.');
         if (!controller.signal.aborted) setEvidence(result.evidence);
       })
       .catch((cause: unknown) => {
@@ -65,7 +65,7 @@ export function LeadEvidenceConfirmation({
         body: { field, value, expectedRevision: 'revision' in fact ? fact.revision.id : null },
       });
       if (result.evidence?.leadId !== leadId)
-        throw new Error('The bridge returned evidence for a different lead.');
+        throw new Error('The saved evidence belongs to a different lead. Reload this lead before continuing.');
       setEvidence(result.evidence);
       setMessage(
         field === 'askingPrice' ? 'Asking price evidence saved.' : 'Decision-maker evidence saved.'

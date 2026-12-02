@@ -249,16 +249,16 @@ function Sparkline({ values }: { values: number[] }) {
 function MemorySourceRail() {
   return (
     <details className="pbk-source-disclosure">
-      <summary>System sources</summary>
+      <summary>Source details</summary>
       <div className="pbk-memory-source-rail" aria-label="Memory Analytics data sources">
-        <PbkDataSource endpoint="GET /api/skills/outcomes" status="ships" />
-        <PbkDataSource endpoint="GET /api/skills/trends" status="ships" />
-        <PbkDataSource
+        <PbkDataSource disclosure={false} endpoint="GET /api/skills/outcomes" status="ships" />
+        <PbkDataSource disclosure={false} endpoint="GET /api/skills/trends" status="ships" />
+        <PbkDataSource disclosure={false}
           endpoint="GET /api/memory/events"
           status="ships"
           note="premium memory timeline and agent learning events"
         />
-        <PbkDataSource
+        <PbkDataSource disclosure={false}
           endpoint="GET /api/emotion/policies/experiments"
           status="ships"
           note="active emotion-policy experiment rows"
@@ -283,7 +283,7 @@ function MemoryHero({
     <section className="pbk-memory-hero">
       <div className="pbk-memory-hero-top">
         <div>
-          <h1 className="pbk-display">Memory</h1>
+          <h1 className="pbk-display">Team knowledge</h1>
           <p className="pbk-workspace-purpose">
             Review saved seller details and coaching notes. Check the source before using a fact in
             a deal.
@@ -297,7 +297,7 @@ function MemoryHero({
             disabled={status === 'loading'}
           >
             <RefreshCw size={15} className={status === 'loading' ? 'animate-spin' : ''} />
-            {status === 'loading' ? 'Refreshing' : 'Refresh memory'}
+            {status === 'loading' ? 'Refreshing' : 'Refresh knowledge'}
           </button>
           <Link className="pbk-btn pbk-btn-ghost" to="/ava-chat">
             <Sparkles size={15} />
@@ -825,7 +825,7 @@ export function MemoryAnalytics() {
               ? `Review this memory for accuracy: ${event.title}. ${event.detail || ''}`
               : '',
         });
-        if (result?.ok !== true) throw new Error('The bridge did not confirm the memory action.');
+        if (result?.ok !== true) throw new Error('The knowledge update was not confirmed.');
         if (action === 'pin') {
           setPinnedMemoryIds((current) => [...new Set([...current, eventKey])]);
         } else if (action === 'unpin') {
@@ -857,7 +857,7 @@ export function MemoryAnalytics() {
           desc:
             curationError instanceof Error
               ? curationError.message
-              : 'The bridge did not confirm durable memory curation.',
+              : 'The saved knowledge update was not confirmed.',
         });
       } finally {
         curatingRef.current.delete(eventKey);
@@ -892,14 +892,13 @@ export function MemoryAnalytics() {
 
         {status === 'error' && (
           <section className="rounded-2xl border border-red-400/30 bg-red-500/10 p-4">
-            <h2 className="text-sm font-semibold text-red-100">Ava could not refresh memory</h2>
+            <h2 className="text-sm font-semibold text-red-100">Saved knowledge could not be refreshed</h2>
             <p className="mt-1 text-sm text-red-200/80">
-              Try again in a moment. If this keeps happening, the system sources panel has the
-              technical detail for an admin.
+              Try again in a moment. If this keeps happening, share the source details with your admin.
             </p>
             {error && (
               <details className="mt-3 text-xs text-red-100/70">
-                <summary>Admin detail</summary>
+                <summary>Source details</summary>
                 {error}
               </details>
             )}
@@ -927,8 +926,8 @@ export function MemoryAnalytics() {
         {pinnedEvents.length > 0 && (
           <section className="pbk-memory-card" aria-labelledby="memory-pinned-title">
             <div className="mem-card-head">
-              <h2 id="memory-pinned-title">Pinned memories</h2>
-              <span className="more">operator watchlist</span>
+              <h2 id="memory-pinned-title">Pinned knowledge</h2>
+              <span className="more">team watchlist</span>
             </div>
             <div className="mem-card-body pbk-memory-pinned-grid">
               {pinnedEvents.map(renderMemoryEvent)}
@@ -941,7 +940,7 @@ export function MemoryAnalytics() {
           aria-labelledby="memory-recent-title"
         >
           <div className="mem-card-head">
-            <h2 id="memory-recent-title">Recent memory events</h2>
+            <h2 id="memory-recent-title">Recent knowledge updates</h2>
             <span className="more">{filteredEvents.length} matching</span>
           </div>
           <div className="mem-card-body">
@@ -953,7 +952,7 @@ export function MemoryAnalytics() {
                 {status === 'loading'
                   ? 'Loading saved records…'
                   : status === 'error'
-                    ? 'Couldn’t load saved records. Choose Refresh memory to try again.'
+                    ? 'Couldn’t load saved records. Choose Refresh knowledge to try again.'
                     : memorySearch.trim() || memoryFilter !== 'all'
                       ? 'No records match. Clear your search or choose another filter.'
                       : 'No seller details or coaching notes are saved yet.'}

@@ -69,7 +69,7 @@ export function OutboundTelnyxLinePicker({
       >
         {!sender.lines.length && (
           <option value="">
-            {sender.loading ? 'Loading numbers...' : sender.error || 'No eligible Telnyx numbers'}
+            {sender.loading ? 'Loading numbers...' : sender.error || 'No eligible calling or texting numbers'}
           </option>
         )}
         {sender.lines.map((line) => (

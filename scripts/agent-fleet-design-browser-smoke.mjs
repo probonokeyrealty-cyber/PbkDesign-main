@@ -184,7 +184,7 @@ async function verify(engine, viewport, device = {}, theme = 'dark') {
     await page.goto(`${origin}/fleet`, {
       waitUntil: 'domcontentloaded',
     });
-    await expect(page.getByRole('heading', { name: 'Agent Fleet', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'AI agents', exact: true })).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     const roster = page.getByRole('region', { name: 'Agent roster' });
     const filters = page.getByRole('group', { name: 'Filter agents by readiness' });

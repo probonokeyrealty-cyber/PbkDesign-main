@@ -864,12 +864,12 @@ export function Settings() {
   const providerCards: SettingsProvider[] = [
     {
       id: 'telnyx',
-      label: 'Telnyx',
+      label: 'Phone and text messaging',
       meta: runtimeProviders.telnyx || quotas?.telnyx,
     },
     {
       id: 'instantly',
-      label: 'Instantly',
+      label: 'Email outreach',
       meta: runtimeProviders.instantly || quotas?.instantly,
       note: String(quotas?.instantly?.note || ''),
     },
@@ -900,7 +900,7 @@ export function Settings() {
     },
     {
       id: 'browser-os',
-      label: 'BrowserOS Agent',
+      label: 'Research assistant',
       meta: tooling?.browserOs as Record<string, unknown> | undefined,
     },
     {
@@ -1244,7 +1244,7 @@ export function Settings() {
           <section className="pbk-settings-card span-2">
             <div className="pbk-settings-card-head">
               <h2>Agent tools</h2>
-              <PbkDataSource endpoint="GET /api/tooling/status" status="ships" />
+              <PbkDataSource disclosure={false} endpoint="GET /api/tooling/status" status="ships" />
             </div>
             <div className="pbk-settings-tool-grid">
               {toolingCards.map((card) => (
@@ -1267,7 +1267,7 @@ export function Settings() {
                 )}
                 <PreviousDiagnosticNote label="observability" report={diagnostics.observability} />
               </div>
-              <PbkDataSource
+              <PbkDataSource disclosure={false}
                 endpoint="GET /api/observability/status"
                 status="ships"
                 note={observabilityStatus?.serviceName || 'canonical dashboard URL/status'}

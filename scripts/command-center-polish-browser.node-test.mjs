@@ -90,7 +90,7 @@ for (const [engine, width, theme, collapsed] of [
       await expect(page.locator('#pbk-workspace-main')).toBeFocused();
       if (width > 767) {
         const nav = page.getByRole('navigation', { name: 'Workspace pages', exact: true });
-        await expect(nav.getByRole('link', { name: 'Agent Fleet', exact: true })).toBeVisible();
+        await expect(nav.getByRole('link', { name: 'AI agents', exact: true })).toBeVisible();
         const toggle = page.getByRole('button', { name: collapsed ? 'Expand navigation rail' : 'Collapse navigation rail' });
         await expect(toggle.locator('svg')).toHaveCount(1);
         assert.ok((await toggle.boundingBox()).height >= 44);
@@ -132,7 +132,7 @@ for (const [engine, width, theme, collapsed] of [
           ? page.locator('.pbk-analyzer-main')
           : page.locator('.pbk-shell-content h1').first();
         await expect(loaded).toBeVisible({ timeout: 60000 });
-        const headings = { today: 'Today.', leads: 'Seller leads.', fleet: 'Agent Fleet', inbox: 'Inbox.',
+        const headings = { today: 'Today.', leads: 'Seller leads.', fleet: 'AI agents', inbox: 'Inbox.',
           analytics: 'Analytics', ava: 'Ava Chat' };
         if (headings[key]) await expect(page.locator('.pbk-shell-content h1').first()).toHaveText(headings[key]);
         if (key === 'workspace') await expectWorkspaceLead(page, 'SYN-L-2291');

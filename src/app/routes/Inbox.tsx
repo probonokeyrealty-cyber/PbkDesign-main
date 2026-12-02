@@ -137,8 +137,9 @@ const EMOJIS = [
 ];
 
 function formatRuntimeStatus(status: unknown) {
-  const normalized = String(status || 'sent').toLowerCase();
-  if (normalized === 'provider_missing') return 'Provider key missing';
+  const normalized = String(status || '').trim().toLowerCase();
+  if (!normalized) return 'Delivery not confirmed';
+  if (normalized === 'provider_missing') return 'Sending needs setup';
   if (normalized === 'queued') return 'Queued to send';
   if (normalized === 'queued_for_approval') return 'Queued for approval';
   if (normalized === 'scheduled') return 'Scheduled';
@@ -239,8 +240,8 @@ function formatApprovalLabel(value: unknown, fallback = 'Review item') {
   const known: Record<string, string> = {
     updateCRM: 'Update lead details',
     updatecrm: 'Update lead details',
-    'provider-action': 'Provider action',
-    provider_action: 'Provider action',
+    'provider-action': 'Connected account action',
+    provider_action: 'Connected account action',
     'lead-nurture': 'Lead nurture',
     lead_nurture: 'Lead nurture',
   };
@@ -278,7 +279,7 @@ function getApprovalReason(approval: Record<string, unknown>) {
     const action = String(metadata.action || approval.action || '').toLowerCase();
     if (action.includes('screenshot')) return 'Capture the current desktop state for Ava.';
     if (action.includes('status') || action.includes('ping')) {
-      return 'Confirm the local OpenClaw sidecar is connected and healthy.';
+      return 'Check that the desktop connection is available.';
     }
     if (action.includes('type'))
       return 'Complete the operator-approved text entry on this computer.';
@@ -403,22 +404,22 @@ function InboxSourceRail() {
       className="pbk-tech-details pbk-inbox-source-rail"
       aria-label="Inbox technical details"
     >
-      <summary>Technical details</summary>
-      <PbkDataSource
+      <summary>Source details</summary>
+      <PbkDataSource disclosure={false}
         endpoint="GET /state"
         status="ships"
         note="approval queue and snapshot fallback messages"
       />
-      <PbkDataSource endpoint="GET /api/messages" status="ships" note="message list paging" />
-      <PbkDataSource endpoint="GET /api/leads" status="ships" note="compose lead autocomplete" />
-      <PbkDataSource endpoint="PUT /api/approvals/:id" status="ships" note="operator decisions" />
-      <PbkDataSource
+      <PbkDataSource disclosure={false} endpoint="GET /api/messages" status="ships" note="message list paging" />
+      <PbkDataSource disclosure={false} endpoint="GET /api/leads" status="ships" note="compose lead autocomplete" />
+      <PbkDataSource disclosure={false} endpoint="PUT /api/approvals/:id" status="ships" note="operator decisions" />
+      <PbkDataSource disclosure={false}
         endpoint="POST /api/lead/send-message"
         status="ships"
         note="send seller messages"
       />
-      <PbkDataSource endpoint="POST /api/messages" status="ships" note="send later queue" />
-      <PbkDataSource
+      <PbkDataSource disclosure={false} endpoint="POST /api/messages" status="ships" note="send later queue" />
+      <PbkDataSource disclosure={false}
         endpoint="PATCH /api/messages/:id/archive"
         status="ships"
         note="archive persistence through unified message records"
@@ -553,7 +554,7 @@ function InboxThreadRail({
         <div className="v">{leadStatus || `${stats.composeLeadCount} leads ready for compose`}</div>
       </div>
       <InboxDataSourceDetails>
-        <PbkDataSource endpoint="GET /api/leads" status="ships" note="live compose roster" />
+        <PbkDataSource disclosure={false} endpoint="GET /api/leads" status="ships" note="live compose roster" />
       </InboxDataSourceDetails>
     </aside>
   );
@@ -609,7 +610,7 @@ function InboxApprovalCard({
       <div className="approval-preview">{getApprovalPreview(approval)}</div>
       {contract && (
         <div className="approval-warning">
-          Approving may send the DocuSign packet. We will ask you to confirm first.
+          Approving may send the contract packet. We will ask you to confirm first.
         </div>
       )}
       <div className="approval-actions">
@@ -1205,7 +1206,7 @@ function ContractApprovalConfirm({
       >
         <div className="modal-head">
           <div>
-            <div className="modal-kicker">DocuSign confirmation</div>
+            <div className="modal-kicker">Contract confirmation</div>
             <h3>Approve contract send?</h3>
             <p>Review the details before releasing this contract action.</p>
           </div>
@@ -1234,7 +1235,7 @@ function ContractApprovalConfirm({
         </div>
         <div className="modal-footer">
           <span className="text-xs text-slate-500">
-            Contract approvals can trigger DocuSign delivery.
+            Contract approvals can trigger signature requests.
           </span>
           <div className="flex gap-2">
             <button type="button" className="btn-secondary" onClick={onCancel}>
@@ -1242,7 +1243,7 @@ function ContractApprovalConfirm({
             </button>
             <button type="button" className="btn-primary" disabled={pending} onClick={onConfirm}>
               {pending ? <Loader2 size={14} className="animate-spin" /> : null}
-              {pending ? 'Approving...' : 'Approve DocuSign'}
+              {pending ? 'Approving...' : 'Approve contract send'}
             </button>
           </div>
         </div>
@@ -1748,8 +1749,8 @@ export function Inbox() {
               onPageChange={setApprovalPage}
             />
             <InboxDataSourceDetails>
-              <PbkDataSource endpoint="GET /state" status="ships" note="snapshot.approvals" />
-              <PbkDataSource endpoint="PUT /api/approvals/:id" status="ships" />
+              <PbkDataSource disclosure={false} endpoint="GET /state" status="ships" note="snapshot.approvals" />
+              <PbkDataSource disclosure={false} endpoint="PUT /api/approvals/:id" status="ships" />
             </InboxDataSourceDetails>
           </section>
 
@@ -1794,8 +1795,8 @@ export function Inbox() {
               onPageChange={setMessagePage}
             />
             <InboxDataSourceDetails>
-              <PbkDataSource endpoint="GET /api/messages" status="ships" note="paged bridge list" />
-              <PbkDataSource
+              <PbkDataSource disclosure={false} endpoint="GET /api/messages" status="ships" note="paged bridge list" />
+              <PbkDataSource disclosure={false}
                 endpoint="PATCH /api/messages/:id/archive"
                 status="ships"
                 note="archive/swipe action persists through the bridge"

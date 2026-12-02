@@ -214,7 +214,9 @@ test('genuine quiet 24h chain verifies compact ordered proof with one fresh cens
   assert.equal(tombstone.verified, true, JSON.stringify(tombstone));
   assert.equal(tombstone.sources[0].counts.deleted, 1);
   assert.equal(tombstone.diagnostics.sourceProvenanceVerified, false);
-  assert.equal((await verifySaved(savedReference)).verified, true, 'post-cutoff unknown/tombstone transitions preserve old interval bindings');
+  const afterTombstone = await verifySaved(savedReference);
+  assert.equal(afterTombstone.verified, true,
+    `post-cutoff unknown/tombstone transitions preserve old interval bindings: ${JSON.stringify({ verified: afterTombstone.verified, result: afterTombstone.result })}`);
 
   const saved = (await db.query("SELECT * FROM pbk_eval_runs WHERE suite_name='runtime_coverage_v1' ORDER BY created_at DESC LIMIT 1")).rows[0];
   await db.query("UPDATE pbk_eval_runs SET report=report || '{\"sequence\":9999}'::jsonb WHERE id=$1", [saved.id]);

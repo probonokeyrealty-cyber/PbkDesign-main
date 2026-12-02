@@ -43,8 +43,9 @@ function savedSelection(id, address, price) {
 }
 const leadA = {
   id: 'fixture-north', leadId: 'fixture-north', selectedPath: 'cash', score: 88,
-  seller: { name: 'Fixture North', email: 'north@example.invalid' },
-  property, assignment: { stage: 'negotiating', assignedAgent: 'Fixture Agent' },
+  seller: { name: 'Fixture North', email: 'north@example.invalid', relationshipToProperty: 'Owner' },
+  participantRole: 'real_estate_agent',
+  property, assignment: { stage: 'negotiating', assignedAgent: 'Ava' },
   analyzer: savedSelection('north-comp', '12 North Fixture Avenue', 250000),
   bant: { nextStep: 'Confirm the closing date' }, updatedAt: '2026-06-08T15:00:00Z',
   ghlPipeline: { stageLabel: 'Setter', occurredAt: '2026-11-20T12:00:00Z' },
@@ -53,6 +54,8 @@ const leadA = {
 const leadB = {
   ...leadA, id: 'fixture-south', leadId: 'fixture-south',
   seller: { name: 'Fixture South', email: 'south@example.invalid' },
+  participantRole: 'investor', tags: ['follow-up', 'new', 'priority', 'JV partner'],
+  assignment: { stage: 'negotiating', assignedAgent: 'Fixture Agent' },
   ghlPipeline: undefined, compliance: { dncStatus: 'blocked', tcpaConsent: 'unknown' },
   analyzer: savedSelection('south-comp', '97 South Fixture Avenue', 310000),
   deal: { propertyRecordSnapshot: {
@@ -188,7 +191,29 @@ async function verify(browserType, viewport, device = {}) {
     await expect(southRow.getByText('Contact blocked', { exact: true })).toBeVisible();
     await expect(southRow.locator('[data-stage-source="ghl"]')).toHaveCount(0);
     const search = roster.getByRole('searchbox', { name: 'Search leads' });
+    const smartLists = roster.getByRole('group', { name: 'Smart Lists', exact: true });
+    const allLeads = smartLists.getByRole('button', { name: 'All', exact: true });
+    await expect(allLeads).toHaveAttribute('aria-pressed', 'true');
+    assert(await smartLists.getByRole('button').evaluateAll(buttons => buttons.every(button => {
+      const box = button.getBoundingClientRect();
+      return box.height >= 44 && box.left >= 0 && box.right <= innerWidth;
+    })), 'Every Smart List fits and has a 44px target');
+    for (const [label, matching, excluded] of [
+      ['Realtors', north, south], ['Investors', south, north], ['Ava', north, south],
+      ['JV Partners', south, north], ['Homeowners', north, south],
+    ]) {
+      const toggle = smartLists.getByRole('button', { name: label, exact: true });
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+      await expect(matching).toBeVisible();
+      await expect(excluded).toHaveCount(0);
+    }
     await search.fill('Fixture South');
+    await expect(roster.getByText('0 matching leads', { exact: true })).toBeVisible();
+    await allLeads.click();
+    await expect(allLeads).toHaveAttribute('aria-pressed', 'true');
+    await expect(south).toBeVisible();
+    await expect(page).not.toHaveURL(/smartList=/);
     await expect(north).toHaveCount(0);
     await expect(south).toBeVisible();
     await search.clear();

@@ -143,6 +143,38 @@
   min-height: 36px;
 }
 
+.pbk-leads-audience-picker {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pbk-leads-surface .pbk-leads-audiences {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+
+.pbk-leads-surface .pbk-leads-audiences button {
+  min-height: 44px;
+  padding-inline: 11px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  text-transform: none;
+}
+
+.pbk-leads-audiences button:not(.active):hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.pbk-leads-audiences button:focus-visible {
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
+}
+
 .pbk-leads-surface .pbk-lead-ledger-row {
   border-inline-start: 2px solid transparent;
 }

@@ -276,8 +276,9 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // The isolated intake test covers role ambiguity, consent changes, and replay without outreach.
   // Restricted contacts receive no seller discovery questions in the review response.
   // The PBK Codex pilot binds the approved brief to one desktop runner and verifies its signed receipt.
+  // HighLevel task review checks only the exact saved lead's linked opportunity.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    '5199967d37a0a8414f9fdf47cd7df26fd796fe12e286b209ec950d45e79cd15e');
+    'f7888e1a8b47aecef1e791c89fd729667ba528157d6eec53b40fb60b41f4ed37');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

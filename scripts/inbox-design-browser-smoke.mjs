@@ -272,7 +272,9 @@ async function verify(engine, viewport, device = {}) {
     assert.equal(sends.length, 3);
     await page.reload();
     await expect(composer).toBeVisible();
+    await expect(composer.getByRole('combobox', { name: /Outbound sender: QA sender/ })).toBeVisible();
     await composer.locator('textarea').fill('Fixture conversation draft');
+    await expect(composer.locator('textarea')).toHaveValue('Fixture conversation draft');
     await expect(composer.getByText(/already submitted/i)).toBeVisible();
     await expect(sendConversation).toBeDisabled();
     assert.equal(sends.length, 3);

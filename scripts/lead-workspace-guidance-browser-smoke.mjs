@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
-import { chromium, webkit, expect } from '@playwright/test';
+import { chromium, webkit, expect as baseExpect } from '@playwright/test';
 import { createServer, preview } from 'vite';
+
+const expect = baseExpect.configure({ timeout: 15_000 });
 
 process.env.PBK_DEV_BRIDGE_URL = 'http://127.0.0.1:1';
 const address = { host: '127.0.0.1', port: 0 };

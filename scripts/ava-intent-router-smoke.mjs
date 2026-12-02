@@ -37,6 +37,11 @@ const screenshot = classifyAvaConversationalIntent('Take a screenshot of the des
 assert.equal(screenshot.action, 'screenshot', 'Screenshots should remain local-control actions.');
 assert.equal(screenshot.needsApproval, true, 'Local desktop control must require approval.');
 
+const build = classifyAvaConversationalIntent('Build with Codex: fix the Inbox status message and run a test.');
+assert.equal(build.action, 'codex_build');
+assert.equal(build.risk, 'high');
+assert.equal(build.needsApproval, true);
+
 const bridge = readFileSync(new URL('./openclaw-local-server.mjs', import.meta.url), 'utf8');
 assert.match(bridge, /function isTrustedManualProviderSendCommand/);
 assert.match(bridge, /manual_provider_send/);

@@ -126,6 +126,10 @@ for (const { name, sellerLine, matched, expected, result } of priceEvidenceResul
       rolloutDecision: 'included',
       guardrailResult: 'passed',
       decision: 'selected',
+      objection: name === 'confirmed competing offer' ? 'competing_offer' : 'price_too_low',
+      eligible: true,
+      outcome: 'selected',
+      reason: 'skill_selected',
     });
     assert.equal(isGovernedSkillToolAllowed(result, 'analyze_deal'), false);
     const reply = buildAvaLiveGovernedSkillReply(buildGovernedSkillNextMove(result), { transcript: sellerLine });
@@ -139,13 +143,24 @@ const priceDecision = (savedAnalyzer, skill = priceEvidenceSkill) => selectGover
   savedAnalyzer,
 }).priceObjectionDecision;
 assert.equal(priceDecision(stale).guardrailResult, 'blocked');
+assert.equal(priceDecision(stale).eligible, false);
+assert.equal(priceDecision(stale).outcome, 'blocked');
+assert.equal(priceDecision(stale).reason, 'analyzer_evidence_unavailable');
 const mismatchedDecision = priceDecision({ ...fresh, leadId: 'different-lead' });
 assert.equal(mismatchedDecision.guardrailResult, 'blocked');
 assert.equal(mismatchedDecision.analyzerRunId, '');
+assert.equal(mismatchedDecision.reason, 'analyzer_lead_mismatch');
 const outsideCanary = priceDecision(fresh, { ...priceEvidenceSkill, status: 'canary', rolloutPercent: 0 });
 assert.equal(outsideCanary.rolloutDecision, 'excluded');
 assert.equal(outsideCanary.guardrailResult, 'not_evaluated');
 assert.equal(outsideCanary.analyzerRunId, '');
+assert.equal(outsideCanary.eligible, true);
+assert.equal(outsideCanary.outcome, 'skipped');
+assert.equal(outsideCanary.reason, 'outside_rollout_cohort');
+const outsideCanaryWithoutEvidence = priceDecision(null, { ...priceEvidenceSkill, status: 'canary', rolloutPercent: 0 });
+assert.equal(outsideCanaryWithoutEvidence.eligible, false);
+assert.equal(outsideCanaryWithoutEvidence.outcome, 'blocked');
+assert.equal(outsideCanaryWithoutEvidence.reason, 'analyzer_evidence_unavailable');
 
 console.log(JSON.stringify(priceEvidenceResults.map(({ name, matched, expected }) => ({ name, matched, expected }))));
 

@@ -62360,12 +62360,44 @@ async function loadAvaPriceObjectionReceipts(leadId) {
       rolloutDecision: decision.rolloutDecision,
       guardrailResult: decision.guardrailResult,
       decision: decision.decision,
+      ...(typeof decision.eligible === 'boolean' ? {
+        objection: decision.objection,
+        eligible: decision.eligible,
+        outcome: decision.outcome,
+        reason: decision.reason,
+      } : {}),
       speechBlocked: row.details.speechBlocked === true,
       action: row.result === 'audio_sent' ? row.details.selectedReplyUsed === true ? 'skill_reply_sent' : 'other_reply_sent'
         : row.result === 'audio_unconfirmed' ? 'audio_unconfirmed' : 'awaiting_speech_proof',
     });
   }
   return { status: 'available', receipts: [...receipts.values()].slice(0, 6) };
+}
+
+async function loadAvaPriceObjectionCounts(since) {
+  const result = await queryPgRows(
+    `SELECT details->'priceObjectionDecision'->>'skillVersionId' AS "skillVersionId",
+            details->'priceObjectionDecision'->>'objection' AS objection,
+            details->'priceObjectionDecision'->'eligible' AS eligible,
+            details->'priceObjectionDecision'->>'outcome' AS outcome,
+            details->'priceObjectionDecision'->>'reason' AS reason,
+            count(*)::integer AS count
+       FROM public.pbk_call_traces
+      WHERE tenant_id = 'pbk' AND event = 'ava_price_objection_decision'
+        AND created_at >= $1 AND source IS DISTINCT FROM 'staff_voice_qa'
+        AND jsonb_typeof(details->'priceObjectionDecision'->'eligible') = 'boolean'
+        AND details->'priceObjectionDecision'->>'outcome' IN ('selected', 'skipped', 'blocked')
+      GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2, 3, 4, 5`,
+    [since]
+  );
+  if (!result.ok) return { ok: false, result: 'price_objection_counts_unavailable' };
+  const totals = { observed: 0, eligible: 0, selected: 0, skipped: 0, blocked: 0 };
+  for (const group of result.rows) {
+    totals.observed += group.count;
+    if (group.eligible) totals.eligible += group.count;
+    totals[group.outcome] += group.count;
+  }
+  return { ok: true, since, totals, groups: result.rows };
 }
 
 async function loadAvaConsultationEvidence(leadId) {
@@ -78225,6 +78257,18 @@ const server = createServer(async (request, response) => {
 
     if (request.method === 'GET' && pathname === '/api/skills/outcomes') {
       json(response, 200, await buildSkillOutcomes());
+      return;
+    }
+
+    if (request.method === 'GET' && pathname === '/api/skills/ava-price-objections') {
+      response.setHeader('Cache-Control', 'no-store');
+      if (!isDirectQualificationFounder(request.headers, BRIDGE_API_KEY)) {
+        json(response, 403, { ok: false, result: 'founder_auth_required' });
+        return;
+      }
+      const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+      const counts = await loadAvaPriceObjectionCounts(since);
+      json(response, counts.ok ? 200 : 503, counts);
       return;
     }
 

@@ -251,14 +251,16 @@ function scoreSkill(skill = {}, context = {}) {
     'blockedEmotionPhases',
     'doNotUseEmotionalPhases',
   ]);
-  const evidenceBlocked = requiresAnalyzer && (
-    !context.savedAnalyzer || context.savedAnalyzer.leadId !== context.leadId ||
-    !['price_too_low', 'competing_offer'].includes(turn?.objection) ||
-    hasUncertainProperty(transcript.toLowerCase()) ||
-    /\b(?:legal advice|tax advice|tax and legal advice|legal and tax advice)\b/i.test(transcript)
-  );
+  let evidenceBlockReason;
+  if (requiresAnalyzer) {
+    if (!context.savedAnalyzer) evidenceBlockReason = 'analyzer_evidence_unavailable';
+    else if (context.savedAnalyzer.leadId !== context.leadId) evidenceBlockReason = 'analyzer_lead_mismatch';
+    else if (!['price_too_low', 'competing_offer'].includes(turn?.objection)) evidenceBlockReason = 'objection_not_supported';
+    else if (hasUncertainProperty(transcript.toLowerCase())) evidenceBlockReason = 'property_uncertain';
+    else if (/\b(?:legal advice|tax advice|tax and legal advice|legal and tax advice)\b/i.test(transcript)) evidenceBlockReason = 'legal_or_tax_advice';
+  }
   if (
-    evidenceBlocked ||
+    evidenceBlockReason ||
     (emotion && blockedEmotions.includes(emotion)) ||
     (intent && blockedIntents.includes(intent)) ||
     (lastObjection && blockedObjections.includes(lastObjection)) ||
@@ -270,6 +272,7 @@ function scoreSkill(skill = {}, context = {}) {
       name: String(skill.name || ''),
       score: 0,
       reasons: ['guardrail_blocked'],
+      blockReason: evidenceBlockReason || 'skill_policy_blocked',
       matchedTriggers: [],
       skill,
     };
@@ -430,6 +433,21 @@ function buildPriceObjectionDecision(skills, scored, selected, context) {
   const guardrailResult = !candidate ? 'not_evaluated'
     : candidate.reasons.includes('guardrail_blocked') ? 'blocked' : 'passed';
   const evidence = selectedPriceSkill && context.savedAnalyzer?.leadId === leadId ? context.savedAnalyzer : null;
+  // Evaluate the denominator before cohort assignment, without changing routing.
+  const { blockReason } = candidate ?? scoreSkill(skill, context);
+  let outcome = 'skipped';
+  let reason = 'score_below_threshold';
+  if (selectedPriceSkill) {
+    outcome = 'selected';
+    reason = 'skill_selected';
+  } else if (blockReason) {
+    outcome = 'blocked';
+    reason = blockReason;
+  } else if (!candidate) {
+    reason = 'outside_rollout_cohort';
+  } else if (selected) {
+    reason = 'another_skill_selected';
+  }
   return {
     leadId,
     analyzerRunId: evidence?.analyzerRunId || '',
@@ -438,6 +456,10 @@ function buildPriceObjectionDecision(skills, scored, selected, context) {
     rolloutDecision,
     guardrailResult,
     decision: selectedPriceSkill ? 'selected' : 'not_selected',
+    objection: turn.objection,
+    eligible: !blockReason,
+    outcome,
+    reason,
   };
 }
 

@@ -28,6 +28,14 @@ records[0].ghlRelationship = { roles: ['realtors', 'investors', 'jv-partners'], 
   { id: 'opportunity-one', pipeline: 'Realtor Partners', stage: 'Partner introduction', status: 'open' },
 ] };
 records[1].ghlRelationship = { roles: ['investors'], opportunities: [] };
+if (relationshipOnly) {
+  records.unshift(
+    { id: 'ghl-test-location-test-fixture', source: 'gohighlevel', seller: { name: 'pbk staging qa home mobile 20261104161511 no outreach' },
+      ghlRelationship: { locationId: 'test-location', contactId: 'test-fixture', roles: [] }, score: 99 },
+    { id: 'ghl-test-location-unverified', source: 'gohighlevel', seller: { name: 'pbk qa outreach consultant' },
+      ghlRelationship: { locationId: 'test-location', contactId: 'unverified', roles: [] }, score: 98 },
+  );
+}
 records.push(...Array.from({ length: 6 }, (_, i) => ({ id: `sample-page-${i}`, seller: { name: `Sample Page ${i}` }, assignedAgent: 'Sample Setter', score: 30 })));
 const before = JSON.stringify(records);
 let server;
@@ -95,6 +103,8 @@ try {
       const group = (id, selected = false) => page.locator(`[data-lead-workflow-id="${id}"]${selected ? '.is-preview' : ':not(.is-preview)'}`).filter({ visible: true });
       const previewButton = name => roster.getByRole('button', { name: new RegExp(`^Preview lead ${name} at`) });
       if (relationshipOnly) {
+        await expect(group('ghl-test-location-unverified')).toHaveCount(1);
+        await expect(group('ghl-test-location-test-fixture')).toHaveCount(0);
         for (const [smartList, expected] of [['Realtors', 1], ['Investors', 2], ['JV Partners', 1]]) {
           await page.getByRole('button', { name: smartList, exact: true }).click();
           await expect(roster.locator('[data-lead-workflow-id]:not(.is-preview)').filter({ visible: true })).toHaveCount(expected);

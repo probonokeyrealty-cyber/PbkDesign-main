@@ -200,7 +200,7 @@
     "test:render-docker-imports": "node ./scripts/render-docker-imports-smoke.mjs",
     "test:shell-production-boot": "node ./scripts/shell-production-boot-smoke.mjs",
     "test:stale-chunk-recovery": "node ./scripts/stale-chunk-recovery-smoke.mjs && node --test ./scripts/deploy-work-protection.node-test.mjs",
-    "test:deploy-work-protection-browser": "node --test ./scripts/deploy-work-protection-browser.node-test.mjs",
+    "test:update-work-protection-browser": "node --test ./scripts/deploy-work-protection-browser.node-test.mjs",
     "test:ava-intent-router": "node ./scripts/ava-intent-router-smoke.mjs",
     "test:ava-chat-local-command": "npm run test:ava-intent-router && node ./scripts/ava-chat-local-command-smoke.mjs && node --test ./scripts/ava-chat-stream-client.node-test.mjs",
     "test:ava-design-browser": "npm run build && node ./scripts/ava-design-browser-smoke.mjs",

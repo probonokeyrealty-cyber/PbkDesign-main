@@ -58,4 +58,4 @@ jobs:
       - name: Verify isolated Inbox draft recovery on desktop and mobile
         run: node scripts/conversation-draft-recovery-browser-smoke.mjs --build=dist
       - name: Verify updates preserve open work on desktop and mobile
-        run: npm run test:deploy-work-protection-browser
+        run: npm run test:update-work-protection-browser

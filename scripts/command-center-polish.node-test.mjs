@@ -38,3 +38,14 @@ test('polish CI covers shell entry and build configuration changes without deplo
   assert.ok(workflow.includes('contents: read'));
   assert.ok(!/^\s*run:.*\b(?:deploy|publish)\b/m.test(workflow));
 });
+
+test('polish CI runs the isolated update-safety browser suite', async () => {
+  const workflow = await read('.github/workflows/command-center-polish-verify.yml');
+  const { scripts } = JSON.parse(await read('package.json'));
+  assert.equal(
+    scripts['test:update-work-protection-browser'],
+    'node --test ./scripts/deploy-work-protection-browser.node-test.mjs',
+  );
+  assert.ok(workflow.includes('run: npm run test:update-work-protection-browser'));
+  assert.ok(workflow.includes("'scripts/deploy-work-protection*'"));
+});

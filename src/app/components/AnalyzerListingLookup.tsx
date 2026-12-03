@@ -324,7 +324,7 @@ export function LeadListingPhotos({
     <div>
       <div className="flex items-center justify-between gap-3 mb-3">
         <span className="pbk-property-label">
-          {showingSaved ? 'Saved listing snapshot' : 'Listing photos · Apify'}
+          {showingSaved ? 'Saved listing photos' : 'Listing photos · Apify'}
         </span>
         <button
           type="button"
@@ -347,7 +347,7 @@ export function LeadListingPhotos({
       )}
       {!showingSaved && result.status === 'found' && (
         <p className="pbk-property-evidence-note">
-          Latest cached listing photos. Refresh does not replace the saved snapshot.
+          Photos from a saved listing search. Refresh does not replace the photos already saved to this lead.
         </p>
       )}
       {showingSaved && ['missing', 'error'].includes(result.status) && (

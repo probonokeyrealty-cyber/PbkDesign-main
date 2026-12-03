@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { chromium, devices, expect as baseExpect, webkit } from '@playwright/test';
-import { createServer } from 'vite';
+import { createServer, preview } from 'vite';
 import { mkdirSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 
 process.env.PBK_DEV_BRIDGE_URL = 'http://127.0.0.1:1';
 const qaRoot = process.env.PBK_LEAD_WORKFLOW_QA_DIR;
@@ -15,8 +15,13 @@ const artifactDir = qaRoot ? join(qaRoot, 'leads-design') : '.pbk-local';
 if (qaRoot) mkdirSync(artifactDir, { recursive: true });
 const fixtureStarted = performance.now();
 if (trace) console.log(JSON.stringify({ diagnostic: 'lead-design-fixture-start' }));
-const server = await createServer({ ...(qaRoot ? { cacheDir: join(artifactDir, 'vite-cache') } : {}), server: { host: '127.0.0.1', port: 0, watch: null } });
-await server.listen();
+const buildArgument = process.argv.find(arg => arg.startsWith('--build='));
+const server = buildArgument ? await preview({
+  envDir: resolve(artifactDir),
+  build: { outDir: resolve(buildArgument.slice('--build='.length)) },
+  preview: { host: '127.0.0.1', port: 0 },
+}) : await createServer({ ...(qaRoot ? { cacheDir: join(artifactDir, 'vite-cache') } : {}), server: { host: '127.0.0.1', port: 0, watch: null } });
+if (!buildArgument) await server.listen();
 if (trace) console.log(JSON.stringify({ diagnostic: 'lead-design-fixture-ready', ms: Math.round(performance.now() - fixtureStarted) }));
 const expect = baseExpect.configure({ timeout: 20_000 });
 const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
@@ -65,9 +70,10 @@ const leadB = {
 };
 const analyzerKey = 'pbk:local:analyzer:current-deal';
 
-async function verify(browserType, viewport, device = {}) {
+async function verify(browserType, viewport, device = {}, coldIntake = false) {
   const browser = await browserType.launch();
-  let page, phase = 'bootstrap';
+  let page, phase = 'bootstrap', releasePortalChunk, releaseCreate;
+  let portalChunkHeld = false;
   const pending = new Map(), events = [], transitions = [];
   const started = performance.now();
   const note = (kind, path, extra = {}) => {
@@ -97,7 +103,12 @@ async function verify(browserType, viewport, device = {}) {
     const unexpectedWrites = [];
     const previews = [];
     const enrichments = [];
+    let holdCreate = false;
     await page.addInitScript(({ key, value }) => {
+      window.PBK = {
+        openclaw: { getConfig: () => ({ endpoint: location.origin, apiKey: 'fixture-only' }) },
+      };
+      localStorage.setItem('pbk:local:openclaw-config', JSON.stringify({ endpoint: location.origin, apiKey: 'fixture-only' }));
       if (!sessionStorage.getItem(key)) sessionStorage.setItem(key, JSON.stringify(value));
     }, { key: `${analyzerKey}:session`, value: {
       address: '47 Analyzer Fixture Road', sellerName: 'Fixture Analyzer', sellerEmail: 'seed@example.invalid',
@@ -109,6 +120,11 @@ async function verify(browserType, viewport, device = {}) {
       const method = request.method();
       const path = url.pathname;
       if (url.origin !== origin) return route.abort();
+      if (coldIntake && (/\/assets\/LeadPortal-[^/]+\.js$/.test(path) || path === '/src/app/routes/LeadPortal.tsx')) {
+        portalChunkHeld = true;
+        await new Promise(resolve => { releasePortalChunk = resolve; });
+        return route.continue();
+      }
       const leadPath = path.match(/^\/api\/leads\/([^/]+)(?:\/full)?$/);
       if (path === '/api/property-data/attom-preview' && method === 'POST') {
         const address = request.postDataJSON();
@@ -144,6 +160,7 @@ async function verify(browserType, viewport, device = {}) {
       if (path === '/api/leads' && method === 'POST') {
         const body = request.postDataJSON();
         writes.push({ method, path, body });
+        if (holdCreate) await new Promise(resolve => { releaseCreate = resolve; });
         const lead = { ...body, id: 'fixture-created', leadId: 'fixture-created' };
         rows.set(lead.id, lead);
         return route.fulfill({ json: { ok: true, lead } });
@@ -182,10 +199,33 @@ async function verify(browserType, viewport, device = {}) {
     const south = roster.getByRole('button', { name: /^Preview lead Fixture South/ });
     await expect(north).toBeVisible();
     await expect(south).toBeVisible();
+    if (coldIntake) {
+      phase = 'cold-create-navigation';
+      await page.getByRole('button', { name: 'Add seller', exact: true }).click();
+      await expect(page.getByPlaceholder('Seller full name')).toHaveValue('Fixture Analyzer');
+      await page.getByRole('button', { name: 'Create lead', exact: true }).click();
+      await expect.poll(() => portalChunkHeld).toBe(true);
+      const oldView = page.locator('.pbk-leads-surface');
+      if (await oldView.isVisible()) {
+        await expect(oldView).toHaveAttribute('aria-busy', 'true');
+        await expect(page.getByRole('button', { name: 'Add seller', exact: true })).toBeDisabled();
+        assert.equal(await oldView.getAttribute('data-pbk-unsaved-work'), 'false');
+      } else {
+        await expect(page.getByPlaceholder('Seller full name')).toHaveCount(0);
+      }
+      assert.equal(writes.length, 1, 'A delayed destination must not create another record');
+      assert.deepEqual(unexpectedWrites, []);
+      releasePortalChunk();
+      await expect(page).toHaveURL(/\/leads\/fixture-created$/);
+      await expect(page.getByRole('navigation', { name: 'Lead workspace sections' })).toBeVisible();
+      await expect(oldView).toHaveCount(0);
+      console.log(`${browserType.name()} ${viewport.width}px: cold create navigation holds intake until the destination is ready.`);
+      return;
+    }
     const northRow = north.locator('xpath=ancestor::*[contains(@class,"lead-mobile-card") or contains(@class,"pbk-lead-ledger-row")][1]');
     const southRow = south.locator('xpath=ancestor::*[contains(@class,"lead-mobile-card") or contains(@class,"pbk-lead-ledger-row")][1]');
     await expect(northRow.locator('[data-stage-source="ghl"]')).toContainText('Setter');
-    await expect(northRow.locator('time[title="GoHighLevel stage change"]')).toHaveAttribute('datetime', savedAt);
+    await expect(northRow.locator('time[title="CRM stage change"]')).toHaveAttribute('datetime', savedAt);
     await expect(northRow.getByText('Consent on file', { exact: true })).toBeVisible();
     await expect(northRow.getByText('Confirm the closing date', { exact: true })).toBeVisible();
     await expect(southRow.getByText('Contact blocked', { exact: true })).toBeVisible();
@@ -259,12 +299,30 @@ async function verify(browserType, viewport, device = {}) {
       await page.screenshot({ path: join(artifactDir, `leads-${browserType.name()}-${viewport.width}.png`) });
     }
 
-    await page.getByRole('button', { name: 'Add seller', exact: true }).click();
+    await page.goto(`${origin}/leads?new=1`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await expect(page.getByPlaceholder('Seller full name')).toHaveValue('Fixture Analyzer');
     const createAddress = page.getByPlaceholder('Property street address');
     await page.getByPlaceholder('Columbus').fill('Example City');
     await page.getByPlaceholder('OH').fill('CA');
     await page.getByPlaceholder('43215').fill('90210');
+    const intakeNotes = '  Synthetic intake notes\nKeep this exact spacing.  ';
+    await page.getByRole('dialog', { name: 'Create lead', exact: true }).getByRole('textbox', { name: 'Seller notes', exact: true }).fill(intakeNotes);
+    await page.getByRole('button', { name: 'Close new lead form', exact: true }).click();
+    const closedDraftMarker = await page.locator('.pbk-leads-surface').getAttribute('data-pbk-unsaved-work');
+    const analyzerBeforeReopen = await page.evaluate(key => {
+      const before = sessionStorage.getItem(key);
+      sessionStorage.setItem(key, JSON.stringify({ ...JSON.parse(before), sellerName: 'Different sample seed' }));
+      return before;
+    }, `${analyzerKey}:session`);
+    await page.getByRole('button', { name: 'Add seller', exact: true }).click();
+    await expect(page.getByPlaceholder('Columbus')).toHaveValue('Example City');
+    await expect(page.getByPlaceholder('Seller full name')).toHaveValue('Fixture Analyzer');
+    await expect(page.getByPlaceholder('OH')).toHaveValue('CA');
+    await expect(page.getByPlaceholder('43215')).toHaveValue('90210');
+    await expect(page.getByRole('dialog', { name: 'Create lead', exact: true }).getByRole('textbox', { name: 'Seller notes', exact: true })).toHaveValue(intakeNotes);
+    assert.equal(closedDraftMarker, 'true', 'A closed React-only intake draft must still block automatic updates');
+    assert.equal(writes.length, 0, 'Closing and reopening a draft must not create or save a lead');
+    await page.evaluate(({ key, value }) => sessionStorage.setItem(key, value), { key: `${analyzerKey}:session`, value: analyzerBeforeReopen });
     const streetBox = await createAddress.boundingBox();
     const cityBox = await page.getByPlaceholder('Columbus').boundingBox();
     const stateBox = await page.getByPlaceholder('OH').boundingBox();
@@ -289,12 +347,39 @@ async function verify(browserType, viewport, device = {}) {
     await expect(page.getByText('1,850 sq ft', { exact: true })).toHaveCount(0);
     await createAddress.fill('47 Analyzer Fixture Road');
     await expect(page.getByText('1,850 sq ft', { exact: true })).toHaveCount(0);
+    const intakeDialog = page.getByRole('dialog', { name: 'Create lead', exact: true });
+    await intakeDialog.getByRole('textbox', { name: 'Seller notes', exact: true }).scrollIntoViewIfNeeded();
+    const intakeGeometry = await intakeDialog.evaluate(dialog => {
+      const box = selector => {
+        const rect = dialog.querySelector(selector).getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom };
+      };
+      return { body: box('.pbk-new-lead-modal-body'), footer: box('.pbk-new-lead-modal-footer'),
+        notes: box('textarea[placeholder="Anything Ava should know before the first call."]') };
+    });
+    assert(intakeGeometry.notes.top >= intakeGeometry.body.top - 1
+      && intakeGeometry.notes.bottom <= intakeGeometry.body.bottom + 1,
+    'Scrolled notes must stay inside the original modal scroll area');
+    assert(intakeGeometry.footer.top >= intakeGeometry.body.bottom - 1,
+      'The intake footer must not cover the form scroll area');
+    if (process.env.PBK_LEADS_DESIGN_SCREENSHOTS === '1') {
+      await page.getByRole('dialog', { name: 'Create lead', exact: true }).screenshot({ path: join(artifactDir, `intake-draft-${browserType.name()}-${viewport.width}.png`), animations: 'disabled' });
+    }
+    holdCreate = true;
     await page.getByRole('button', { name: 'Create lead', exact: true }).click();
+    await expect.poll(() => writes.length).toBe(1);
+    await expect(page.getByPlaceholder('Seller full name')).toBeDisabled();
+    await expect(page.getByRole('dialog', { name: 'Create lead', exact: true }).getByRole('textbox', { name: 'Seller notes', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Close new lead form', exact: true })).toBeDisabled();
+    await expect(page.getByRole('dialog', { name: 'Create lead', exact: true }).getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Add seller', exact: true })).toBeDisabled();
+    releaseCreate();
     await expect(page).toHaveURL(/\/leads\/fixture-created$/);
     assert.equal(writes[0].body.property.address, '47 Analyzer Fixture Road');
     assert.equal(writes[0].body.property.arv, 240000);
     await page.getByRole('button', { name: 'Back to leads', exact: true }).click();
     await expect(north).toBeVisible();
+    await expect(page.locator('.pbk-leads-surface')).toHaveAttribute('data-pbk-unsaved-work', 'false');
     await roster.getByRole('link', { name: 'Open lead Fixture North at 123 Fixture Avenue', exact: true }).click();
     await expect(page).toHaveURL(/\/leads\/fixture-north$/);
     await expect(page.getByRole('heading', { name: 'Fixture North', exact: true })).toBeVisible();
@@ -465,17 +550,28 @@ async function verify(browserType, viewport, device = {}) {
     }
     throw error;
   } finally {
+    releaseCreate?.();
+    releasePortalChunk?.();
     if (trace && page) await page.context().tracing.stop({ path: join(artifactDir, `trace-${browserType.name()}-${viewport.width}-${process.pid}.zip`) }).catch(() => {});
     await browser.close();
   }
 }
 
 try {
+  const coldOnly = process.env.PBK_LEADS_DESIGN_COLD_ONLY === '1';
   if (engine !== 'webkit') {
-    await verify(chromium, { width: 1440, height: 900 });
-    await verify(chromium, { width: 390, height: 844 }, devices['Pixel 7']);
+    if (!coldOnly) {
+      await verify(chromium, { width: 1440, height: 900 });
+      await verify(chromium, { width: 390, height: 844 }, devices['Pixel 7']);
+    }
+    await verify(chromium, { width: 1440, height: 900 }, {}, true);
+    await verify(chromium, { width: 390, height: 844 }, devices['Pixel 7'], true);
   }
-  if (engine !== 'chromium') await verify(webkit, { width: 390, height: 844 }, devices['iPhone 13']);
+  if (engine !== 'chromium') {
+    if (!coldOnly) await verify(webkit, { width: 390, height: 844 }, devices['iPhone 13']);
+    await verify(webkit, { width: 390, height: 844 }, devices['iPhone 13'], true);
+  }
 } finally {
-  await server.close();
+  if (buildArgument) await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve()));
+  else await server.close();
 }

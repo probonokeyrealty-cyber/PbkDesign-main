@@ -230,8 +230,8 @@ function getCampaignHoldAction(status = '') {
     label: paused ? 'Request restart' : 'Request pause',
     toastTitle: paused ? 'Restart approval requested' : 'Pause approval requested',
     toastDesc: paused
-      ? 'The approval board owns the restart before provider sends resume.'
-      : 'The approval board owns the pause request before provider state changes.',
+      ? 'The restart request needs approval before outreach can resume.'
+      : 'The pause request needs approval before outreach can be paused.',
   };
 }
 
@@ -251,9 +251,9 @@ function channelLabel(channel = 'email') {
 }
 
 function channelProvider(channel = 'email') {
-  if (channel === 'sms' || channel === 'call') return 'Telnyx';
-  if (channel === 'mixed') return 'Telnyx + Instantly';
-  return 'Instantly';
+  if (channel === 'sms' || channel === 'call') return 'Phone outreach';
+  if (channel === 'mixed') return 'Phone and email outreach';
+  return 'Email outreach';
 }
 
 function campaignSenderQuery(channel = 'email') {
@@ -263,14 +263,14 @@ function campaignSenderQuery(channel = 'email') {
       channel: 'email',
       provider: 'instantly',
       presentationChannel: 'email' as const,
-      label: 'Instantly email account',
+      label: 'Email account',
     };
   }
   return {
     channel: 'sms',
     provider: 'telnyx',
     presentationChannel: normalized === 'call' ? ('call' as const) : ('sms' as const),
-    label: normalized === 'call' ? 'Telnyx calling number' : 'Telnyx SMS number',
+    label: normalized === 'call' ? 'Calling number' : 'Texting number',
   };
 }
 
@@ -1344,8 +1344,7 @@ function CampaignWizard({
               Pick a <em>channel</em>.
             </h3>
             <p>
-              Email goes through Instantly. Calls and SMS go through Telnyx. Provider actions stay
-              approval-gated through the bridge.
+              Choose how to reach your leads. Outreach still requires approval.
             </p>
             <div className="pbk-channel-grid">
               {['email', 'call', 'sms'].map((channel) => {
@@ -1362,17 +1361,16 @@ function CampaignWizard({
                       <Icon size={22} />
                     </span>
                     <strong>{channelLabel(channel)}</strong>
-                    <span>{channelProvider(channel)} - approval gated - tracked</span>
+                    <span>Approval required before outreach</span>
                   </button>
                 );
               })}
             </div>
             <div className="pbk-campaign-sender-panel">
               <div className="pbk-campaign-sender-copy">
-                <strong>Choose the live From identity</strong>
+                <strong>Choose your sending account or number</strong>
                 <span>
-                  PBK will save this exact {senderQuery.label} into the bridge campaign and approval
-                  packet.
+                  This {senderQuery.label} will be included in your campaign and approval request.
                 </span>
               </div>
               <SenderIdentitySelect
@@ -1419,13 +1417,13 @@ function CampaignWizard({
             <h3>
               Choose <em>lead source</em>.
             </h3>
-            <p>Lead groups come from the bridge, not from prototype samples.</p>
+            <p>Choose a saved lead group for this campaign.</p>
             {leadSourcesFallback && (
               <PbkPanel className="border-amber-400/30 bg-amber-950/20 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <span className="text-sm text-amber-100">
-                    No synced lead group is available yet. Save a draft, then request approval once
-                    the live lead list is loaded.
+                    No saved lead group is available yet. Save a draft, then request approval once
+                    your lead list is available.
                   </span>
                   <PbkButton
                     type="button"
@@ -1452,7 +1450,7 @@ function CampaignWizard({
                   <span className="radio" />
                   <span className="info">
                     <strong>{item.label || item.id}</strong>
-                    <span>{item.note || 'Bridge lead-source segment'}</span>
+                    <span>{item.note || 'Saved lead group'}</span>
                   </span>
                   <span className="count">{formatNumber(item.count || 0)} leads</span>
                 </button>
@@ -1466,8 +1464,8 @@ function CampaignWizard({
               Pick a <em>template</em>.
             </h3>
             <p>
-              Starter copy is ranked by the campaign bridge using channel, lead source, and recorded
-              campaign outcomes. The generic reply catalog remains the fallback source.
+              Suggested messages use your channel, lead group, and past campaign results.
+              General reply templates are available when no campaign-specific suggestion is ready.
             </p>
             {templateStatus === 'loading' && (
               <div className="grid gap-3 sm:grid-cols-2">
@@ -1478,7 +1476,7 @@ function CampaignWizard({
             {templateStatus === 'error' && (
               <PbkPanel className="border-amber-400/30 bg-amber-950/20 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <span className="text-sm text-amber-100">Template catalog did not load.</span>
+                  <span className="text-sm text-amber-100">Message templates could not be loaded.</span>
                   <PbkButton size="sm" variant="ghost" onClick={onRefreshTemplates}>
                     Retry
                   </PbkButton>
@@ -1501,7 +1499,7 @@ function CampaignWizard({
                     aria-pressed={draft.templateId === template.key}
                   >
                     <strong>{template.label}</strong>
-                    <span>{String(template.text || 'No body returned.').slice(0, 140)}</span>
+                    <span>{String(template.text || 'No message text available.').slice(0, 140)}</span>
                     <span className="meta">
                       <span>{template.channel}</span>
                       <span>{template.version}</span>
@@ -1512,8 +1510,8 @@ function CampaignWizard({
             )}
             {templateStatus === 'ready' && templateOptions.length === 0 && (
               <PbkEmpty
-                title="No reply templates returned"
-                description="Use custom copy for now. The bridge returned no ranked or catalog templates."
+                title="No message templates available"
+                description="Write your own opening message for this campaign."
               />
             )}
             <PbkDataSource endpoint="GET /api/replies/templates" status="ships" />
@@ -1560,7 +1558,7 @@ function CampaignWizard({
             <h3>
               Set the <em>schedule</em>.
             </h3>
-            <p>Choose when the bridge may begin outreach after approval.</p>
+            <p>Choose when outreach may begin after approval.</p>
             <div className="pbk-schedule-list">
               <label className="pbk-schedule-row">
                 <span className="label">Campaign name</span>
@@ -1679,8 +1677,8 @@ function CampaignWizard({
                 <h5>Estimated spend</h5>
                 <div className="big">{formatMoney(estimatedCost)}</div>
                 <p>
-                  Estimate uses the selected bridge lead-source count and current channel. Provider
-                  billing remains source-of-truth at send time.
+                  This estimate uses your lead-group size and outreach channel.
+                  Actual charges are determined by your connected account when outreach is sent.
                 </p>
               </div>
             </div>
@@ -1809,7 +1807,7 @@ export function Campaigns() {
       setStatus('error');
       setDrilldown(null);
       setCampaignRuntimeFallbackReason('');
-      setError(loadError instanceof Error ? loadError.message : 'Campaign bridge request failed.');
+      setError(loadError instanceof Error ? loadError.message : 'Campaigns could not be loaded.');
     }
   }, [search, statusFilter]);
 
@@ -2011,7 +2009,7 @@ export function Campaigns() {
       setSaveError(
         `Campaign save not confirmed. Retrying uses the same draft. ${campaignActionError(
           submitError,
-          'The bridge did not confirm the save.'
+          'The campaign save was not confirmed.'
         )}`
       );
     } finally {
@@ -2048,7 +2046,7 @@ export function Campaigns() {
         tone: 'error',
         critical: true,
         title: 'Approval request failed',
-        desc: campaignActionError(actionError, 'The bridge rejected the request.'),
+        desc: campaignActionError(actionError, 'The campaign request was not accepted.'),
       });
     } finally {
       actionInFlight.current = false;
@@ -2080,7 +2078,7 @@ export function Campaigns() {
         tone: 'error',
         critical: true,
         title: 'Campaign approval action failed',
-        desc: campaignActionError(actionError, 'The bridge rejected the update.'),
+        desc: campaignActionError(actionError, 'The campaign update was not accepted.'),
       });
     } finally {
       actionInFlight.current = false;
@@ -2093,7 +2091,7 @@ export function Campaigns() {
     const approvalRequired = requiresCampaignCancelApproval(campaign);
     const confirmed = window.confirm(
       approvalRequired
-        ? `Request cancellation approval for "${campaign.name || campaign.id}"? This queues the campaign for review before any provider changes are made.`
+        ? `Request cancellation approval for "${campaign.name || campaign.id}"? Outreach will not change until this request is approved.`
         : `Cancel draft campaign "${campaign.name || campaign.id}"?`
     );
     if (!confirmed) return;
@@ -2137,7 +2135,7 @@ export function Campaigns() {
         tone: 'error',
         critical: true,
         title: 'Campaign cancel failed',
-        desc: campaignActionError(actionError, 'The bridge rejected the action.'),
+        desc: campaignActionError(actionError, 'The campaign action was not accepted.'),
       });
     } finally {
       actionInFlight.current = false;
@@ -2240,7 +2238,7 @@ export function Campaigns() {
               <div className="flex items-start gap-3 text-red-100">
                 <AlertCircle size={18} />
                 <div>
-                  <div className="font-semibold">Campaign bridge unavailable</div>
+                  <div className="font-semibold">Campaigns are unavailable</div>
                   <div className="mt-1 text-sm text-red-200/80">{error}</div>
                 </div>
               </div>
@@ -2271,7 +2269,7 @@ export function Campaigns() {
         {status === 'ready' && campaigns.length > 0 && displayedCampaigns.length === 0 && (
           <PbkEmpty
             title="No campaigns match these filters"
-            description="Change the channel or status filter. The list only renders bridge-returned campaigns."
+                  description="Try another channel or status filter. Only saved campaigns appear here."
           />
         )}
 

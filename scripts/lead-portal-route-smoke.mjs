@@ -116,7 +116,8 @@ assert(
 assert(
   portal.includes('toolResult') &&
     portal.includes('providerLive') &&
-    portal.includes('Call staged; provider not live'),
+    portal.includes('Live call not confirmed') &&
+    portal.includes('Simulation only; no live call was confirmed'),
   'Call feedback must inspect the nested /invoke result and distinguish simulated calls.'
 );
 assert(

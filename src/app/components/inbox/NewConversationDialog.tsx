@@ -227,7 +227,7 @@ export function NewConversationDialog({ open, onClose, onResolved }: NewConversa
     try {
       const response = await resolveConversationThreadRequest(id);
       if (!response.thread) {
-        throw new Error('The bridge did not return a conversation thread.');
+        throw new Error('The conversation could not be opened.');
       }
       onResolved(response.thread, channel);
     } catch (resolveError) {
@@ -255,7 +255,7 @@ export function NewConversationDialog({ open, onClose, onResolved }: NewConversa
     const requiredRecipient =
       channel === 'sms' ? quickLeadDraft.phone.trim() : quickLeadDraft.email.trim();
     if (!quickLeadDraft.name.trim()) {
-      setError('Seller name is required before PBK can create a canonical lead.');
+      setError('Enter a seller name before adding this lead.');
       return;
     }
     if (!requiredRecipient) {
@@ -271,10 +271,10 @@ export function NewConversationDialog({ open, onClose, onResolved }: NewConversa
     try {
       const created = await createLeadRequest(buildQuickLeadPayload(quickLeadDraft, channel));
       const leadId = unwrapCreatedLeadId(created);
-      if (!leadId) throw new Error('The bridge created a lead but did not return a lead id.');
+      if (!leadId) throw new Error('A lead was created, but its reference is missing. Check Leads before adding it again.');
       const response = await resolveConversationThreadRequest(leadId);
       if (!response.thread) {
-        throw new Error('The bridge did not return a conversation thread for the new lead.');
+        throw new Error('The lead was added, but its conversation could not be opened. Check Leads before adding it again.');
       }
       onResolved(response.thread, channel);
     } catch (createError) {
@@ -301,11 +301,10 @@ export function NewConversationDialog({ open, onClose, onResolved }: NewConversa
       >
         <header>
           <div>
-            <div className="pbk-eyebrow">Canonical seller timeline</div>
+            <div className="pbk-eyebrow">Seller conversation</div>
             <h2 id="new-conversation-title">Start a new message</h2>
             <p>
-              Choose an existing PBK lead. The bridge opens one shared seller thread, then Telnyx or
-              Instantly handles delivery.
+              Choose a lead to open their conversation. Opening a conversation does not send a message.
             </p>
           </div>
           <button type="button" onClick={close} aria-label="Close new message">
@@ -325,7 +324,7 @@ export function NewConversationDialog({ open, onClose, onResolved }: NewConversa
           >
             <MessageSquare size={15} aria-hidden="true" />
             SMS
-            <small>Telnyx number</small>
+            <small>Texting number</small>
           </button>
           <button
             type="button"
@@ -338,7 +337,7 @@ export function NewConversationDialog({ open, onClose, onResolved }: NewConversa
           >
             <Mail size={15} aria-hidden="true" />
             Email
-            <small>Instantly mailbox</small>
+            <small>Email account</small>
           </button>
         </div>
 

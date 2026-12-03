@@ -73,7 +73,7 @@ async function verify(engine, viewport, device = {}) {
     });
 
     await page.goto(`${origin}/memory`);
-    await expect(page.getByRole('heading', { name: 'Memory', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Team knowledge', exact: true })).toBeVisible();
     const comparison = page.getByRole('region', { name: 'Conflicting facts', exact: true });
     await expect(comparison.getByText('$240,000', { exact: true })).toBeVisible();
     await expect(comparison.getByText('$255,000', { exact: true })).toBeVisible();
@@ -90,7 +90,7 @@ async function verify(engine, viewport, device = {}) {
     }
 
     const search = page.getByRole('searchbox', { name: 'Search memories' });
-    const recent = page.getByRole('region', { name: 'Recent memory events' });
+    const recent = page.getByRole('region', { name: 'Recent knowledge updates' });
     const conflictsFilter = page.getByRole('button', { name: /Possible conflicts\s+2/ });
     await conflictsFilter.click();
     await expect(conflictsFilter).toHaveAttribute('aria-pressed', 'true');
@@ -109,7 +109,7 @@ async function verify(engine, viewport, device = {}) {
     await expect(comparison.getByText('$255,000', { exact: true })).toBeVisible();
 
     await card.getByRole('button', { name: 'Pin', exact: true }).click();
-    const pinned = page.getByRole('region', { name: 'Pinned memories' });
+    const pinned = page.getByRole('region', { name: 'Pinned knowledge' });
     await expect(pinned.getByRole('article', { name: 'Call asking price' })).toBeVisible();
     await pinned.getByRole('button', { name: 'Unpin', exact: true }).click();
     await expect(pinned).toHaveCount(0);

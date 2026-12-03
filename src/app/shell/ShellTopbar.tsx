@@ -115,7 +115,7 @@ function initials(label: string) {
 
 export function ShellTopbar({
   theme,
-  themeDataSource = 'Device prefs',
+  themeDataSource = 'This browser',
   onToggleTheme,
 }: ShellTopbarProps) {
   const navigate = useNavigate();
@@ -141,7 +141,7 @@ export function ShellTopbar({
   );
   const accountEmail = text(
     account.email || status.email || import.meta.env.VITE_PBK_ACCOUNT_EMAIL,
-    'Set account in bridge settings'
+    'Add your account details in Settings'
   );
 
   const savedMode = text(settingsUi.operatingMode || settings.operatingMode || status.mode, 'approval');
@@ -206,13 +206,13 @@ export function ShellTopbar({
           if (cancelled) return;
           const source = response.source || response.result || 'bridge';
           setSearchResults(normalizeBridgeSearchResults(response.results || [], needle, source));
-          setSearchSource('Bridge search');
+          setSearchSource('Workspace results');
         })
-        .catch((error) => {
+        .catch(() => {
           if (cancelled) return;
           setSearchResults(fallbackSearchResults);
-          setSearchSource('Local fallback');
-          setSearchError(error instanceof Error ? error.message : 'Bridge search unavailable.');
+          setSearchSource('Available on this device');
+          setSearchError('Full search is unavailable. These results may be incomplete.');
         })
         .finally(() => {
           if (!cancelled) setSearchPending(false);
@@ -240,7 +240,7 @@ export function ShellTopbar({
         actor: 'ShellTopbar',
       });
       if (!response.ok || response.settings?.operatingMode !== operatingMode) {
-        throw new Error('The bridge did not confirm the operating mode.');
+        throw new Error('The operating mode change was not confirmed.');
       }
       await refresh();
       showUiToast({
@@ -301,8 +301,8 @@ export function ShellTopbar({
           >
             <div className="pbk-shell-search-source border-b border-slate-800/80 px-3 py-2 text-[10px] uppercase tracking-[0.18em] text-slate-500">
               {searchPending
-                ? 'Searching bridge'
-                : searchSource || (searchError ? 'Local fallback' : 'Bridge search')}
+                ? 'Searching your workspace'
+                : searchSource || (searchError ? 'Available on this device' : 'Workspace results')}
               {searchError ? ` - ${searchError}` : ''}
             </div>
             {searchResults.map((result) => (

@@ -230,7 +230,7 @@ function getCallPresentation(event: ConversationEvent) {
     ),
     summary: text(
       payload.summary || payload.callSummary || payload.call_summary || event.body || event.subject,
-      'Call completed. A summary will appear when the provider or coaching pipeline returns it.'
+      'Call summary is not available yet.'
     ),
   };
 }
@@ -445,7 +445,7 @@ function ConversationEventRow({
       showUiToast({
         tone: 'error',
         title: 'Could not mark important',
-        desc: error instanceof Error ? error.message : 'The bridge rejected the update.',
+        desc: error instanceof Error ? error.message : 'The activity could not be updated.',
       });
     } finally {
       setActionPending(false);
@@ -469,7 +469,7 @@ function ConversationEventRow({
       showUiToast({
         tone: 'error',
         title: 'Could not remove activity',
-        desc: error instanceof Error ? error.message : 'The bridge rejected the update.',
+        desc: error instanceof Error ? error.message : 'The activity could not be updated.',
       });
     } finally {
       setActionPending(false);
@@ -494,7 +494,7 @@ function ConversationEventRow({
       showUiToast({
         tone: 'error',
         title: 'Spam report failed',
-        desc: error instanceof Error ? error.message : 'The bridge rejected the report.',
+        desc: error instanceof Error ? error.message : 'The spam report could not be saved.',
       });
     } finally {
       setActionPending(false);
@@ -565,7 +565,7 @@ function ConversationEventRow({
           <AlertDialogHeader>
             <AlertDialogTitle>Remove this activity from the seller timeline?</AlertDialogTitle>
             <AlertDialogDescription>
-              PBK will soft-delete the event and keep the provider record intact. You can undo the
+              The original record will stay with your connected account. You can undo the
               removal from the confirmation toast.
             </AlertDialogDescription>
           </AlertDialogHeader>
@@ -617,7 +617,7 @@ function ConversationEventRow({
         <div className="pbk-conversation-body">{body}</div>
         <div className="pbk-conversation-event-meta">
           <span>{formatTime(event.occurredAt)}</span>
-          <span>{text(event.provider, kind)}</span>
+          <details><summary>Source details</summary><span>{text(event.provider, kind)}</span></details>
           <span className={`status ${text(event.status).toLowerCase()}`}>
             {text(event.status, outbound ? 'sent' : 'received').replace(/_/g, ' ')}
           </span>
@@ -701,7 +701,8 @@ function ConversationEventRow({
           <p>{body}</p>
         )}
         <div className="pbk-conversation-event-meta">
-          <span>{text(event.actorName || event.provider, 'PBK runtime')}</span>
+          <span>{text(event.actorName, 'PBK')}</span>
+          {event.provider && <details><summary>Source details</summary><span>{event.provider}</span></details>}
           <span className={`status ${text(event.status).toLowerCase()}`}>
             {text(event.status, 'recorded').replace(/_/g, ' ')}
           </span>
@@ -816,7 +817,7 @@ export function ConversationTimeline({
           <h2>{thread?.title || 'Choose a conversation'}</h2>
           {thread && (
             <p className="pbk-conversation-contact-line">
-              {contactLine || 'No canonical phone or email on this seller yet'}
+              {contactLine || 'No phone number or email address on this seller yet'}
             </p>
           )}
           <p>
@@ -952,7 +953,7 @@ export function ConversationTimeline({
           <div className="pbk-conversation-inline-state">
             <CheckCircle2 size={18} />
             <strong>No activity yet</strong>
-            <span>The seller thread exists, but no provider events have landed.</span>
+            <span>No activity has been received for this conversation yet.</span>
           </div>
         )}
 

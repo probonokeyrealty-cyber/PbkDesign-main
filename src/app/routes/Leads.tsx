@@ -385,9 +385,9 @@ function validateLeadForCall(lead: BridgeRecord) {
 }
 
 function validateContractBeforeSend(form: ContractFormState, lead: BridgeRecord) {
-  if (!text(form.seller1Name)) return 'Seller 1 name is required before DocuSign can be queued.';
+  if (!text(form.seller1Name)) return 'Seller 1 name is required before requesting signatures.';
   if (!isValidEmail(form.seller1Email)) {
-    return 'A valid Seller 1 email is required before DocuSign can be queued.';
+    return 'A valid Seller 1 email is required before requesting signatures.';
   }
   if (!isCallablePhone(getLeadPhone(lead))) {
     return 'A valid lead phone is required before sending this contract packet.';
@@ -935,16 +935,56 @@ function buildLeadsStats(leads: BridgeRecord[]): LeadsStats {
 function LeadsSourceRail() {
   return (
     <details className="pbk-tech-details" aria-label="Leads technical details">
-      <summary>Technical details</summary>
+      <summary>Source details</summary>
       <div className="pbk-leads-source-rail">
-        <PbkDataSource endpoint="GET /api/leads" status="ships" note="full lead roster" />
-        <PbkDataSource endpoint="POST /api/leads" status="ships" note="canonical seller portal" />
-        <PbkDataSource endpoint="GET /state" status="ships" note="snapshot fallback" />
-        <PbkDataSource endpoint="GET /api/leads/:id/full" status="ships" note="lead detail" />
-        <PbkDataSource endpoint="GET /api/leads/:id/last-call" status="ships" note="call memory" />
-        <PbkDataSource endpoint="PATCH /api/leads/:id" status="ships" note="CRM corrections" />
-        <PbkDataSource endpoint="POST /invoke: telnyx_call" status="ships" note="call lane" />
-        <PbkDataSource endpoint="POST /api/contract/send" status="ships" note="contract packet" />
+        <PbkDataSource
+          disclosure={false}
+          endpoint="GET /api/leads"
+          status="ships"
+          note="full lead roster"
+        />
+        <PbkDataSource
+          disclosure={false}
+          endpoint="POST /api/leads"
+          status="ships"
+          note="canonical seller portal"
+        />
+        <PbkDataSource
+          disclosure={false}
+          endpoint="GET /state"
+          status="ships"
+          note="snapshot fallback"
+        />
+        <PbkDataSource
+          disclosure={false}
+          endpoint="GET /api/leads/:id/full"
+          status="ships"
+          note="lead detail"
+        />
+        <PbkDataSource
+          disclosure={false}
+          endpoint="GET /api/leads/:id/last-call"
+          status="ships"
+          note="call memory"
+        />
+        <PbkDataSource
+          disclosure={false}
+          endpoint="PATCH /api/leads/:id"
+          status="ships"
+          note="CRM corrections"
+        />
+        <PbkDataSource
+          disclosure={false}
+          endpoint="POST /invoke: telnyx_call"
+          status="ships"
+          note="call lane"
+        />
+        <PbkDataSource
+          disclosure={false}
+          endpoint="POST /api/contract/send"
+          status="ships"
+          note="contract packet"
+        />
       </div>
     </details>
   );
@@ -953,7 +993,7 @@ function LeadsSourceRail() {
 function LeadsDataSourceDetails({ children }: { children: ReactNode }) {
   return (
     <details className="pbk-tech-details">
-      <summary>Technical details</summary>
+      <summary>Source details</summary>
       {children}
     </details>
   );
@@ -1007,6 +1047,7 @@ function LeadsHero({
   rosterSourceLabel,
   onRefresh,
   onCreateLead,
+  createPending,
 }: {
   loading: boolean;
   error: string | null | undefined;
@@ -1014,6 +1055,7 @@ function LeadsHero({
   rosterSourceLabel: string;
   onRefresh: () => void;
   onCreateLead: () => void;
+  createPending: boolean;
 }) {
   return (
     <section className="pbk-leads-hero">
@@ -1033,7 +1075,12 @@ function LeadsHero({
           <Link to="/leads/batch-review" className="pbk-leads-refresh">
             Batch review
           </Link>
-          <button type="button" className="pbk-leads-create" onClick={onCreateLead}>
+          <button
+            type="button"
+            className="pbk-leads-create"
+            onClick={onCreateLead}
+            disabled={createPending}
+          >
             <Plus size={15} />
             Add seller
           </button>
@@ -1084,7 +1131,12 @@ function LeadsPipelineRail({
           <h2 id="seller-roster-heading">Seller roster</h2>
         </div>
         <LeadsDataSourceDetails>
-          <PbkDataSource endpoint="GET /api/leads" status="ships" note={sourceNote} />
+          <PbkDataSource
+            disclosure={false}
+            endpoint="GET /api/leads"
+            status="ships"
+            note={sourceNote}
+          />
         </LeadsDataSourceDetails>
       </div>
       {children}
@@ -1194,7 +1246,7 @@ function LeadWorkflowContext({
         >
           {currentStage.source && (
             <span className="pbk-lead-workflow-origin">
-              {currentStage.source === 'ghl' ? 'GHL' : 'PBK'}
+              {currentStage.source === 'ghl' ? 'CRM' : 'PBK'}
             </span>
           )}
           {currentStage.text}
@@ -1203,7 +1255,7 @@ function LeadWorkflowContext({
           <time
             className="pbk-lead-workflow-time"
             dateTime={currentStage.occurredAt}
-            title="GoHighLevel stage change"
+            title="CRM stage change"
           >
             {new Date(currentStage.occurredAt).toLocaleString(undefined, {
               month: 'short',
@@ -1275,6 +1327,7 @@ export function Leads() {
   const [editOpen, setEditOpen] = useState(false);
   const [newLeadOpen, setNewLeadOpen] = useState(false);
   const [newLeadForm, setNewLeadForm] = useState<NewLeadFormState>(() => seedNewLeadFromAnalyzer());
+  const [newLeadDraftStarted, setNewLeadDraftStarted] = useState(false);
   const [newLeadStatus, setNewLeadStatus] = useState<DetailStatus | null>(null);
   const [contractOpen, setContractOpen] = useState(false);
   const [contractConfirmOpen, setContractConfirmOpen] = useState(false);
@@ -1351,6 +1404,15 @@ export function Leads() {
   const leadActionLockRef = useRef(false);
   const selectedLeadRef = useRef<BridgeRecord | null>(null);
   const isLeadActionBusy = saving || Boolean(leadActionPending);
+  const openNewLeadModal = useCallback(() => {
+    if (leadActionLockRef.current) return;
+    if (!newLeadDraftStarted) {
+      setNewLeadForm(seedNewLeadFromAnalyzer());
+      setNewLeadDraftStarted(true);
+    }
+    setNewLeadStatus(null);
+    setNewLeadOpen(true);
+  }, [newLeadDraftStarted]);
   const leads = useMemo(() => leadRoster ?? snapshotLeads, [leadRoster, snapshotLeads]);
 
   const selectSmartList = (list: LeadSmartList) => {
@@ -1458,13 +1520,8 @@ export function Leads() {
       if (match) setSelectedLeadId(getLeadId(match));
     }
 
-    if (searchParams.get('new') === '1') {
-      setNewLeadForm(seedNewLeadFromAnalyzer());
-      setNewLeadOpen(true);
-      setNewLeadStatus({
-        tone: 'info',
-        text: 'Seeded from the current Deal Analyzer path and live call details.',
-      });
+    if (searchParams.get('new') === '1' && !isLeadActionBusy && !leadActionLockRef.current) {
+      openNewLeadModal();
       setSearchParams(
         (current) => {
           const next = new URLSearchParams(current);
@@ -1483,6 +1540,8 @@ export function Leads() {
     restoredQueue,
     leadQuery,
     smartList,
+    isLeadActionBusy,
+    openNewLeadModal,
   ]);
 
   useEffect(() => {
@@ -1666,8 +1725,8 @@ export function Leads() {
             : current
         );
         setLastCall(callResponse as BridgeRecord | null);
-        setDetailStatus({ tone: 'success', text: 'Lead synced from bridge.' });
-      } catch (nextError) {
+        setDetailStatus({ tone: 'success', text: 'Lead details updated.' });
+      } catch {
         if (cancelled || requestId !== requestTracker.current) return;
         const fallbackLead = selectedLeadRef.current;
         setLeadDetail(
@@ -1676,10 +1735,7 @@ export function Leads() {
         setLastCall(null);
         setDetailStatus({
           tone: 'error',
-          text:
-            nextError instanceof Error
-              ? `Bridge detail unavailable: ${nextError.message}`
-              : 'Bridge detail unavailable.',
+          text: 'Current lead details could not be loaded. Try again to check the latest details.',
           retry: 'detail',
         });
       } finally {
@@ -1760,12 +1816,6 @@ export function Leads() {
     setEditOpen(true);
   };
 
-  const openNewLeadModal = () => {
-    setNewLeadForm(seedNewLeadFromAnalyzer());
-    setNewLeadStatus(null);
-    setNewLeadOpen(true);
-  };
-
   const openContractModal = () => {
     if (!activeLead) return;
     setContractForm(contractFormFromLead(activeLead, lastCall));
@@ -1832,6 +1882,7 @@ export function Leads() {
       return;
     }
     if (!beginLeadAction('create-lead')) return;
+    let navigationRequested = false;
     setNewLeadStatus({ tone: 'info', text: 'Creating lead...' });
     try {
       const response = await createLeadRequest(buildNewLeadPayload(newLeadForm));
@@ -1844,6 +1895,7 @@ export function Leads() {
       setLeadFilter('all');
       setLeadPage(0);
       setNewLeadOpen(false);
+      setNewLeadDraftStarted(false);
       setNewLeadStatus(null);
       setDetailStatus({ tone: 'success', text: 'New PBK lead created.' });
       window.dispatchEvent(new CustomEvent('pbk:lead-created', { detail: { lead } }));
@@ -1854,6 +1906,7 @@ export function Leads() {
       });
       await Promise.all([refresh().catch(() => null), loadLeadRoster()]);
       navigate(`/leads/${encodeURIComponent(nextLeadId)}`);
+      navigationRequested = true;
     } catch (nextError) {
       const message =
         nextError instanceof Error ? `Create failed: ${nextError.message}` : 'Create failed.';
@@ -1865,7 +1918,7 @@ export function Leads() {
         critical: true,
       });
     } finally {
-      endLeadAction();
+      if (!navigationRequested) endLeadAction();
     }
   };
 
@@ -1892,7 +1945,7 @@ export function Leads() {
       showUiToast({
         tone: 'error',
         title: 'SMS unavailable',
-        desc: 'Add a canonical phone number before texting this seller.',
+        desc: 'Add a phone number to this lead before texting this seller.',
       });
       return;
     }
@@ -2162,7 +2215,12 @@ export function Leads() {
   const activeLeadTemplateName = TEMPLATE_NAMES[activeLeadPath];
 
   return (
-    <div className="pbk-leads-surface" ref={rosterSurfaceRef}>
+    <div
+      className="pbk-leads-surface"
+      ref={rosterSurfaceRef}
+      aria-busy={isLeadActionBusy}
+      data-pbk-unsaved-work={newLeadDraftStarted}
+    >
       <LeadsHero
         loading={loading || leadRosterStatus === 'loading'}
         error={error}
@@ -2170,6 +2228,7 @@ export function Leads() {
         rosterSourceLabel={rosterSourceLabel}
         onRefresh={handleRefreshLeads}
         onCreateLead={openNewLeadModal}
+        createPending={isLeadActionBusy}
       />
 
       {error && (
@@ -2832,236 +2891,407 @@ export function Leads() {
                 onClick={() => setNewLeadOpen(false)}
                 className="pbk-btn pbk-btn-ghost"
                 aria-label="Close new lead form"
+                disabled={isLeadActionBusy}
               >
                 <X size={18} />
               </button>
             </div>
 
             <div className="pbk-new-lead-modal-body overflow-y-auto px-4 py-4">
-              <div className="mb-4">
-                <LeadsDataSourceDetails>
-                  <div className="flex flex-wrap gap-2">
-                    <PbkDataSource
-                      endpoint="POST /api/leads"
-                      status="ships"
-                      note="create canonical seller portal"
-                    />
-                    <PbkDataSource
-                      endpoint="localStorage:PBKAnalyzer"
-                      status="ships"
-                      note="deal/path seed only"
-                    />
-                    <PbkDataSource
-                      endpoint="GET /api/leads/:id/full"
-                      status="ships"
-                      note="portal readback"
-                    />
-                  </div>
-                </LeadsDataSourceDetails>
-              </div>
-
-              {newLeadStatus && (
-                <div
-                  className={[
-                    'mb-4 flex items-center gap-2 rounded-xl border px-3 py-2 text-xs',
-                    newLeadStatus.tone === 'error'
-                      ? 'border-rose-400/30 bg-rose-500/10 text-rose-100'
-                      : newLeadStatus.tone === 'success'
-                        ? 'border-emerald-400/25 bg-emerald-500/10 text-emerald-100'
-                        : 'border-sky-500/20 bg-sky-500/10 text-sky-100',
-                  ].join(' ')}
-                  aria-live="polite"
-                >
-                  {newLeadStatus.tone === 'info' ? (
-                    <Loader2 size={15} className="animate-spin" />
-                  ) : (
-                    <AlertCircle size={15} />
-                  )}
-                  {newLeadStatus.text}
+              <fieldset
+                className="pbk-new-lead-fields m-0 min-w-0 border-0 p-0"
+                aria-label="Seller details"
+                disabled={isLeadActionBusy}
+              >
+                <div className="mb-4">
+                  <LeadsDataSourceDetails>
+                    <div className="flex flex-wrap gap-2">
+                      <PbkDataSource
+                        disclosure={false}
+                        endpoint="POST /api/leads"
+                        status="ships"
+                        note="create canonical seller portal"
+                      />
+                      <PbkDataSource
+                        disclosure={false}
+                        endpoint="localStorage:PBKAnalyzer"
+                        status="ships"
+                        note="deal/path seed only"
+                      />
+                      <PbkDataSource
+                        disclosure={false}
+                        endpoint="GET /api/leads/:id/full"
+                        status="ships"
+                        note="portal readback"
+                      />
+                    </div>
+                  </LeadsDataSourceDetails>
                 </div>
-              )}
 
-              <div className="new-lead-portal-grid">
-                <section className="new-lead-section new-lead-section-wide">
-                  <div className="new-lead-section-head">
-                    <span>Seller</span>
-                    <strong>Personal info</strong>
+                {newLeadStatus && (
+                  <div
+                    className={[
+                      'mb-4 flex items-center gap-2 rounded-xl border px-3 py-2 text-xs',
+                      newLeadStatus.tone === 'error'
+                        ? 'border-rose-400/30 bg-rose-500/10 text-rose-100'
+                        : newLeadStatus.tone === 'success'
+                          ? 'border-emerald-400/25 bg-emerald-500/10 text-emerald-100'
+                          : 'border-sky-500/20 bg-sky-500/10 text-sky-100',
+                    ].join(' ')}
+                    aria-live="polite"
+                  >
+                    {newLeadStatus.tone === 'info' ? (
+                      <Loader2 size={15} className="animate-spin" />
+                    ) : (
+                      <AlertCircle size={15} />
+                    )}
+                    {newLeadStatus.text}
                   </div>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                    <Field label="Seller name">
-                      <input
-                        className={inputClass}
-                        value={newLeadForm.sellerName}
-                        placeholder="Seller full name"
-                        onChange={(event) =>
-                          setNewLeadForm({ ...newLeadForm, sellerName: event.target.value })
-                        }
-                      />
-                    </Field>
-                    <Field label="Phone">
-                      <input
-                        className={inputClass}
-                        type="tel"
-                        value={newLeadForm.phone}
-                        placeholder="+1 (555) 555-0199"
-                        onChange={(event) =>
-                          setNewLeadForm({ ...newLeadForm, phone: event.target.value })
-                        }
-                      />
-                    </Field>
-                    <Field label="Email">
-                      <input
-                        className={inputClass}
-                        type="email"
-                        value={newLeadForm.email}
-                        placeholder="seller@example.com"
-                        onChange={(event) =>
-                          setNewLeadForm({ ...newLeadForm, email: event.target.value })
-                        }
-                      />
-                    </Field>
-                    <Field label="Preferred channel">
-                      <select
-                        className={inputClass}
-                        value={newLeadForm.preferredChannel}
-                        onChange={(event) =>
-                          setNewLeadForm({
-                            ...newLeadForm,
-                            preferredChannel: event.target
-                              .value as NewLeadFormState['preferredChannel'],
-                          })
-                        }
-                      >
-                        <option value="phone">Phone</option>
-                        <option value="sms">SMS</option>
-                        <option value="email">Email</option>
-                        <option value="unknown">Unknown</option>
-                      </select>
-                    </Field>
-                    <Field label="Best time to call">
-                      <input
-                        className={inputClass}
-                        value={newLeadForm.bestTimeToCall}
-                        placeholder="Weekdays after 3 PM"
-                        onChange={(event) =>
-                          setNewLeadForm({ ...newLeadForm, bestTimeToCall: event.target.value })
-                        }
-                      />
-                    </Field>
-                    <Field label="Relationship">
-                      <select
-                        className={inputClass}
-                        value={newLeadForm.relationship}
-                        onChange={(event) =>
-                          setNewLeadForm({
-                            ...newLeadForm,
-                            relationship: event.target.value as NewLeadFormState['relationship'],
-                          })
-                        }
-                      >
-                        <option value="owner">Owner</option>
-                        <option value="agent">Agent</option>
-                        <option value="family">Family</option>
-                        <option value="executor">Executor</option>
-                        <option value="unknown">Unknown</option>
-                      </select>
-                    </Field>
-                  </div>
-                </section>
+                )}
 
-                <section className="new-lead-section new-lead-section-wide">
-                  <div className="new-lead-section-head">
-                    <span>Property</span>
-                    <strong>Address and asset details</strong>
-                  </div>
-                  <div className="pbk-new-lead-property-layout">
-                    <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-                      <Field label="Property address" className="col-span-full">
+                <div className="new-lead-portal-grid">
+                  <section className="new-lead-section new-lead-section-wide">
+                    <div className="new-lead-section-head">
+                      <span>Seller</span>
+                      <strong>Personal info</strong>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      <Field label="Seller name">
                         <input
                           className={inputClass}
-                          value={newLeadForm.propertyAddress}
-                          placeholder="Property street address"
+                          value={newLeadForm.sellerName}
+                          placeholder="Seller full name"
                           onChange={(event) =>
-                            setNewLeadForm({
-                              ...newLeadForm,
-                              propertyAddress: event.target.value,
-                            })
+                            setNewLeadForm({ ...newLeadForm, sellerName: event.target.value })
                           }
                         />
                       </Field>
-                      <Field label="City" className="col-span-full md:col-span-2">
+                      <Field label="Phone">
                         <input
                           className={inputClass}
-                          value={newLeadForm.city}
-                          placeholder="Columbus"
+                          type="tel"
+                          value={newLeadForm.phone}
+                          placeholder="+1 (555) 555-0199"
                           onChange={(event) =>
-                            setNewLeadForm({ ...newLeadForm, city: event.target.value })
+                            setNewLeadForm({ ...newLeadForm, phone: event.target.value })
                           }
                         />
                       </Field>
-                      <Field label="State">
+                      <Field label="Email">
                         <input
                           className={inputClass}
-                          value={newLeadForm.state}
-                          placeholder="OH"
-                          maxLength={2}
+                          type="email"
+                          value={newLeadForm.email}
+                          placeholder="seller@example.com"
                           onChange={(event) =>
-                            setNewLeadForm({
-                              ...newLeadForm,
-                              state: event.target.value.toUpperCase(),
-                            })
+                            setNewLeadForm({ ...newLeadForm, email: event.target.value })
                           }
                         />
                       </Field>
-                      <Field label="ZIP">
-                        <input
-                          className={inputClass}
-                          value={newLeadForm.zip}
-                          placeholder="43215"
-                          onChange={(event) =>
-                            setNewLeadForm({ ...newLeadForm, zip: event.target.value })
-                          }
-                        />
-                      </Field>
-                      <Field label="Occupancy" className="md:col-span-2">
+                      <Field label="Preferred channel">
                         <select
                           className={inputClass}
-                          value={newLeadForm.occupancy}
+                          value={newLeadForm.preferredChannel}
                           onChange={(event) =>
                             setNewLeadForm({
                               ...newLeadForm,
-                              occupancy: event.target.value as NewLeadFormState['occupancy'],
+                              preferredChannel: event.target
+                                .value as NewLeadFormState['preferredChannel'],
+                            })
+                          }
+                        >
+                          <option value="phone">Phone</option>
+                          <option value="sms">SMS</option>
+                          <option value="email">Email</option>
+                          <option value="unknown">Unknown</option>
+                        </select>
+                      </Field>
+                      <Field label="Best time to call">
+                        <input
+                          className={inputClass}
+                          value={newLeadForm.bestTimeToCall}
+                          placeholder="Weekdays after 3 PM"
+                          onChange={(event) =>
+                            setNewLeadForm({ ...newLeadForm, bestTimeToCall: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <Field label="Relationship">
+                        <select
+                          className={inputClass}
+                          value={newLeadForm.relationship}
+                          onChange={(event) =>
+                            setNewLeadForm({
+                              ...newLeadForm,
+                              relationship: event.target.value as NewLeadFormState['relationship'],
+                            })
+                          }
+                        >
+                          <option value="owner">Owner</option>
+                          <option value="agent">Agent</option>
+                          <option value="family">Family</option>
+                          <option value="executor">Executor</option>
+                          <option value="unknown">Unknown</option>
+                        </select>
+                      </Field>
+                    </div>
+                  </section>
+
+                  <section className="new-lead-section new-lead-section-wide">
+                    <div className="new-lead-section-head">
+                      <span>Property</span>
+                      <strong>Address and asset details</strong>
+                    </div>
+                    <div className="pbk-new-lead-property-layout">
+                      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                        <Field label="Property address" className="col-span-full">
+                          <input
+                            className={inputClass}
+                            value={newLeadForm.propertyAddress}
+                            placeholder="Property street address"
+                            onChange={(event) =>
+                              setNewLeadForm({
+                                ...newLeadForm,
+                                propertyAddress: event.target.value,
+                              })
+                            }
+                          />
+                        </Field>
+                        <Field label="City" className="col-span-full md:col-span-2">
+                          <input
+                            className={inputClass}
+                            value={newLeadForm.city}
+                            placeholder="Columbus"
+                            onChange={(event) =>
+                              setNewLeadForm({ ...newLeadForm, city: event.target.value })
+                            }
+                          />
+                        </Field>
+                        <Field label="State">
+                          <input
+                            className={inputClass}
+                            value={newLeadForm.state}
+                            placeholder="OH"
+                            maxLength={2}
+                            onChange={(event) =>
+                              setNewLeadForm({
+                                ...newLeadForm,
+                                state: event.target.value.toUpperCase(),
+                              })
+                            }
+                          />
+                        </Field>
+                        <Field label="ZIP">
+                          <input
+                            className={inputClass}
+                            value={newLeadForm.zip}
+                            placeholder="43215"
+                            onChange={(event) =>
+                              setNewLeadForm({ ...newLeadForm, zip: event.target.value })
+                            }
+                          />
+                        </Field>
+                        <Field label="Occupancy" className="md:col-span-2">
+                          <select
+                            className={inputClass}
+                            value={newLeadForm.occupancy}
+                            onChange={(event) =>
+                              setNewLeadForm({
+                                ...newLeadForm,
+                                occupancy: event.target.value as NewLeadFormState['occupancy'],
+                              })
+                            }
+                          >
+                            <option value="unknown">Unknown</option>
+                            <option value="owner_occupied">Owner occupied</option>
+                            <option value="tenant_occupied">Tenant occupied</option>
+                            <option value="vacant">Vacant</option>
+                          </select>
+                        </Field>
+                        <Field label="Condition" className="md:col-span-2">
+                          <select
+                            className={inputClass}
+                            value={newLeadForm.condition}
+                            onChange={(event) =>
+                              setNewLeadForm({
+                                ...newLeadForm,
+                                condition: event.target.value as NewLeadFormState['condition'],
+                              })
+                            }
+                          >
+                            <option value="unknown">Unknown</option>
+                            <option value="light">Light</option>
+                            <option value="moderate">Moderate</option>
+                            <option value="heavy">Heavy</option>
+                          </select>
+                        </Field>
+                        {[
+                          ['Beds', 'beds', '3'],
+                          ['Baths', 'baths', '2'],
+                          ['Sq ft', 'sqft', '1540'],
+                          ['Year built', 'yearBuilt', '1974'],
+                        ].map(([label, key, placeholder]) => (
+                          <Field key={key} label={label}>
+                            <input
+                              className={inputClass}
+                              value={String(newLeadForm[key as keyof NewLeadFormState] || '')}
+                              placeholder={placeholder}
+                              onChange={(event) =>
+                                setNewLeadForm({ ...newLeadForm, [key]: event.target.value })
+                              }
+                            />
+                          </Field>
+                        ))}
+                      </div>
+                      <AttomPropertyPreview
+                        mode="draft"
+                        address={{
+                          street: newLeadForm.propertyAddress,
+                          city: newLeadForm.city,
+                          state: newLeadForm.state,
+                          zip: newLeadForm.zip,
+                        }}
+                        saved={{
+                          beds: numberOrNull(newLeadForm.beds),
+                          baths: numberOrNull(newLeadForm.baths),
+                          livingSqft: numberOrNull(newLeadForm.sqft),
+                          yearBuilt: numberOrNull(newLeadForm.yearBuilt),
+                        }}
+                      />
+                    </div>
+                  </section>
+
+                  <section className="new-lead-section">
+                    <div className="new-lead-section-head">
+                      <span>Motivation</span>
+                      <strong>Deal context</strong>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                      <Field label="Motivation">
+                        <textarea
+                          className={`${inputClass} min-h-24 resize-y`}
+                          value={newLeadForm.motivation}
+                          placeholder="Needs quick close, inherited property, tired landlord..."
+                          onChange={(event) =>
+                            setNewLeadForm({ ...newLeadForm, motivation: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <Field label="Timeline">
+                        <input
+                          className={inputClass}
+                          value={newLeadForm.timeline}
+                          placeholder="Unknown"
+                          onChange={(event) =>
+                            setNewLeadForm({ ...newLeadForm, timeline: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <Field label="Asking price">
+                        <input
+                          className={inputClass}
+                          inputMode="numeric"
+                          value={newLeadForm.askingPrice}
+                          placeholder="$145,000"
+                          onChange={(event) =>
+                            setNewLeadForm({ ...newLeadForm, askingPrice: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <Field label="Tags">
+                        <input
+                          className={inputClass}
+                          value={newLeadForm.tags}
+                          placeholder="probate, high-equity"
+                          onChange={(event) =>
+                            setNewLeadForm({ ...newLeadForm, tags: event.target.value })
+                          }
+                        />
+                        <span className="mt-1 block text-[11px] text-slate-500">
+                          Comma-separated tags. These persist on the lead record.
+                        </span>
+                      </Field>
+                      <Field label="Lead source">
+                        <input
+                          className={inputClass}
+                          value={newLeadForm.leadSource}
+                          placeholder="manual-new-lead"
+                          onChange={(event) =>
+                            setNewLeadForm({ ...newLeadForm, leadSource: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <Field label="Stage">
+                        <select
+                          className={inputClass}
+                          value={newLeadForm.stage}
+                          onChange={(event) =>
+                            setNewLeadForm({ ...newLeadForm, stage: event.target.value })
+                          }
+                        >
+                          <option value="new">New</option>
+                          <option value="contacted">Contacted</option>
+                          <option value="qualified">Qualified</option>
+                          <option value="contract_sent">Contract sent</option>
+                          <option value="closed">Closed</option>
+                        </select>
+                      </Field>
+                    </div>
+                  </section>
+
+                  <section className="new-lead-section">
+                    <div className="new-lead-section-head">
+                      <span>Compliance</span>
+                      <strong>Safety checks</strong>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      <Field label="TCPA consent">
+                        <select
+                          className={inputClass}
+                          value={newLeadForm.tcpaConsent}
+                          onChange={(event) =>
+                            setNewLeadForm({
+                              ...newLeadForm,
+                              tcpaConsent: event.target.value as NewLeadFormState['tcpaConsent'],
                             })
                           }
                         >
                           <option value="unknown">Unknown</option>
-                          <option value="owner_occupied">Owner occupied</option>
-                          <option value="tenant_occupied">Tenant occupied</option>
-                          <option value="vacant">Vacant</option>
+                          <option value="yes">Yes</option>
+                          <option value="no">No</option>
                         </select>
                       </Field>
-                      <Field label="Condition" className="md:col-span-2">
+                      <Field label="DNC status">
                         <select
                           className={inputClass}
-                          value={newLeadForm.condition}
+                          value={newLeadForm.dncStatus}
                           onChange={(event) =>
                             setNewLeadForm({
                               ...newLeadForm,
-                              condition: event.target.value as NewLeadFormState['condition'],
+                              dncStatus: event.target.value as NewLeadFormState['dncStatus'],
                             })
                           }
                         >
-                          <option value="unknown">Unknown</option>
-                          <option value="light">Light</option>
-                          <option value="moderate">Moderate</option>
-                          <option value="heavy">Heavy</option>
+                          <option value="needs_review">Needs review</option>
+                          <option value="clear">Clear</option>
+                          <option value="blocked">Blocked</option>
                         </select>
                       </Field>
+                    </div>
+                  </section>
+
+                  <section className="new-lead-section new-lead-section-wide">
+                    <div className="new-lead-section-head">
+                      <span>Advanced</span>
+                      <strong>Numbers and assignments</strong>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
                       {[
-                        ['Beds', 'beds', '3'],
-                        ['Baths', 'baths', '2'],
-                        ['Sq ft', 'sqft', '1540'],
-                        ['Year built', 'yearBuilt', '1974'],
+                        ['Est. repairs', 'estimatedRepairs', '$28,000'],
+                        ['After-repair value (ARV)', 'arv', '$220,000'],
+                        ['Maximum allowable offer (MAO)', 'mao', '$118,000'],
+                        ['Mortgage balance', 'mortgageBalance', '$82,000'],
+                        ['Lead score', 'leadScore', '78'],
                       ].map(([label, key, placeholder]) => (
                         <Field key={key} label={label}>
                           <input
@@ -3074,203 +3304,42 @@ export function Leads() {
                           />
                         </Field>
                       ))}
-                    </div>
-                    <AttomPropertyPreview
-                      mode="draft"
-                      address={{
-                        street: newLeadForm.propertyAddress,
-                        city: newLeadForm.city,
-                        state: newLeadForm.state,
-                        zip: newLeadForm.zip,
-                      }}
-                      saved={{
-                        beds: numberOrNull(newLeadForm.beds),
-                        baths: numberOrNull(newLeadForm.baths),
-                        livingSqft: numberOrNull(newLeadForm.sqft),
-                        yearBuilt: numberOrNull(newLeadForm.yearBuilt),
-                      }}
-                    />
-                  </div>
-                </section>
-
-                <section className="new-lead-section">
-                  <div className="new-lead-section-head">
-                    <span>Motivation</span>
-                    <strong>Deal context</strong>
-                  </div>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                    <Field label="Motivation">
-                      <textarea
-                        className={`${inputClass} min-h-24 resize-y`}
-                        value={newLeadForm.motivation}
-                        placeholder="Needs quick close, inherited property, tired landlord..."
-                        onChange={(event) =>
-                          setNewLeadForm({ ...newLeadForm, motivation: event.target.value })
-                        }
-                      />
-                    </Field>
-                    <Field label="Timeline">
-                      <input
-                        className={inputClass}
-                        value={newLeadForm.timeline}
-                        placeholder="Unknown"
-                        onChange={(event) =>
-                          setNewLeadForm({ ...newLeadForm, timeline: event.target.value })
-                        }
-                      />
-                    </Field>
-                    <Field label="Asking price">
-                      <input
-                        className={inputClass}
-                        inputMode="numeric"
-                        value={newLeadForm.askingPrice}
-                        placeholder="$145,000"
-                        onChange={(event) =>
-                          setNewLeadForm({ ...newLeadForm, askingPrice: event.target.value })
-                        }
-                      />
-                    </Field>
-                    <Field label="Tags">
-                      <input
-                        className={inputClass}
-                        value={newLeadForm.tags}
-                        placeholder="probate, high-equity"
-                        onChange={(event) =>
-                          setNewLeadForm({ ...newLeadForm, tags: event.target.value })
-                        }
-                      />
-                      <span className="mt-1 block text-[11px] text-slate-500">
-                        Comma-separated tags. These persist on the lead record.
-                      </span>
-                    </Field>
-                    <Field label="Lead source">
-                      <input
-                        className={inputClass}
-                        value={newLeadForm.leadSource}
-                        placeholder="manual-new-lead"
-                        onChange={(event) =>
-                          setNewLeadForm({ ...newLeadForm, leadSource: event.target.value })
-                        }
-                      />
-                    </Field>
-                    <Field label="Stage">
-                      <select
-                        className={inputClass}
-                        value={newLeadForm.stage}
-                        onChange={(event) =>
-                          setNewLeadForm({ ...newLeadForm, stage: event.target.value })
-                        }
-                      >
-                        <option value="new">New</option>
-                        <option value="contacted">Contacted</option>
-                        <option value="qualified">Qualified</option>
-                        <option value="contract_sent">Contract sent</option>
-                        <option value="closed">Closed</option>
-                      </select>
-                    </Field>
-                  </div>
-                </section>
-
-                <section className="new-lead-section">
-                  <div className="new-lead-section-head">
-                    <span>Compliance</span>
-                    <strong>Safety checks</strong>
-                  </div>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    <Field label="TCPA consent">
-                      <select
-                        className={inputClass}
-                        value={newLeadForm.tcpaConsent}
-                        onChange={(event) =>
-                          setNewLeadForm({
-                            ...newLeadForm,
-                            tcpaConsent: event.target.value as NewLeadFormState['tcpaConsent'],
-                          })
-                        }
-                      >
-                        <option value="unknown">Unknown</option>
-                        <option value="yes">Yes</option>
-                        <option value="no">No</option>
-                      </select>
-                    </Field>
-                    <Field label="DNC status">
-                      <select
-                        className={inputClass}
-                        value={newLeadForm.dncStatus}
-                        onChange={(event) =>
-                          setNewLeadForm({
-                            ...newLeadForm,
-                            dncStatus: event.target.value as NewLeadFormState['dncStatus'],
-                          })
-                        }
-                      >
-                        <option value="needs_review">Needs review</option>
-                        <option value="clear">Clear</option>
-                        <option value="blocked">Blocked</option>
-                      </select>
-                    </Field>
-                  </div>
-                </section>
-
-                <section className="new-lead-section new-lead-section-wide">
-                  <div className="new-lead-section-head">
-                    <span>Advanced</span>
-                    <strong>Numbers and assignments</strong>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
-                    {[
-                      ['Est. repairs', 'estimatedRepairs', '$28,000'],
-                      ['After-repair value (ARV)', 'arv', '$220,000'],
-                      ['Maximum allowable offer (MAO)', 'mao', '$118,000'],
-                      ['Mortgage balance', 'mortgageBalance', '$82,000'],
-                      ['Lead score', 'leadScore', '78'],
-                    ].map(([label, key, placeholder]) => (
-                      <Field key={key} label={label}>
+                      <Field label="Assigned agent">
                         <input
                           className={inputClass}
-                          value={String(newLeadForm[key as keyof NewLeadFormState] || '')}
-                          placeholder={placeholder}
+                          value={newLeadForm.assignedAgent}
+                          placeholder="Ava"
                           onChange={(event) =>
-                            setNewLeadForm({ ...newLeadForm, [key]: event.target.value })
+                            setNewLeadForm({ ...newLeadForm, assignedAgent: event.target.value })
                           }
                         />
                       </Field>
-                    ))}
-                    <Field label="Assigned agent">
-                      <input
-                        className={inputClass}
-                        value={newLeadForm.assignedAgent}
-                        placeholder="Ava"
-                        onChange={(event) =>
-                          setNewLeadForm({ ...newLeadForm, assignedAgent: event.target.value })
-                        }
-                      />
-                    </Field>
-                  </div>
-                  <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
-                    <Field label="Seller notes">
-                      <textarea
-                        className={`${inputClass} min-h-24 resize-y`}
-                        value={newLeadForm.sellerNotes}
-                        placeholder="Anything Ava should know before the first call."
-                        onChange={(event) =>
-                          setNewLeadForm({ ...newLeadForm, sellerNotes: event.target.value })
-                        }
-                      />
-                    </Field>
-                    <Field label="Internal notes">
-                      <textarea
-                        className={`${inputClass} min-h-24 resize-y`}
-                        value={newLeadForm.internalNotes}
-                        placeholder="Underwriting, comp, or disposition context."
-                        onChange={(event) =>
-                          setNewLeadForm({ ...newLeadForm, internalNotes: event.target.value })
-                        }
-                      />
-                    </Field>
-                  </div>
-                </section>
-              </div>
+                    </div>
+                    <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
+                      <Field label="Seller notes">
+                        <textarea
+                          className={`${inputClass} min-h-24 resize-y`}
+                          value={newLeadForm.sellerNotes}
+                          placeholder="Anything Ava should know before the first call."
+                          onChange={(event) =>
+                            setNewLeadForm({ ...newLeadForm, sellerNotes: event.target.value })
+                          }
+                        />
+                      </Field>
+                      <Field label="Internal notes">
+                        <textarea
+                          className={`${inputClass} min-h-24 resize-y`}
+                          value={newLeadForm.internalNotes}
+                          placeholder="Underwriting, comp, or disposition context."
+                          onChange={(event) =>
+                            setNewLeadForm({ ...newLeadForm, internalNotes: event.target.value })
+                          }
+                        />
+                      </Field>
+                    </div>
+                  </section>
+                </div>
+              </fieldset>
             </div>
 
             <div className="pbk-new-lead-modal-footer flex flex-col gap-2 border-t border-slate-800 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
@@ -3281,6 +3350,7 @@ export function Leads() {
                 <button
                   type="button"
                   onClick={() => setNewLeadOpen(false)}
+                  disabled={isLeadActionBusy}
                   className="rounded-full border border-slate-700 px-4 py-2 text-sm font-semibold text-slate-300 transition hover:border-slate-500"
                 >
                   Cancel
@@ -3567,9 +3637,7 @@ export function Leads() {
             <div className="flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-4">
               <div>
                 <h3 className="text-lg font-semibold text-slate-100">Send Contract</h3>
-                <p className="text-xs text-slate-500">
-                  Path-aware DocuSign routing with fixed signer order.
-                </p>
+                <p className="text-xs text-slate-500">Contract details and signer order.</p>
               </div>
               <button
                 type="button"
@@ -3759,7 +3827,7 @@ export function Leads() {
                 ) : (
                   <Send size={15} />
                 )}
-                Send via DocuSign
+                Send for signature
               </button>
             </div>
           </div>
@@ -3896,14 +3964,14 @@ export function Leads() {
             className={`${softPanelClass} w-full max-w-md p-5`}
           >
             <div className="text-[11px] uppercase tracking-[0.16em] text-amber-300">
-              Final DocuSign check
+              Final signature review
             </div>
             <h3 id="contract-confirm-title" className="mt-2 text-lg font-semibold text-slate-100">
               Confirm contract send
             </h3>
             <p className="mt-2 text-sm text-slate-400">
-              Once DocuSign accepts this send, PBK cannot undo it. Confirm the signer email and lead
-              phone before continuing.
+              Once the signature service accepts this send, PBK cannot undo it. Confirm the signer
+              email and lead phone before continuing.
             </p>
             <div className="mt-4 rounded-xl border border-slate-800 bg-slate-900 px-3 py-3 text-sm text-slate-300">
               <div className="font-semibold text-slate-100">{PATH_LABELS[contractForm.path]}</div>

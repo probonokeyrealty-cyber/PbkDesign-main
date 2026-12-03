@@ -275,7 +275,7 @@ export function LeadPortal() {
     const canonical = unwrapLead(response);
     const canonicalId = String(canonical.leadId || canonical.id || '').trim();
     if (canonicalId !== savedLeadId)
-      throw new Error('The bridge returned a different lead. Reopen this workspace to reload.');
+      throw new Error('A different lead was returned. Reopen this lead workspace before continuing.');
     setLeadPayload(response);
     return canonical;
   };
@@ -371,7 +371,7 @@ export function LeadPortal() {
     try {
       const fullResponse = await fetchLeadFullRequest(leadId);
       if (fullResponse.ok === false) {
-        throw new Error(String(fullResponse.error || 'The bridge did not return this lead.'));
+        throw new Error(String(fullResponse.error || 'This lead could not be loaded.'));
       }
       if (requestId !== requestSequence.current || currentLeadIdRef.current !== leadId) return;
       const canonicalLead = unwrapLead(fullResponse);
@@ -474,7 +474,7 @@ export function LeadPortal() {
     try {
       const response = await patchLeadRequest(actionLeadId, buildLeadPortalPatch(draft));
       if (response.ok === false) {
-        throw new Error(String(response.error || 'The bridge rejected the profile update.'));
+        throw new Error(String(response.error || 'The seller profile could not be saved.'));
       }
       if (currentLeadIdRef.current === actionLeadId) {
         setLeadPayload({ ...leadPayload, lead: unwrapLead(response) });
@@ -485,14 +485,14 @@ export function LeadPortal() {
       showUiToast({
         tone: 'success',
         title: 'Seller profile updated',
-        desc: 'Ava, Rex, approvals, analyzer, and contracts now read the same bridge record.',
+        desc: 'Your team and AI agents now have the updated seller details.',
       });
       if (currentLeadIdRef.current === actionLeadId) await loadPortal();
     } catch (nextError) {
       showUiToast({
         tone: 'error',
         title: 'Seller profile not saved',
-        desc: nextError instanceof Error ? nextError.message : 'The bridge rejected the update.',
+        desc: nextError instanceof Error ? nextError.message : 'The seller profile could not be saved.',
         critical: true,
       });
     } finally {
@@ -516,7 +516,7 @@ export function LeadPortal() {
         source: 'lead-portal',
       });
       if (response.ok === false) {
-        throw new Error(String(response.error || 'The bridge rejected the lead note.'));
+        throw new Error(String(response.error || 'The lead note could not be saved.'));
       }
       if (currentLeadIdRef.current === actionLeadId) {
         setNote('');
@@ -530,17 +530,15 @@ export function LeadPortal() {
             : 'Lead note saved',
         desc:
           response.timelineProjected === false
-            ? `The bridge saved the note, but conversation projection is ${String(
-                response.projectionResult || 'unavailable'
-              )}.`
-            : 'The bridge attached it to the seller timeline.',
+            ? 'The note is saved, but it has not appeared in the conversation timeline yet.'
+            : 'The note is now on the seller timeline.',
       });
       if (currentLeadIdRef.current === actionLeadId) await loadPortal();
     } catch (nextError) {
       showUiToast({
         tone: 'error',
         title: 'Lead note not saved',
-        desc: nextError instanceof Error ? nextError.message : 'The bridge rejected the note.',
+        desc: nextError instanceof Error ? nextError.message : 'The note could not be saved.',
       });
     } finally {
       finishAction(actionToken);
@@ -566,7 +564,7 @@ export function LeadPortal() {
         requestApproval: false,
       });
       if (response.ok === false) {
-        throw new Error(String(response.error || 'The bridge rejected the call request.'));
+        throw new Error(String(response.error || 'The call request was not accepted.'));
       }
       const toolResult =
         response.result && typeof response.result === 'object'
@@ -597,21 +595,21 @@ export function LeadPortal() {
         title: approvalQueued
           ? 'Call queued for approval'
           : providerLive
-            ? 'Call handed to Telnyx'
-            : 'Call staged; provider not live',
+            ? 'Call request accepted'
+            : 'Live call not confirmed',
         desc: approvalQueued
           ? 'The operator approval queue now owns this request.'
           : providerLive
             ? 'Live call state will appear when the provider acknowledges the call.'
             : telnyx.simulated === true
-              ? 'The bridge created a simulated call record because live Telnyx voice is not ready.'
-              : 'The bridge accepted the request, but did not confirm a live Telnyx call.',
+              ? 'Simulation only; no live call was confirmed. Calling is not ready.'
+              : 'The request was accepted, but a live call was not confirmed.',
       });
     } catch (nextError) {
       showUiToast({
         tone: 'error',
         title: 'Call request failed',
-        desc: nextError instanceof Error ? nextError.message : 'The bridge rejected the call.',
+        desc: nextError instanceof Error ? nextError.message : 'The call request was not accepted.',
         critical: true,
       });
     } finally {
@@ -663,20 +661,20 @@ export function LeadPortal() {
         ],
       });
       if (response.ok === false) {
-        throw new Error(String(response.error || 'The bridge rejected the contract request.'));
+        throw new Error(String(response.error || 'The contract request was not accepted.'));
       }
       const result = String(response.result || response.status || '').toLowerCase();
       showUiToast({
         tone: result.includes('approval') ? 'info' : 'success',
         title: result.includes('approval') ? 'Contract queued for approval' : 'Contract captured',
-        desc: `${templateName} is attached to ${lead.name}'s bridge record.`,
+        desc: `${templateName} is attached to ${lead.name}'s lead record.`,
       });
       if (currentLeadIdRef.current === actionLeadId) await loadPortal();
     } catch (nextError) {
       showUiToast({
         tone: 'error',
         title: 'Contract request failed',
-        desc: nextError instanceof Error ? nextError.message : 'The bridge rejected the contract.',
+        desc: nextError instanceof Error ? nextError.message : 'The contract request was not accepted.',
         critical: true,
       });
     } finally {
@@ -695,7 +693,7 @@ export function LeadPortal() {
         reason: 'operator_confirmed_delete',
       });
       if (response.ok === false) {
-        throw new Error(String(response.error || 'The bridge rejected the delete request.'));
+        throw new Error(String(response.error || 'The lead could not be deleted.'));
       }
       showUiToast({
         tone: 'success',
@@ -710,7 +708,7 @@ export function LeadPortal() {
         desc:
           nextError instanceof Error
             ? nextError.message
-            : 'The bridge rejected the delete request.',
+            : 'The lead could not be deleted.',
         critical: true,
       });
     } finally {
@@ -723,7 +721,7 @@ export function LeadPortal() {
     return (
       <div className="pbk-lead-portal-loading" aria-label="Loading seller workspace">
         <Loader2 className="animate-spin" />
-        <strong>Loading canonical seller record</strong>
+        <strong>Opening seller details</strong>
         <span>GET /api/leads/:id/full</span>
       </div>
     );
@@ -734,7 +732,7 @@ export function LeadPortal() {
       <div className="pbk-lead-portal-error" role="alert">
         <AlertCircle />
         <h1>Seller workspace unavailable</h1>
-        <p>{error || 'The bridge did not return a lead record.'}</p>
+        <p>{error || 'This lead could not be loaded.'}</p>
         <div>
           <button type="button" onClick={() => void loadPortal()}>
             Retry
@@ -752,18 +750,18 @@ export function LeadPortal() {
       ? {
           title: `Delete ${lead.name}?`,
           description:
-            'This removes the lead and its PBK runtime calls, messages, appointments, contracts, and analyzer records. Provider-side records are not revoked. This action cannot be undone.',
+            'This removes the lead and its PBK call records, messages, appointments, contracts, and deal analyses. Records held by connected services are not revoked. This action cannot be undone.',
           action: 'Delete lead',
         }
       : confirmAction === 'call'
         ? {
             title: `Call ${lead.name}?`,
-            description: `Call ${lead.phone} using the selected Telnyx number.`,
+            description: `Call ${lead.phone} using the selected calling number.`,
             action: 'Place call',
           }
         : {
             title: `Prepare ${lead.pathLabel} contract?`,
-            description: `${PATH_TEMPLATE_NAMES[lead.path] || PATH_TEMPLATE_NAMES.cash} will be sent through the bridge for ${lead.email}.`,
+            description: `${PATH_TEMPLATE_NAMES[lead.path] || PATH_TEMPLATE_NAMES.cash} will be requested for ${lead.email}. Sending remains subject to approval and delivery confirmation.`,
             action: 'Prepare contract',
           };
 
@@ -787,7 +785,7 @@ export function LeadPortal() {
             showUiToast({
               tone: 'error',
               title: 'Call blocked',
-              desc: 'Add a valid seller phone before Telnyx can dial.',
+              desc: 'Add a valid seller phone number before calling.',
             });
             return;
           }
@@ -799,7 +797,7 @@ export function LeadPortal() {
             showUiToast({
               tone: 'error',
               title: 'Contract blocked',
-              desc: 'Add a valid seller email before DocuSign can be queued.',
+              desc: 'Add a valid seller email before requesting a signature.',
             });
             return;
           }
@@ -999,19 +997,19 @@ export function LeadPortal() {
       )}
 
       <details className="pbk-portal-source-details">
-        <summary>Data sources</summary>
+        <summary>Source details</summary>
         <div className="pbk-lead-portal-source">
-          <PbkDataSource
+          <PbkDataSource disclosure={false}
             endpoint="GET /api/leads/:id/full"
             status="ships"
             note="canonical seller, property, calls, documents, and analyzer context"
           />
-          <PbkDataSource
+          <PbkDataSource disclosure={false}
             endpoint="GET /api/conversations?leadId=:leadId"
             status="ships"
             note={thread ? 'canonical seller thread resolved' : 'no thread attached yet'}
           />
-          <PbkDataSource
+          <PbkDataSource disclosure={false}
             endpoint="GET /api/conversations/:threadId/timeline"
             status="ships"
             note="canonical seller event history"
@@ -1024,8 +1022,8 @@ export function LeadPortal() {
           <DialogHeader>
             <DialogTitle>Edit complete seller profile</DialogTitle>
             <DialogDescription>
-              This PATCH updates the shared bridge record used by Ava, Rex, approvals, analyzer,
-              calls, and contracts.
+              Save seller details for your team and AI agents to use in conversations,
+              deal analysis, and contracts.
             </DialogDescription>
           </DialogHeader>
           {draft && (
@@ -1237,7 +1235,7 @@ export function LeadPortal() {
                 <span>Compliance &amp; memory</span>
                 <strong>BANT+ call context</strong>
                 <small>
-                  Editable human fields that save into the bridge BANT object and Ava call metadata.
+                  Seller needs, decision-makers, timing, and next steps for your team and Ava.
                 </small>
               </div>
               <PortalField
@@ -1322,8 +1320,7 @@ export function LeadPortal() {
           <DialogHeader>
             <DialogTitle>Add timeline note</DialogTitle>
             <DialogDescription>
-              This note is persisted through the bridge and projected into the seller activity
-              stream.
+              Save a note to this seller's timeline for your team and Ava.
             </DialogDescription>
           </DialogHeader>
           <label>

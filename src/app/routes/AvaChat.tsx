@@ -2912,9 +2912,9 @@ function AvaContextRail({
                   <ChevronDown size={14} className="transition group-open:rotate-180" />
                 </summary>
                 <div className="space-y-2 border-t border-[var(--ava-border)] p-3">
-                  <PbkDataSource endpoint="POST /api/local/commands" status="ships" />
-                  <PbkDataSource endpoint="GET /api/desktop-sidecar/status" status="ships" />
-                  <PbkDataSource endpoint="POST /invoke executeLocalCommand" status="ships" />
+                  <PbkDataSource disclosure={false} endpoint="POST /api/local/commands" status="ships" />
+                  <PbkDataSource disclosure={false} endpoint="GET /api/desktop-sidecar/status" status="ships" />
+                  <PbkDataSource disclosure={false} endpoint="POST /invoke executeLocalCommand" status="ships" />
                 </div>
               </details>
             </ContextPanel>

@@ -898,22 +898,22 @@ async function flushTransferQueue(queue: PendingTransfer[], agents: FleetAgent[]
 function AgentFleetSourceRail() {
   return (
     <details className="pbk-source-disclosure">
-      <summary>System sources</summary>
-      <div className="pbk-fleet-source-rail" aria-label="Agent Fleet data sources">
-        <PbkDataSource endpoint="GET /api/agents/registry" status="ships" />
-        <PbkDataSource endpoint="GET /api/tooling/status" status="ships" />
-        <PbkDataSource endpoint="GET /api/agents/health" status="ships" />
-        <PbkDataSource
+      <summary>Source details</summary>
+      <div className="pbk-fleet-source-rail" aria-label="AI agents source details">
+        <PbkDataSource disclosure={false} endpoint="GET /api/agents/registry" status="ships" />
+        <PbkDataSource disclosure={false} endpoint="GET /api/tooling/status" status="ships" />
+        <PbkDataSource disclosure={false} endpoint="GET /api/agents/health" status="ships" />
+        <PbkDataSource disclosure={false}
           endpoint="GET /api/agents/measurement"
           status="ships"
           note="stable 11-agent proof"
         />
-        <PbkDataSource endpoint="GET /api/leads" status="ships" note="lead context picker" />
-        <PbkDataSource endpoint="GET /state" status="ships" note="snapshot fallback and calls" />
-        <PbkDataSource endpoint="POST /invoke: previewAgentDealContext" status="ships" />
-        <PbkDataSource endpoint="POST /invoke: pbk_transfer_agent_skill" status="ships" />
-        <PbkDataSource endpoint="POST /invoke: telnyx_call" status="ships" />
-        <PbkDataSource
+        <PbkDataSource disclosure={false} endpoint="GET /api/leads" status="ships" note="lead context picker" />
+        <PbkDataSource disclosure={false} endpoint="GET /state" status="ships" note="snapshot fallback and calls" />
+        <PbkDataSource disclosure={false} endpoint="POST /invoke: previewAgentDealContext" status="ships" />
+        <PbkDataSource disclosure={false} endpoint="POST /invoke: pbk_transfer_agent_skill" status="ships" />
+        <PbkDataSource disclosure={false} endpoint="POST /invoke: telnyx_call" status="ships" />
+        <PbkDataSource disclosure={false}
           endpoint="GET /api/agents/snn-status"
           status="ships"
           note="durable bridge cognition lane status"
@@ -957,7 +957,7 @@ function AgentFleetHero({
     <section className="pbk-fleet-hero">
       <div className="pbk-fleet-hero-top">
         <div>
-          <h1 className="pbk-display">Agent Fleet</h1>
+          <h1 className="pbk-display">AI agents</h1>
           <p className="pbk-workspace-purpose">
             Choose an agent to see what it can help with, review its work, or open a lead.
           </p>
@@ -1775,8 +1775,8 @@ export function AgentFleet() {
           );
           showUiToast({
             tone: 'warning',
-            title: 'Bridge offline',
-            desc: 'Agent Fleet showing cached registry data. Skill transfers will queue.',
+            title: 'AI team connection unavailable',
+            desc: 'Showing the last available AI team details. Playbook transfers will queue.',
           });
         }
       })
@@ -2058,7 +2058,7 @@ export function AgentFleet() {
       showUiToast({
         tone: 'warning',
         title: 'Lead sync required',
-        desc: 'Create or sync this lead before requesting a Telnyx call.',
+        desc: 'Add or connect this lead before requesting a call.',
       });
       return;
     }
@@ -2066,7 +2066,7 @@ export function AgentFleet() {
       showUiToast({
         tone: 'warning',
         title: 'Call lane unavailable',
-        desc: `${activeAgent.name} is a ${activeAgent.role.toLowerCase()} agent. Use Ava, Max, or Nurture Agent for Telnyx calls.`,
+        desc: `${activeAgent.name} is a ${activeAgent.role.toLowerCase()} agent. Use Ava, Max, or Nurture Agent for calls.`,
       });
       return;
     }
@@ -2075,7 +2075,7 @@ export function AgentFleet() {
       showUiToast({
         tone: 'error',
         title: 'Call blocked',
-        desc: `${getLeadOptionName(selectedLead)} needs a valid phone number before Telnyx can dial.`,
+        desc: `${getLeadOptionName(selectedLead)} needs a valid phone number before calling.`,
       });
       return;
     }
@@ -2664,7 +2664,7 @@ export function AgentFleet() {
                         onClick={handleCallSelectedLead}
                         title={
                           activeAgentCanCall
-                            ? 'Request approval before Telnyx dials this lead'
+                            ? 'Request approval before calling this lead'
                             : 'Only Ava, Max, and Nurture Agent can initiate seller calls'
                         }
                       >
@@ -2719,7 +2719,7 @@ export function AgentFleet() {
                 )}
                 <details>
                   <summary>Deployment source</summary>
-                  <PbkDataSource endpoint="POST /api/agents/deploy" status="ships" />
+                  <PbkDataSource disclosure={false} endpoint="POST /api/agents/deploy" status="ships" />
                 </details>
               </section>
 

@@ -283,14 +283,14 @@ async function verify(browserType, width) {
       await property.scrollIntoViewIfNeeded();
       await page.screenshot({ path: `.pbk-local/lead-guidance-${browserType.name()}-${width}.png`, scale: 'css' });
     }
-    const tasks = page.getByRole('region', { name: 'GoHighLevel tasks', exact: true });
+    const tasks = page.getByRole('region', { name: 'Connected CRM tasks', exact: true });
     await tasks.getByRole('button', { name: 'Check open tasks' }).click();
-    await expect(tasks.getByText('This lead has no verified GoHighLevel contact match.')).toBeVisible();
+    await expect(tasks.getByText('This lead has no verified contact match in the connected CRM.')).toBeVisible();
     await expect(tasks.getByRole('link')).toHaveCount(0);
     taskReviewStatus = 'ready';
     await tasks.getByRole('button', { name: 'Refresh tasks' }).click();
     await expect(tasks.getByText('Confirm underwriting inputs', { exact: true })).toBeVisible();
-    await expect(tasks.getByRole('link', { name: 'Open contact in GoHighLevel' }))
+    await expect(tasks.getByRole('link', { name: 'Open contact in CRM' }))
       .toHaveAttribute('href', 'https://app.gohighlevel.com/v2/location/test-location/contacts/detail/test-contact');
     assert.ok(await tasks.evaluate(element => element.scrollWidth <= element.clientWidth));
     await tasks.getByRole('link', { name: 'Draft a plan with Ava' }).click();

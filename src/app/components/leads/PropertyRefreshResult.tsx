@@ -71,7 +71,7 @@ export function describePropertyRefresh(
       : '';
     const changes = [
       facts && count(facts, 'saved field'),
-      datasets && count(datasets, 'dataset'),
+      datasets && count(datasets, 'record section'),
     ].filter(Boolean);
     if (changes.length)
       updated.push(`Property record · ${changes.join(' and ')} changed.${coverage}`);

@@ -27,6 +27,10 @@ function providerLabel(provider = '') {
   return provider || 'Provider';
 }
 
+function accountLabel(channel = '') {
+  return channel === 'call' ? 'Calling line' : channel === 'sms' ? 'Texting line' : 'Email account';
+}
+
 export function SenderIdentitySelect({
   identities,
   selectedId,
@@ -39,8 +43,8 @@ export function SenderIdentitySelect({
   const selected = identities.find((identity) => identity.id === selectedId) || null;
   const selectedRestriction = selected ? getSenderRestrictionReason(selected) : '';
   const senderLabel = selected
-    ? `Outbound sender: ${selected.label || selected.address}`
-    : 'Choose outbound sender identity';
+    ? `Send from: ${selected.address || selected.label}`
+    : 'Choose a sending account or number';
 
   return (
     <div className="pbk-sender-select">
@@ -62,14 +66,14 @@ export function SenderIdentitySelect({
           <strong>
             {loading
               ? 'Loading senders'
-              : selected?.label || selected?.address || 'Choose a sender'}
+              : selected?.address || 'Choose a sender'}
           </strong>
           <small>
             {selected
-              ? `${providerLabel(selected.provider)} - ${
-                  selectedRestriction || selected.healthStatus || 'health unknown'
+              ? `${accountLabel(presentationChannel || selected.channel)} - ${
+                  selectedRestriction || selected.healthStatus || 'status not confirmed'
                 }`
-              : 'Telnyx numbers or Instantly email accounts'}
+              : 'Connected phone numbers and email accounts'}
           </small>
         </span>
         <span className="pbk-sender-select-badges" aria-hidden="true">
@@ -96,7 +100,7 @@ export function SenderIdentitySelect({
               ? 'Loading connected senders'
               : identities.length
                 ? 'Choose a sender'
-                : 'No connected sender identities'}
+                : 'No connected sending accounts'}
           </option>
           {identities.map((identity) => {
             const restriction = getSenderRestrictionReason(identity);
@@ -104,13 +108,23 @@ export function SenderIdentitySelect({
             return (
               <option key={identity.id} value={identity.id} disabled={Boolean(restriction)}>
                 {recommended ? 'Recommended - ' : ''}
-                {identity.label || identity.address} - {providerLabel(identity.provider)}
+                {identity.address || identity.label} - {accountLabel(presentationChannel || identity.channel)}
                 {restriction ? ` - ${restriction}` : ''}
               </option>
             );
           })}
         </select>
       </label>
+      {identities.length > 0 && (
+        <details className="pbk-sender-source-details">
+          <summary>Source details</summary>
+          <ul>
+            {identities.map(identity => (
+              <li key={identity.id}>{identity.address} - {providerLabel(identity.provider)}{identity.label ? ` - ${identity.label}` : ''}</li>
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }

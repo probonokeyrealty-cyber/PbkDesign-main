@@ -343,6 +343,21 @@ function getLeadPhone(lead: BridgeRecord) {
   return pickFirstText(record.phone, seller.phone);
 }
 
+function isHighLevelQaFixture(lead: BridgeRecord) {
+  const relationship = asBridgeRecord(lead.ghlRelationship);
+  return (
+    lead.source === 'gohighlevel' &&
+    typeof relationship.locationId === 'string' &&
+    typeof relationship.contactId === 'string' &&
+    getLeadId(lead) === `ghl-${relationship.locationId}-${relationship.contactId}` &&
+    Array.isArray(relationship.roles) &&
+    relationship.roles.length === 0 &&
+    !getLeadPhone(lead) &&
+    !getLeadEmail(lead) &&
+    /^pbk (?=.*\bqa\b)(?=.*\bno outreach\b)[a-z0-9 ]+$/i.test(getSellerName(lead))
+  );
+}
+
 function normalizePhone(value: unknown) {
   return text(value).replace(/\D/g, '');
 }
@@ -1351,7 +1366,10 @@ export function Leads() {
   const leadActionLockRef = useRef(false);
   const selectedLeadRef = useRef<BridgeRecord | null>(null);
   const isLeadActionBusy = saving || Boolean(leadActionPending);
-  const leads = useMemo(() => leadRoster ?? snapshotLeads, [leadRoster, snapshotLeads]);
+  const leads = useMemo(
+    () => (leadRoster ?? snapshotLeads).filter((lead) => !isHighLevelQaFixture(lead)),
+    [leadRoster, snapshotLeads]
+  );
 
   const selectSmartList = (list: LeadSmartList) => {
     if (list === smartList) return;

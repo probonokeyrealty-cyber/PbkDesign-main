@@ -273,8 +273,10 @@ test('bridge code matches the reviewed release fingerprint outside the scoped re
   // Staff price rehearsals assemble transcript fragments and verify recall against the saved turn without writing spoken text to shared diagnostics.
   // Calendar requires a staff session and serves a range-bounded, read-only schedule.
   // The PBK Codex pilot binds the approved brief to one desktop runner and verifies its signed receipt.
+  // The HighLevel sync reads one configured location, binds the reviewed plan before writing
+  // PBK profiles, and preserves provider contact restrictions on subsequent lead edits.
   assert.equal(createHash('sha256').update(unchanged).digest('hex'),
-    'f9482961d88f758072281400a99e5328548479f8e1f99d18a9e2299f59bde16e');
+    '3db7b0f5a5bfeafdb5679426134d0a177f0eb7e323e6f807e08536206c240a40');
 });
 
 test('production distribution includes reader and protocol, never the fixture signer', () => {

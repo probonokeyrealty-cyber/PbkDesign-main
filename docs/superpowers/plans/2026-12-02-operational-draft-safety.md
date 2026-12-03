@@ -1,6 +1,6 @@
 # Operational Draft Safety Implementation Plan
 
-> **For agentic workers:** Use superpowers:executing-plans to implement the focused fix and verify each step.
+> **For agentic workers:** REQUIRED WORKFLOW: Use `superpowers:subagent-driven-development`. Execute one focused implementation task, perform spec review and code-quality review, then move to the next task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Prevent the existing deployment recovery mechanism from clearing open operator work.
 

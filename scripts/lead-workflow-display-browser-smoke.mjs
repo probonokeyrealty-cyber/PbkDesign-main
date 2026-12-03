@@ -8,6 +8,7 @@ import { createTriagePreview, fixtureResponse } from './fixtures/faster-triage-f
 
 const expect = baseExpect.configure({ timeout: 20_000 });
 const probeStaleGuard = process.argv.includes('--probe-stale-guard');
+const relationshipOnly = process.argv.includes('--relationships');
 assert(!probeStaleGuard || !process.argv.includes('--initial'), 'The stale-guard negative control requires the complete scenario');
 const argument = process.argv.indexOf('--artifacts');
 const artifacts = argument < 0 ? null : process.argv[argument + 1];
@@ -23,6 +24,10 @@ const records = [
   { id: 'storage-row-partial', leadId: 'sample-partial', seller: { name: 'Sample Partial' }, stage: 'new', status: 'new' },
   { id: 'sample/a?#%', seller: { name: 'Sample Encoded' }, assignedAgent: 'Manual', bant: { nextStep: `<b>Literal</b> ${'UnbrokenWord'.repeat(35)}` }, ghlPipeline: { stageLabel: 'Saved stage', occurredAt: '2026-02-28T10:30:00+24:00' } },
 ].map((lead, i) => ({ property: { address: `${i + 1} Fictional Avenue`, city: 'Example City', state: 'CA' }, score: 90 - i, ...lead }));
+records[0].ghlRelationship = { roles: ['realtors', 'investors', 'jv-partners'], opportunities: [
+  { id: 'opportunity-one', pipeline: 'Realtor Partners', stage: 'Partner introduction', status: 'open' },
+] };
+records[1].ghlRelationship = { roles: ['investors'], opportunities: [] };
 records.push(...Array.from({ length: 6 }, (_, i) => ({ id: `sample-page-${i}`, seller: { name: `Sample Page ${i}` }, assignedAgent: 'Sample Setter', score: 30 })));
 const before = JSON.stringify(records);
 let server;
@@ -34,7 +39,8 @@ try {
   const preview = await createTriagePreview(port, { cacheDir: join(scratch, 'vite-cache') });
   server = preview.server;
   const { origin } = preview;
-  const matrix = process.argv.includes('--initial') || probeStaleGuard ? [[chromium, 1440, 'dark']] : [
+  const matrix = relationshipOnly ? [[chromium, 1440, 'dark'], [chromium, 390, 'dark']]
+    : process.argv.includes('--initial') || probeStaleGuard ? [[chromium, 1440, 'dark']] : [
     [chromium, 1440, 'dark'], [chromium, 390, 'dark'], [chromium, 1280, 'light'], [webkit, 390, 'dark'], [webkit, 320, 'light'],
   ];
   for (const [type, width, theme] of matrix) {
@@ -88,6 +94,21 @@ try {
       const roster = page.getByRole('region', { name: 'Seller roster', exact: true });
       const group = (id, selected = false) => page.locator(`[data-lead-workflow-id="${id}"]${selected ? '.is-preview' : ':not(.is-preview)'}`).filter({ visible: true });
       const previewButton = name => roster.getByRole('button', { name: new RegExp(`^Preview lead ${name} at`) });
+      if (relationshipOnly) {
+        for (const [smartList, expected] of [['Realtors', 1], ['Investors', 2], ['JV Partners', 1]]) {
+          await page.getByRole('button', { name: smartList, exact: true }).click();
+          await expect(roster.locator('[data-lead-workflow-id]:not(.is-preview)').filter({ visible: true })).toHaveCount(expected);
+          await expect(group('sample-1')).toHaveCount(1);
+        }
+        await group('sample-1').getByRole('link', { name: /^Open lead/ }).click();
+        await expect(page).toHaveURL(/\/leads\/sample-1(?:\?.*)?$/);
+        await page.getByText('GoHighLevel opportunities (1)', { exact: true }).click();
+        await expect(page.getByText('Realtor Partners · Partner introduction · open', { exact: true })).toBeVisible();
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'Relationship details fit the viewport');
+        assert.deepEqual(businessWrites, []);
+        console.log(`${type.name()} ${width}: relationships, exact record and overflow passed`);
+        continue;
+      }
       await expect(group('sample-1')).toContainText('Assigned to');
       await expect(group('sample-1')).toContainText('Ava');
       const storageBefore = await page.evaluate(() => ({ local: { ...localStorage }, session: { ...sessionStorage } }));

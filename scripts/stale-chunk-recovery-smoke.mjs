@@ -35,10 +35,10 @@ assert(
 );
 assert(
   deployVersion.includes("window.addEventListener('vite:preloadError'") &&
-    /if\s*\(\s*reloadForCurrentDeploy\('vite-preload-error'\)\s*\)\s*\{\s*event\.preventDefault\(\)/s.test(
+    /window\.addEventListener\('vite:preloadError', \(\) => \{\s*reloadForCurrentDeploy\('vite-preload-error'\);\s*\}\);/s.test(
       deployVersion,
     ),
-  'Deploy guard must prevent Vite preload errors only after scheduling a guarded reload.',
+  'Preload failures must remain visible because protected work can cancel delayed recovery.',
 );
 assert(
   deployVersion.includes("fetch(`${MANIFEST_PATH}?t=${Date.now()}`") &&
@@ -52,10 +52,10 @@ assert(
   'ErrorBoundary must use shared stale chunk recovery instead of isolated reload logic.',
 );
 assert(
-  /if\s*\(\s*reloadForCurrentDeploy\('route-import-error'\)\s*\)\s*\{\s*return new Promise/s.test(
+  /if\s*\(\s*reloadForCurrentDeploy\('route-import-error'\)\s*\)\s*\{\s*if\s*\(await reloadOutcome\)\s*return new Promise/s.test(
     deployVersion,
   ) && /throw error/.test(deployVersion),
-  'Stale route imports must not hang forever when reload cannot be scheduled.',
+  'Stale route imports must wait for the reload outcome and reject when protected work cancels recovery.',
 );
 assert(
   dealView.includes("reloadForCurrentDeploy('deal-view-chunk-error')") &&
@@ -104,8 +104,8 @@ for (const route of [
 
 assert.equal(
   packageJson.scripts?.['test:stale-chunk-recovery'],
-  'node ./scripts/stale-chunk-recovery-smoke.mjs',
-  'package.json must expose test:stale-chunk-recovery.',
+  'node ./scripts/stale-chunk-recovery-smoke.mjs && node --test ./scripts/deploy-work-protection.node-test.mjs',
+  'The founder stale-chunk gate must include behavioral open-work protection tests.',
 );
 
 console.log('[stale-chunk-recovery-smoke] ok');

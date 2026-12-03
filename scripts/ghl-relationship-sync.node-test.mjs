@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
-import { planGhlRevenueSync, readGhlRevenueSnapshot, syncGhlRevenueProfiles } from './ghl-relationship-sync.mjs';
+import { planGhlRevenueSync, readGhlRevenueSnapshot, readGhlSyncHolds, syncGhlRevenueProfiles } from './ghl-relationship-sync.mjs';
 
 const locationId = 'fixture-location';
 const pipeline = (id, name) => ({ id, locationId, name, stages: [{ id: 'review', name: 'Review' }] });
@@ -32,6 +32,16 @@ test('holds existing profiles claimed by two different HighLevel contacts', () =
   const plan = planGhlRevenueSync(snapshot, profiles, { 'shared-profile': 'tag-only' });
   assert.equal(plan.conflicts, 2);
   assert.ok(plan.writes.every(({ id }) => id !== 'shared-profile'));
+});
+
+test('excludes exact reviewed contact and opportunity IDs without removing a separate valid relationship', () => {
+  const holds = readGhlSyncHolds({ contactIds: ['tag-only'], opportunityIds: ['a', 'a'] });
+  const plan = planGhlRevenueSync(snapshot, [], {}, holds);
+  assert.equal(plan.reviewedHolds, 1);
+  assert.equal(plan.writes.some(({ relationship }) => relationship.contactId === 'tag-only'), false);
+  assert.deepEqual(plan.writes.find(({ relationship }) => relationship.contactId === 'shared').relationship.roles,
+    ['investors', 'jv-partners']);
+  assert.equal(readGhlSyncHolds({ contactIds: ['invalid/id'] }), null);
 });
 
 test('reads only HighLevel catalog and search endpoints and follows contact pagination', async () => {

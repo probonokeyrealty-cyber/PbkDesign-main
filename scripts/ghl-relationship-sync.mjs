@@ -48,7 +48,7 @@ export async function readGhlRevenueSnapshot({ locationId, token, fetchImpl = fe
   return { locationId, pipelines: catalog.pipelines, opportunities, contacts };
 }
 
-export function planGhlRevenueSync(snapshot, profiles, bindings = {}) {
+export function planGhlRevenueSync(snapshot, profiles, bindings = {}, holds = {}) {
   const { locationId, pipelines, opportunities, contacts } = snapshot;
   if (!isId(locationId) || ![pipelines, opportunities, contacts].every(Array.isArray) ||
     [...pipelines, ...opportunities, ...contacts].some((row) => !isId(row?.id) || row.locationId !== locationId)) {
@@ -59,9 +59,16 @@ export function planGhlRevenueSync(snapshot, profiles, bindings = {}) {
   }
   const pipelineById = new Map(pipelines.map((pipeline) => [pipeline.id, pipeline]));
   const contactById = new Map(contacts.map((contact) => [contact.id, contact]));
+  const heldContacts = new Set(holds.contactIds || []);
+  const heldOpportunities = new Set(holds.opportunityIds || []);
   const byContact = new Map();
   let excluded = 0;
+  let reviewedHolds = 0;
   for (const opportunity of opportunities) {
+    if (heldOpportunities.has(opportunity.id) || heldContacts.has(opportunity.contactId)) {
+      reviewedHolds += 1;
+      continue;
+    }
     const pipeline = pipelineById.get(opportunity.pipelineId);
     const contact = contactById.get(opportunity.contactId);
     const stage = pipeline?.stages?.find((item) => item.id === opportunity.pipelineStageId);
@@ -81,7 +88,7 @@ export function planGhlRevenueSync(snapshot, profiles, bindings = {}) {
     .map(({ raw }) => raw.ghlRelationship.contactId));
   for (const contact of contacts) {
     const name = clean(contact.contactName || contact.name || [contact.firstName, contact.lastName].filter(Boolean).join(' '));
-    if (isFixture(name) || isFixtureContact(contact)) continue;
+    if (heldContacts.has(contact.id) || isFixture(name) || isFixtureContact(contact)) continue;
     const linked = (byContact.get(contact.id) || []).sort((a, b) => a.id.localeCompare(b.id));
     const roles = new Set(linked.map(({ pipeline }) => rolesByPipeline.get(label(pipeline))).filter(Boolean));
     if (Array.isArray(contact.tags) && contact.tags.some((tag) => jvTags.has(label(tag)))) roles.add('jv-partners');
@@ -147,10 +154,16 @@ export function planGhlRevenueSync(snapshot, profiles, bindings = {}) {
     }
     writes.push({ id, name: name || 'GoHighLevel contact', existing: Boolean(existing), relationship, restricted });
   }
-  return { writes, conflicts, excluded, unchanged, candidates: candidates.length, listCounts };
+  return { writes, conflicts, excluded, reviewedHolds, unchanged, candidates: candidates.length, listCounts };
 }
 
-export async function syncGhlRevenueProfiles({ pool, snapshot, secret, mode, reviewToken, contactMap }) {
+export function readGhlSyncHolds(value = {}) {
+  const { contactIds = [], opportunityIds = [] } = value || {};
+  if (![contactIds, opportunityIds].every((ids) => Array.isArray(ids) && ids.length <= 1000 && ids.every(isId))) return null;
+  return { contactIds: [...new Set(contactIds)].sort(), opportunityIds: [...new Set(opportunityIds)].sort() };
+}
+
+export async function syncGhlRevenueProfiles({ pool, snapshot, secret, mode, reviewToken, contactMap, holds = {} }) {
   const bindings = readHighLevelContactBindings(contactMap);
   if (!bindings) throw new Error('HighLevel contact links are invalid.');
   return withPgTransaction(pool, async (client) => {
@@ -159,8 +172,8 @@ export async function syncGhlRevenueProfiles({ pool, snapshot, secret, mode, rev
     const { rows } = await client.query(`SELECT id, raw, phone, email, dnc FROM public.lead_profiles
       WHERE COALESCE(workspace_id, 'pbk') = 'pbk' ORDER BY id LIMIT 10001`);
     if (rows.length > 10000) throw new Error('PBK roster exceeds the sync review limit.');
-    const { writes, ...summary } = planGhlRevenueSync(snapshot, rows, bindings);
-    const token = createHmac('sha256', secret).update(canonicalJson({ writes, summary })).digest('hex');
+    const { writes, ...summary } = planGhlRevenueSync(snapshot, rows, bindings, holds);
+    const token = createHmac('sha256', secret).update(canonicalJson({ locationId: snapshot.locationId, holds, writes, summary })).digest('hex');
     if (mode === 'apply' && reviewToken !== token) return { stale: true };
     if (mode === 'apply') {
       for (const { id, name, existing, relationship, restricted } of writes) {

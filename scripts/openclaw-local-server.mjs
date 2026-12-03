@@ -218,7 +218,7 @@ import {
 import { ensureSkillGovernanceSchema } from './skill-governance-schema.mjs';
 import { startSkillProjectionWorker } from './skill-projection-worker.mjs';
 import { acceptGhlStageEvent, buildGhlPipelineView, persistGhlStage, readGhlPipelineConfig } from './ghl-pipeline-sync.mjs';
-import { readGhlRevenueSnapshot, syncGhlRevenueProfiles } from './ghl-relationship-sync.mjs';
+import { readGhlRevenueSnapshot, readGhlSyncHolds, syncGhlRevenueProfiles } from './ghl-relationship-sync.mjs';
 import {
   activateSkillVersion,
   approveSkillVersion,
@@ -84729,7 +84729,12 @@ const server = createServer(async (request, response) => {
         json(response, 403, { ok: false, error: 'HighLevel sync requires direct operator authentication.' });
         return;
       }
-      const { mode, reviewToken } = await readBody(request);
+      const { mode, reviewToken, holds: rawHolds } = await readBody(request);
+      const holds = readGhlSyncHolds(rawHolds);
+      if (!holds) {
+        json(response, 400, { ok: false, error: 'Invalid HighLevel exclusions.' });
+        return;
+      }
       if (mode !== 'preview' && (mode !== 'apply' || !/^[a-f0-9]{64}$/.test(reviewToken || ''))) {
         json(response, 400, { ok: false, error: 'Preview the sync before applying.' });
         return;
@@ -84744,7 +84749,7 @@ const server = createServer(async (request, response) => {
       try {
         const snapshot = await readGhlRevenueSnapshot({ locationId, token });
         const result = await syncGhlRevenueProfiles({ pool, snapshot, secret: BRIDGE_API_KEY, mode, reviewToken,
-          contactMap: process.env.PBK_HIGHLEVEL_LEAD_CONTACT_MAP });
+          contactMap: process.env.PBK_HIGHLEVEL_LEAD_CONTACT_MAP, holds });
         json(response, result.stale ? 409 : 200, result.stale
           ? { ok: false, error: 'HighLevel or PBK records changed. Preview again.' }
           : { ok: true, ...result });

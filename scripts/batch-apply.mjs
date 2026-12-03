@@ -136,9 +136,10 @@ async function writeProfiles(client, writes) {
 export async function loadAppliedBatchLeads(query, leadId = '', { includeGhl = false } = {}) {
   const exact = Boolean(leadId);
   const result = await query(`
-    SELECT id, raw, source, status, stage, updated_at, phone, address, lead_name
+    SELECT id, raw, source, status, stage, updated_at, phone, address, lead_name,
+      (to_jsonb(lead_profiles)->>'dnc')::boolean AS dnc
     FROM public.lead_profiles WHERE COALESCE(workspace_id, 'pbk') = 'pbk'
-      AND (source = 'batch-review' OR raw ? 'batchReviewId'${includeGhl ? " OR raw ? 'ghlPipeline'" : ''})
+      AND (source = 'batch-review' OR raw ? 'batchReviewId' OR raw ? 'ghlRelationship'${includeGhl ? " OR raw ? 'ghlPipeline'" : ''})
       ${exact ? 'AND id = $1' : ''}
     ORDER BY id LIMIT ${exact ? '1' : '10001'}
   `, exact ? [leadId] : []);
@@ -152,6 +153,7 @@ export async function loadAppliedBatchLeads(query, leadId = '', { includeGhl = f
     ...record(row.raw), id: row.id, leadId: row.id, phone: row.phone,
     address: row.address, leadName: row.lead_name, stage: row.stage, status: row.status,
     updatedAt: row.updated_at, source: row.source,
+    ...(row.dnc === true ? { dnc: true } : {}),
   }));
 }
 

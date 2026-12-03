@@ -64,6 +64,9 @@ export function matchesLeadSmartList(lead: LeadFields, list: LeadSmartList) {
   if (list === 'all') return true;
   if (list === 'ava') return resolveLeadWorkflowDisplay(lead).assignment.isAva;
 
+  const relationship = fields(lead.ghlRelationship);
+  if (Array.isArray(relationship.roles) && relationship.roles.includes(list)) return true;
+
   const profile = fields(lead.leadProfile ?? lead.lead_profile);
   const tags = [lead.tags, profile.tags].flatMap((value) =>
     Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : []

@@ -227,9 +227,24 @@ export function LeadPortal() {
     },
   };
   const nextStep = readStoredNextStep(lead?.id === leadId ? leadPayload : null);
-  const ghlPipeline = lead?.id === leadId ? (leadPayload?.ghlPipeline as GhlPipeline | undefined) : undefined;
+  const ghlPipeline =
+    lead?.id === leadId ? (leadPayload?.ghlPipeline as GhlPipeline | undefined) : undefined;
+  const ghlRelationship =
+    lead?.id === leadId
+      ? ((leadPayload?.lead as BridgeRecord | undefined)?.ghlRelationship as
+          | {
+              opportunities?: Array<{
+                id: string;
+                pipeline: string;
+                stage: string;
+                status: string;
+              }>;
+            }
+          | undefined)
+      : undefined;
   const ghlPipelineKey = ghlPipeline ? `${leadId}:${ghlPipeline.occurredAt}` : '';
-  const currentAvaPipelineSuggestion = avaPipelineSuggestion?.key === ghlPipelineKey ? avaPipelineSuggestion : undefined;
+  const currentAvaPipelineSuggestion =
+    avaPipelineSuggestion?.key === ghlPipelineKey ? avaPipelineSuggestion : undefined;
   const focusSection = useCallback((id: string, smooth: boolean) => {
     const section = workspaceRootRef.current?.querySelector<HTMLElement>(`#${id}`);
     if (!section) return;
@@ -898,6 +913,22 @@ export function LeadPortal() {
               suggestionRevision={currentAvaPipelineSuggestion?.revision ?? 0}
             />
           )}
+          {Array.isArray(ghlRelationship?.opportunities) &&
+            ghlRelationship.opportunities.length > 0 && (
+              <details>
+                <summary>
+                  GoHighLevel opportunities ({ghlRelationship.opportunities.length})
+                </summary>
+                <ul>
+                  {ghlRelationship.opportunities.map((opportunity) => (
+                    <li key={opportunity.id}>
+                      {opportunity.pipeline} · {opportunity.stage}
+                      {opportunity.status ? ` · ${opportunity.status}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
         </div>
       </section>
 
@@ -932,12 +963,16 @@ export function LeadPortal() {
               leadId={leadId}
               analyzerLink={analyzerLink}
               onJumpToSection={jumpToSection}
-              pipelineStages={ghlPipeline?.stages.filter((stage) => stage.id !== ghlPipeline.currentStageId)}
-              onSuggestPipelineStage={(stageId) => setAvaPipelineSuggestion((prior) => ({
-                key: ghlPipelineKey,
-                stageId,
-                revision: (prior?.revision ?? 0) + 1,
-              }))}
+              pipelineStages={ghlPipeline?.stages.filter(
+                (stage) => stage.id !== ghlPipeline.currentStageId
+              )}
+              onSuggestPipelineStage={(stageId) =>
+                setAvaPipelineSuggestion((prior) => ({
+                  key: ghlPipelineKey,
+                  stageId,
+                  revision: (prior?.revision ?? 0) + 1,
+                }))
+              }
             />
           )}
           <LeadPortalDealContext lead={lead} />
@@ -945,7 +980,9 @@ export function LeadPortal() {
           {!loading && lead.id === leadId && (
             <AvaAppointmentSetter key={leadId} leadId={leadId} leadName={lead.name} />
           )}
-          {!loading && lead.id === leadId && <LeadPortalHighLevelTasks key={leadId} leadId={leadId} />}
+          {!loading && lead.id === leadId && (
+            <LeadPortalHighLevelTasks key={leadId} leadId={leadId} />
+          )}
         </div>
       </div>
 

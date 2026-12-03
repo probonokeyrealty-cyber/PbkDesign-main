@@ -1,6 +1,6 @@
 const providerId = /^[a-zA-Z0-9_-]{1,128}$/;
 
-function readBindings(raw) {
+export function readHighLevelContactBindings(raw) {
   try {
     const parsed = JSON.parse(raw || '{}');
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
@@ -16,7 +16,7 @@ export async function readHighLevelLeadTasks(leadId, {
   fetchTasks = fetch,
 } = {}) {
   const base = { leadId, source: 'highlevel', writeMode: 'read_only' };
-  const contacts = readBindings(bindings);
+  const contacts = readHighLevelContactBindings(bindings);
   if (!token || !providerId.test(locationId || '') || !contacts) {
     return { ...base, status: 'not_configured' };
   }

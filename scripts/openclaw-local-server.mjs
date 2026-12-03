@@ -218,6 +218,7 @@ import {
 import { ensureSkillGovernanceSchema } from './skill-governance-schema.mjs';
 import { startSkillProjectionWorker } from './skill-projection-worker.mjs';
 import { acceptGhlStageEvent, buildGhlPipelineView, persistGhlStage, readGhlPipelineConfig } from './ghl-pipeline-sync.mjs';
+import { readGhlRevenueSnapshot, syncGhlRevenueProfiles } from './ghl-relationship-sync.mjs';
 import {
   activateSkillVersion,
   approveSkillVersion,
@@ -37688,7 +37689,7 @@ async function persistLeadProfileRowToDb(lead = {}, source = 'property-data', { 
        owner_type = EXCLUDED.owner_type,
        participant_role = EXCLUDED.participant_role,
        motivation_score = EXCLUDED.motivation_score,
-       dnc = EXCLUDED.dnc,
+       dnc = EXCLUDED.dnc OR COALESCE(lead_profiles.raw #>> '{ghlRelationship,restricted}' = 'true', false),
        dnc_reason = EXCLUDED.dnc_reason,
        assigned_agent = EXCLUDED.assigned_agent,
        bant = EXCLUDED.bant,
@@ -37703,7 +37704,9 @@ async function persistLeadProfileRowToDb(lead = {}, source = 'property-data', { 
            'ghlPipeline', lead_profiles.raw->'ghlPipeline', 'stage', lead_profiles.stage, 'status', lead_profiles.status,
            'assignment', COALESCE(NULLIF(EXCLUDED.raw->'assignment', 'null'::jsonb), '{}'::jsonb)
              || jsonb_build_object('stage', lead_profiles.stage)
-         ) ELSE '{}'::jsonb END,
+         ) ELSE '{}'::jsonb END
+         || CASE WHEN lead_profiles.raw ? 'ghlRelationship'
+           THEN jsonb_build_object('ghlRelationship', lead_profiles.raw->'ghlRelationship') ELSE '{}'::jsonb END,
        updated_at = NOW()`}`,
     [
       leadId,
@@ -84717,6 +84720,38 @@ const server = createServer(async (request, response) => {
       json(response, roster.ok ? 200 : 503, roster.ok
         ? { ...roster, dncPhones: [...new Set(state.dncEntries.map((entry) => normalizePhone(entry.phone)).filter(Boolean))] }
         : roster);
+      return;
+    }
+
+    if (request.method === 'POST' && pathname === '/api/leads/highlevel-sync') {
+      response.setHeader('Cache-Control', 'no-store');
+      if (!BRIDGE_API_KEY || !safeCompareString(String(request.headers.authorization || '').trim(), `Bearer ${BRIDGE_API_KEY}`)) {
+        json(response, 403, { ok: false, error: 'HighLevel sync requires direct operator authentication.' });
+        return;
+      }
+      const { mode, reviewToken } = await readBody(request);
+      if (mode !== 'preview' && (mode !== 'apply' || !/^[a-f0-9]{64}$/.test(reviewToken || ''))) {
+        json(response, 400, { ok: false, error: 'Preview the sync before applying.' });
+        return;
+      }
+      const pool = getPgPool();
+      const locationId = process.env.PBK_HIGHLEVEL_LOCATION_ID;
+      const token = process.env.PBK_HIGHLEVEL_READ_TOKEN;
+      if (!pool || !locationId || !token) {
+        json(response, 503, { ok: false, error: 'HighLevel sync requires Postgres and a location-scoped read grant.' });
+        return;
+      }
+      try {
+        const snapshot = await readGhlRevenueSnapshot({ locationId, token });
+        const result = await syncGhlRevenueProfiles({ pool, snapshot, secret: BRIDGE_API_KEY, mode, reviewToken,
+          contactMap: process.env.PBK_HIGHLEVEL_LEAD_CONTACT_MAP });
+        json(response, result.stale ? 409 : 200, result.stale
+          ? { ok: false, error: 'HighLevel or PBK records changed. Preview again.' }
+          : { ok: true, ...result });
+      } catch (error) {
+        console.warn('[highlevel-sync]', error?.message || 'Sync failed');
+        json(response, 503, { ok: false, error: 'Could not confirm a complete HighLevel sync. Preview again before applying.' });
+      }
       return;
     }
 

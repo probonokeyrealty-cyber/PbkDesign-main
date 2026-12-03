@@ -208,6 +208,7 @@ COPY scripts/youtube-training.mjs ./scripts/youtube-training.mjs
 COPY scripts/composio-youtube-transcript.mjs ./scripts/composio-youtube-transcript.mjs
 COPY scripts/skill-projection-worker.mjs ./scripts/skill-projection-worker.mjs
 COPY scripts/ghl-pipeline-sync.mjs ./scripts/ghl-pipeline-sync.mjs
+COPY scripts/ghl-relationship-sync.mjs ./scripts/ghl-relationship-sync.mjs
 COPY scripts/ava-assistant-chat.mjs ./scripts/ava-assistant-chat.mjs
 COPY scripts/lead-raw-proof-job.mjs ./scripts/lead-raw-proof-job.mjs
 COPY scripts/lead-field-provenance.mjs ./scripts/lead-field-provenance.mjs

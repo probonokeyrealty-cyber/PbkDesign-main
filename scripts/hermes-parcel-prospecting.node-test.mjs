@@ -2,6 +2,64 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import test from 'node:test';
 import { CITY_BOUNDARY, COUNTY_PARCELS, createHermesParcelProspecting } from './hermes-parcel-prospecting.mjs';
+import { FRANKLIN_PARCELS, franklinParcelSource } from './franklin-parcel-source.mjs';
+
+test('Franklin search and queue require county identity, approval and a fresh duplicate check', async () => {
+  const parcelId = '2906S02W2093000F0010';
+  const record = { CO_NO: 29, PARCEL_ID: parcelId, PHY_ADDR1: '4258 ST TERESA AVE',
+    PHY_CITY: 'ST TERESA', PHY_ZIPCD: 32346, ASMNT_YR: 2026, OWN_NAME: 'fixture excluded' };
+  let rows = [record];
+  let saves = 0;
+  const approvals = [];
+  const leads = [];
+  const agent = createHermesParcelProspecting({
+    countySource: franklinParcelSource,
+    fetchImpl: async (value) => {
+      const url = new URL(value);
+      assert.equal(url.origin + url.pathname, FRANKLIN_PARCELS + '/query');
+      assert.equal(url.searchParams.get('where'), `CO_NO = 29 AND PARCEL_ID = '${parcelId}'`);
+      assert.doesNotMatch(url.searchParams.get('outFields'), /OWN_|\*/);
+      return Response.json({ features: rows.map(attributes => ({ attributes })) });
+    },
+    loadLeads: async () => leads,
+    approvals: () => approvals,
+    sign: value => createHmac('sha256', 'fixture only').update(value).digest('base64url'),
+    recordSavedLead: async (approval, leadId) => { approval.metadata.savedLeadId = leadId; },
+    createApproval: async (value) => {
+      const approval = { ...value, status: 'pending' };
+      approvals.push(approval);
+      return { approval };
+    },
+    saveLead: async (feature) => {
+      saves++;
+      assert.equal(feature.properties.jurisdiction, '12037');
+      assert.equal(feature.properties.situs.state, 'FL');
+      assert.ok(!JSON.stringify(feature).includes(record.OWN_NAME));
+      return { ok: true, leadId: 'new-lead', created: true };
+    },
+  });
+  await assert.rejects(agent.discover({ term: "' INVALID" }), { status: 400 });
+  assert.deepEqual((await agent.discover({ term: parcelId.toLowerCase() })).records, [{
+    parcelId, line1: record.PHY_ADDR1, city: record.PHY_CITY, zip: '32346', rollYear: 2026,
+  }]);
+  rows = [{ ...record, CO_NO: 33 }];
+  await assert.rejects(agent.requestApproval(parcelId), { status: 409 });
+  rows = [record, record];
+  await assert.rejects(agent.requestApproval(parcelId), { status: 409 });
+  rows = [record];
+  const { approvalId } = await agent.requestApproval(parcelId);
+  await assert.rejects(agent.save(parcelId, approvalId), { status: 409 });
+  assert.equal(agent.reviewQueue().items[0].status, 'pending');
+  assert.equal((await agent.requestApproval(parcelId)).approvalId, approvalId);
+  approvals[0].status = 'approved';
+  assert.equal((await agent.save(parcelId, approvalId)).leadId, 'new-lead');
+  assert.equal(agent.reviewQueue().items[0].leadId, 'new-lead');
+  leads.push({ id: 'existing', property: { address: '4258 St Teresa Avenue, St Teresa, FL 32346', zip: '32346', state: 'FL' } });
+  assert.equal((await agent.save(parcelId, approvalId)).leadId, 'existing');
+  assert.equal(saves, 1);
+  rows = [{ ...record, PHY_ADDR1: '4260 ST TERESA AVE' }];
+  await assert.rejects(agent.save(parcelId, approvalId), { status: 409 });
+});
 
 const boundary = [[[-118.48, 34.16], [-118.42, 34.16], [-118.42, 34.22], [-118.48, 34.22], [-118.48, 34.16]]];
 const records = [

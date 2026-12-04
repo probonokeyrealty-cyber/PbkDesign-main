@@ -390,6 +390,7 @@ export function matchParcelToLeads(feature, leads = []) {
   const akey = addressKey(feature?.properties?.situs || {});
   const denver = feature?.properties?.jurisdiction === '08031';
   const losAngeles = feature?.properties?.jurisdiction === '06037';
+  const franklin = feature?.properties?.jurisdiction === '12037';
   const alias = denver ? feature.properties.verifiedAddressAlias : '';
   const byId = new Map();
   let possibleMatch = false;
@@ -403,8 +404,21 @@ export function matchParcelToLeads(feature, leads = []) {
     const denverIdentity = state === 'CO' && city === 'denver';
     const county = String(lead.property?.county || lead.county || '').trim().toLowerCase();
     const byParcel = pid && leadParcelId(lead) === pid && (!denver || (denverIdentity && /^denver(?: county)?$/.test(county))) &&
-      (!losAngeles || (state === 'CA' && /^los angeles(?: county)?$/.test(county)));
-    let byAddress = akey && address === akey && (!denver || !state || state === 'CO');
+      (!losAngeles || (state === 'CA' && /^los angeles(?: county)?$/.test(county))) &&
+      (!franklin || (state === 'FL' && /^franklin(?: county)?$/.test(county)));
+    let byAddress = akey && address === akey && (!denver || !state || state === 'CO') &&
+      (!franklin || !state || state === 'FL');
+    if (franklin && !byParcel && (!state || state === 'FL')) {
+      const [street, unit] = splitUnit(feature.properties.situs.line1);
+      const [leadStreet, leadUnit] = splitUnit(leadSitusAddress.line1);
+      const sameStreet = Boolean(akey && address && street === leadStreet && akey.split('|')[1] === address.split('|')[1]);
+      if (sameStreet && (unit === leadUnit || !unit || !leadUnit)) {
+        const existingId = leadParcelId(lead);
+        byAddress = unit === leadUnit && (!existingId.startsWith('29') || existingId === pid);
+        if (!byAddress) possibleMatch = true;
+      }
+      if (pid && leadParcelId(lead) === pid && !county && !byAddress) possibleMatch = true;
+    }
     if (losAngeles) {
       const [street, unit] = splitUnit(feature.properties.situs.line1);
       const [leadStreet, leadUnit] = splitUnit(leadSitusAddress.line1);

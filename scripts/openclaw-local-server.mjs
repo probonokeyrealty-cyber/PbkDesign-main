@@ -30,6 +30,7 @@ import { lookupAddressSuggestions } from './address-suggestions.mjs';
 import { createPhoneDialerRouter, createPhoneDialerRuntime } from './phone-dialer-routes.mjs';
 import { createClaudeProspectingReview, createProspectingBrief, prospectingOrderMessages } from './parcel-prospecting-brief.mjs';
 import { createHermesParcelProspecting } from './hermes-parcel-prospecting.mjs';
+import { franklinParcelSource } from './franklin-parcel-source.mjs';
 import { matchParcelToLeads, normalizeParcelId } from './parcel-dialer.mjs';
 import { applyAgentVersionRollback, buildAgentRegistrySnapshot, buildAgentVersionSnapshot, buildDefaultAgentRegistry, buildStableAgentFleetMeasurement, findAgentsByCapability, invokeRegisteredAgent, mergeAgentRegistryRecords, normalizeAgentRegistryId, normalizeAgentRegistryRecord, validateAgentVersionSnapshot } from './agent-registry.mjs';
 import { buildAgentExecutionEvidence, collectAgentFleetEvidence, isNonOperationalAgentEvidence, isAgentHandlerCompletion } from './agent-fleet-measurement.mjs';
@@ -75599,13 +75600,30 @@ async function handleTelnyxDeepgramMediaSocket(socket, request) {
 }
 
 const neonAuthMailRouter = createNeonMailRouter();
-const hermesParcels = createHermesParcelProspecting({
+const parcelProspectingDependencies = {
   loadLeads: loadParcelLeadCandidates,
   localLeads: () => [...(state.leads || []), ...(state.leadImports || [])],
   saveLead: (feature, candidates, actor) => saveVerifiedParcelLead(feature, candidates, actor, { prospecting: true }),
   approvals: () => state.approvals || [],
   sign: (payload) => BRIDGE_API_KEY ? signTeamSessionPayload(`hermes-prospecting:${payload}`) : null,
   createApproval: (params) => toolHandlers.createApproval(params, { notify: false }),
+};
+const franklinParcels = createHermesParcelProspecting({
+  ...parcelProspectingDependencies,
+  countySource: franklinParcelSource,
+  recordSavedLead: async (approval, leadId) => {
+    const before = approval.metadata;
+    approval.metadata = { ...before, savedLeadId: leadId };
+    try {
+      await persistState(state);
+    } catch (error) {
+      approval.metadata = before;
+      throw error;
+    }
+  },
+});
+const hermesParcels = createHermesParcelProspecting({
+  ...parcelProspectingDependencies,
   prioritize: async (evidence) => {
     if (!HERMES_ENABLED || !HERMES_SUGGEST_ONLY || !getDeepSeekProviderMeta().ready) return null;
     const result = await runDeepSeekChatCompletion([
@@ -75618,23 +75636,28 @@ const hermesParcels = createHermesParcelProspecting({
 });
 
 async function handleHermesParcelRequest(request, response, { pathname, searchParams }) {
-  if (!/^\/api\/prospecting\/parcels\/(?:search|match|approval|approval-status|save)$/.test(pathname)) return false;
+  if (!/^\/api\/prospecting\/parcels\/(?:search|match|approval|approval-status|save|queue)$/.test(pathname)) return false;
   const action = pathname.split('/').at(-1);
-  if (request.method !== (action === 'approval-status' ? 'GET' : 'POST')) {
+  const readOnly = action === 'approval-status' || action === 'queue';
+  if (request.method !== (readOnly ? 'GET' : 'POST')) {
     json(response, 405, { ok: false, error: 'Method not allowed.' });
     return true;
   }
   try {
-    if (action === 'approval-status') {
-      response.setHeader('Cache-Control', 'no-store');
-      json(response, 200, hermesParcels.approvalStatus(searchParams.get('parcelId'), searchParams.get('approvalId')));
+    const body = readOnly ? {} : await readBody(request);
+    const county = readOnly ? searchParams.get('county') : body.county;
+    if ((county != null || action === 'queue') && county !== franklinParcelSource.jurisdiction) {
+      json(response, 400, { ok: false, error: 'This county is unavailable for parcel review.' });
       return true;
     }
-    const body = await readBody(request);
-    const result = action === 'search' ? await hermesParcels.discover(body)
-      : action === 'match' ? await hermesParcels.match(body.parcelId)
-      : action === 'approval' ? await hermesParcels.requestApproval(body.parcelId)
-      : await hermesParcels.save(body.parcelId, body.approvalId, request.pbkTeamAuth?.actor || 'PBK operator');
+    const parcels = county ? franklinParcels : hermesParcels;
+    response.setHeader('Cache-Control', 'no-store');
+    const result = action === 'queue' ? parcels.reviewQueue()
+      : action === 'approval-status' ? parcels.approvalStatus(searchParams.get('parcelId'), searchParams.get('approvalId'))
+      : action === 'search' ? await parcels.discover(body)
+      : action === 'match' ? await parcels.match(body.parcelId)
+      : action === 'approval' ? await parcels.requestApproval(body.parcelId)
+      : await parcels.save(body.parcelId, body.approvalId, request.pbkTeamAuth?.actor || 'PBK operator');
     json(response, result.ok === false ? 409 : 200, result);
   } catch (error) {
     json(response, error.status || 503, { ok: false, error: error.status ? error.message : 'Prospecting could not complete this request.' });

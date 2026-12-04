@@ -67,7 +67,7 @@ function countyRecord(attributes, rings) {
 
 export function createHermesParcelProspecting({
   fetchImpl = globalThis.fetch, loadLeads, localLeads = () => [], saveLead, createApproval, approvals,
-  sign, prioritize, now = Date.now,
+  sign, prioritize, now = Date.now, countySource, recordSavedLead,
 }) {
   const inFlight = new Map();
   let cachedBoundary;
@@ -126,16 +126,27 @@ export function createHermesParcelProspecting({
   }
 
   async function exactRecord(parcelId) {
-    if (typeof parcelId !== 'string' || !/^\d{10}$/.test(parcelId)) fail(400, 'Select a valid LA County parcel.');
-    const { rows } = await countySearch({ parcelId });
-    if (rows.length !== 1 || rows[0].parcelId !== parcelId) fail(409, 'The county could not confirm that exact Van Nuys parcel.');
+    if (!validId(parcelId)) fail(400, 'Select a valid parcel in this county.');
+    const { rows, truncated } = await searchSource({ parcelId });
+    if (truncated || rows.length !== 1 || rows[0].parcelId !== parcelId) fail(409, 'The source could not confirm a single record for that parcel.');
     return rows[0];
+  }
+
+  function validId(id) {
+    return countySource ? countySource.validId(id) : typeof id === 'string' && /^\d{10}$/.test(id);
+  }
+
+  function searchSource(input) {
+    return countySource
+      ? countySource.search(input, (layer, params) => query(fetchImpl, layer, params))
+      : countySearch(input);
   }
 
   function toFeature(record) {
     return { properties: {
-      parcelId: record.parcelId, jurisdiction: '06037', county: 'Los Angeles', source,
-      situs: { line1: record.line1, city: record.city, zip: record.zip, state: 'CA' },
+      parcelId: record.parcelId, jurisdiction: countySource?.jurisdiction || '06037',
+      county: countySource?.county || 'Los Angeles', source: countySource?.label || source,
+      situs: { line1: record.line1, city: record.city, zip: record.zip, state: countySource?.state || 'CA' },
     } };
   }
 
@@ -150,11 +161,18 @@ export function createHermesParcelProspecting({
   }
 
   function binding(id, record) {
-    return sign?.(JSON.stringify([approvalType, id, record.parcelId, record.line1, record.city, record.zip]));
+    const identity = [approvalType, id, record.parcelId, record.line1, record.city, record.zip];
+    if (countySource) identity.push(countySource.jurisdiction);
+    return sign?.(JSON.stringify(identity));
+  }
+
+  function ownApproval(approval) {
+    return approval?.type === approvalType && approval.source === 'hermes-prospecting' &&
+      approval.metadata?.jurisdiction === countySource?.jurisdiction;
   }
 
   function boundApproval(approval, record) {
-    if (approval?.type !== approvalType || approval.source !== 'hermes-prospecting') return false;
+    if (!ownApproval(approval)) return false;
     const expected = binding(approval.id, record);
     const signature = approval.metadata?.parcelBinding;
     if (!expected || typeof signature !== 'string' || signature.length !== expected.length) return false;
@@ -170,7 +188,11 @@ export function createHermesParcelProspecting({
   }
 
   return {
-    async discover({ minSqft = 0, singleFamily = false } = {}) {
+    async discover({ minSqft = 0, singleFamily = false, term } = {}) {
+      if (countySource) {
+        const { rows } = await searchSource({ term });
+        return { ok: true, records: rows, retrievedAt: new Date(now()).toISOString() };
+      }
       if (!Number.isInteger(minSqft) || minSqft < 0 || minSqft > 20000 || typeof singleFamily !== 'boolean') fail(400, 'Enter a valid building size between 0 and 20,000 square feet.');
       const result = await countySearch({ minSqft, singleFamily });
       const distinct = [...new Map(result.rows.map(record => [record.parcelId, record])).values()];
@@ -200,16 +222,26 @@ export function createHermesParcelProspecting({
     },
 
     approvalStatus(parcelId, approvalId) {
-      if (typeof parcelId !== 'string' || !/^\d{10}$/.test(parcelId) ||
+      if (!validId(parcelId) ||
           typeof approvalId !== 'string' || !approvalId || approvalId.length > 128) {
         fail(400, 'Select a valid parcel and approval.');
       }
       const approval = approvals().find(item => item.id === approvalId &&
-        item.type === approvalType && item.source === 'hermes-prospecting' &&
+        ownApproval(item) &&
         item.metadata?.parcelId === parcelId && typeof item.metadata.parcelBinding === 'string' &&
         item.metadata.parcelBinding.length > 0);
       if (!approval) fail(404, 'The approval for this parcel could not be found.');
       return { ok: true, status: approval.status };
+    },
+
+    reviewQueue() {
+      return { ok: true, items: approvals().filter(item =>
+        ownApproval(item) && validId(item.metadata?.parcelId) && item.metadata?.parcelBinding)
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+        .slice(0, 100).map(item => ({
+          approvalId: item.id, parcelId: item.metadata.parcelId, address: item.address, status: item.status,
+          leadId: item.metadata.savedLeadId || null,
+        })) };
     },
 
     async requestApproval(parcelId) {
@@ -224,9 +256,9 @@ export function createHermesParcelProspecting({
         if (!parcelBinding) fail(503, 'Lead approval is unavailable.');
         const created = await createApproval({
           id, type: approvalType, source: 'hermes-prospecting', leadName: 'County parcel',
-          address: `${record.line1}, ${record.city}, CA ${record.zip}`,
-          notes: `Review adding LA County parcel ${record.parcelId} as a property-only lead. No contact or outreach is requested.`,
-          metadata: { parcelId: record.parcelId, parcelBinding },
+          address: `${record.line1}, ${record.city}, ${countySource?.state || 'CA'} ${record.zip}`,
+          notes: `Review adding ${countySource ? countySource.county : 'LA'} County parcel ${record.parcelId} as a property-only lead. No contact or outreach is requested.`,
+          metadata: { parcelId: record.parcelId, parcelBinding, ...(countySource && { jurisdiction: countySource.jurisdiction }) },
         });
         if (created?.approval?.id !== id || created.statePersist?.ok === false) fail(503, 'The lead approval could not be recorded.');
         return { ok: true, approvalId: id, approvalStatus: 'pending' };
@@ -242,10 +274,13 @@ export function createHermesParcelProspecting({
         const current = approvals().find(item => item.id === approvalId);
         if (!boundApproval(current, record) || current.status !== 'approved') fail(409, 'This parcel approval is no longer valid.');
         if (match.status === 'ambiguous') fail(409, 'Multiple CRM leads match this parcel. Review them in Leads.');
-        if (match.status === 'matched' && !String(match.lead.eventId || '').startsWith('parcel-dialer:')) {
-          return { ok: true, ...publicMatch(match), created: false };
+        const result = match.status === 'matched' && !String(match.lead.eventId || '').startsWith('parcel-dialer:')
+          ? { ok: true, ...publicMatch(match), created: false }
+          : await saveLead(feature, durable, actor);
+        if (result.ok && result.leadId && recordSavedLead && current.metadata.savedLeadId !== result.leadId) {
+          await recordSavedLead(current, result.leadId);
         }
-        return saveLead(feature, durable, actor);
+        return result;
       });
     },
   };

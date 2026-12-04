@@ -21,6 +21,21 @@ const pbkCss = readFileSync(resolve(root, 'src/styles/pbk-components.css'), 'utf
 const bridge = readFileSync(resolve(root, 'scripts/openclaw-local-server.mjs'), 'utf8');
 
 const sessionId = createAssistantSessionId();
+const hermesOpportunityIntent = detectAssistantIntent('Ask Hermes to find opportunities.');
+const hermesOpportunityPlan = planAssistantIntent(hermesOpportunityIntent, { publicMode: false, authenticated: true });
+assert.equal(hermesOpportunityPlan.toolPlan.params.agentId, 'hermes');
+assert.equal(hermesOpportunityPlan.toolPlan.params.action, 'find_opportunities');
+assert.equal(hermesOpportunityPlan.toolPlan.providerWrite, false);
+assert.equal(hermesOpportunityPlan.toolPlan.params.providerWriteIntent, false);
+for (const message of [
+  'Synthetic QA. Reply with one sentence confirming you can help the PBK team review a fictional seller lead. This is text-only. Do not use tools, change records, or contact anyone.',
+  'Reply in text only: how would you ask the Nurture Agent to review a seller lead?',
+  'Please do not use tools. Explain how Hermes could find opportunities.',
+]) {
+  const intent = detectAssistantIntent(message);
+  assert.equal(intent.intent, 'general', message);
+  assert.equal(planAssistantIntent(intent, { publicMode: false, authenticated: true }).toolPlan, null, message);
+}
 for (const message of [
   'Find lead this using the current PBK context.',
   'Can you find this lead using the current PBK context?',

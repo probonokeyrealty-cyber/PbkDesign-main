@@ -692,6 +692,16 @@ export function detectAssistantIntent(message = '') {
   const text = cleanText(message, 2400);
   const lower = text.toLowerCase();
   const queueQuestion = lower.replace(/\u2019/g, "'").replace(/[.?!]+$/, '').trim();
+  if (/\b(?:text[- ]only|(?:reply|respond|answer) (?:in |with )?text only|(?:do not|don't|never) (?:use|run|invoke) (?:any )?tools|no tools)\b/i.test(queueQuestion)) {
+    return { intent: 'general', message: text, classifierSource: 'regex_text_only' };
+  }
+  if (/^(?:please )?(?:ask hermes to |hermes,? )(?:find|identify|surface|review) (?:pbk |our |acquisition |deal |seller )?opportunities\b/i.test(text)) {
+    return {
+      intent: 'agent_delegation', message: text, agentId: 'hermes', agentName: 'Hermes',
+      capability: 'analysis', agentAction: 'find_opportunities', providerWriteIntent: false,
+      classifierSource: 'regex_agent_delegation',
+    };
+  }
   if (/^(?:what should i (?:work on|do) (?:first )?today|(?:what is|what's) in (?:today's |the )?work queue|what needs my attention today|summarize (?:today's |the )?work queue)$/.test(queueQuestion)) {
     return { intent: 'today_work_queue', message: text, classifierSource: 'regex', readOnly: true };
   }
@@ -1325,6 +1335,7 @@ export function planAssistantIntent(detected = {}, options = {}) {
         params: {
           agentId: agent.agentId,
           capability: agent.capability,
+          ...(detected.agentAction ? { action: detected.agentAction } : {}),
           command,
           query: command,
           prompt: command,

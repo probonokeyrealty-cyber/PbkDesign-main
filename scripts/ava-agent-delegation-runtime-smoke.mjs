@@ -195,6 +195,23 @@ async function main() {
 
   try {
     await waitForBridge(baseUrl);
+    const textOnly = await requestJson(baseUrl, '/api/assistant/chat', {
+      method: 'POST', body: { message: 'Synthetic QA. Reply in text only about a fictional seller lead. Do not use tools or contact anyone.' },
+    });
+    assert.equal(textOnly.status, 200);
+    assert.equal(textOnly.json.usedIntent, 'general');
+    assert.equal(textOnly.json.toolPlan, null);
+    assert.equal(textOnly.json.toolResult?.workOrder, undefined);
+
+    const opportunities = await requestJson(baseUrl, '/api/assistant/chat', {
+      method: 'POST', body: { message: 'Ask Hermes to find opportunities.' },
+    });
+    assert.equal(opportunities.status, 200);
+    const opportunityOutput = opportunities.json.toolResult?.output;
+    assert.equal(opportunityOutput?.result, 'hermes_opportunity_review');
+    assert.equal(opportunityOutput.safety.providerWrites, 'blocked');
+    assert.ok(opportunityOutput.opportunities.every(item => item.owner && item.evidence && item.nextStep));
+    assert.match(opportunities.json.answer, /internal underwriting/i);
 
     for (const [street, result, leadId] of [
       ['12 Test St', 'lead_found', 'lead-morgan'],

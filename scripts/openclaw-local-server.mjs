@@ -47076,15 +47076,28 @@ function getLocalAgentRegistryHandlers() {
         requestedBy: payload.requestedBy || payload.actor || 'Agent Registry',
       });
     },
-    hermes: (payload = {}) => {
+    hermes: async (payload = {}) => {
+      const safety = { suggestOnly: true, providerWrites: 'blocked' };
+      if (payload.action === 'find_opportunities') {
+        const { lanes } = buildRevenueEngineStatus();
+        const { summary } = buildFounderWorkQueueSnapshot();
+        const reviewItems = Number(summary.approvals || 0) + Number(summary.adminTasks || 0);
+        const opportunities = [
+          ...(reviewItems ? [{ owner: 'Founder', evidence: `${reviewItems} items in the founder queue`, nextStep: 'Review the closest-to-close approval and confirm its evidence before deciding.' }] : []),
+          { owner: 'Ava', evidence: `${lanes.leadCapture.leads} leads in the revenue engine`, nextStep: 'Review verified seller intake for fit, documented consent, and an owned next step.' },
+          { owner: 'Rex', evidence: `${lanes.outboundCampaigns.activeCampaigns} active campaigns`, nextStep: 'Review existing acquisition evidence and recommend one deal for internal underwriting.' },
+        ];
+        return { ok: true, result: 'hermes_opportunity_review', provider: 'pbk-runtime', opportunities,
+          strategy: opportunities.map(({ owner, evidence, nextStep }) => `${owner} · ${evidence}. ${nextStep}`).join('\n'), safety };
+      }
       if (payload.action === 'analyze_patterns') {
         const pattern = induceWorkflowMemoryCore({ transcript: payload.transcript });
         if (controlledExecution.getStore() && payload.stoppingResult?.result === 'halt')
           pattern.workflow.steps.unshift(payload.stoppingResult.intervention);
         return { ok: pattern.ok === true, result: 'hermes_pattern_analysis', provider: 'pbk-local-pattern-analysis', pattern,
-          strategy: pattern.workflow.steps.join(' '), safety: { suggestOnly: true, providerWrites: 'blocked' } };
+          strategy: pattern.workflow.steps.join(' '), safety };
       }
-      return { ok: true, result: 'hermes_registry_status', hermes: getHermesProviderMeta(), safety: { suggestOnly: true, providerWrites: 'blocked' } };
+      return { ok: true, result: 'hermes_registry_status', hermes: getHermesProviderMeta(), safety };
     },
     'call-analyzer': async (payload = {}) =>
       analyzeRecentAvaCalls({
@@ -67558,6 +67571,8 @@ async function handleInternalAvaAssistantChatRequest(request) {
     const workOrderId = toolResult?.workOrder?.id || '';
     if (toolResult?.ok === false) {
       answer = `I could not assign ${agentName} yet. ${toolResult?.error || 'The agent registry did not return a usable worker.'}`.trim();
+    } else if (toolResult?.output?.result === 'hermes_opportunity_review') {
+      answer = toolResult.output.strategy;
     } else {
       answer = [
         `I assigned ${agentName} with a clear work order${workOrderId ? ` (${workOrderId})` : ''}.`,

@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { DecisionRail, type DecisionProgress } from '../components/DecisionRail';
-import { OutlookDeliveryStatus, OutlookEmailHistory } from '../components/OutlookDeliveryStatus';
+import { getOutlookHistory, OutlookDeliveryStatus, OutlookEmailHistory } from '../components/OutlookDeliveryStatus';
+import { EmailHistoryReader } from '../components/inbox/EmailHistoryReader';
 import { readOutlookDelivery, type OutlookDelivery } from '../utils/outlookDelivery.mjs';
 import '../../styles/decision-rail.css';
 import { readTodaySectionTarget } from '../utils/avaBrowserCommand.mjs';
@@ -1922,6 +1923,14 @@ function FounderBattlefield({
 }
 
 export function CommandCenter() {
+  const { search, state } = useLocation();
+  if (new URLSearchParams(search).get('view') === 'email-history') {
+    return <EmailHistoryReader returnTo={state?.returnTo} />;
+  }
+  return <CommandCenterDashboard />;
+}
+
+function CommandCenterDashboard() {
   const navigate = useNavigate();
   const location = useLocation();
   const returnContext = useMemo(
@@ -2082,17 +2091,7 @@ export function CommandCenter() {
   const [outlookConfirmations, setOutlookConfirmations] = useState<Record<string, OutlookDelivery>>({});
   const outlookHistory = useMemo(
     () =>
-      approvals
-        .map(readOutlookDelivery)
-        .filter(
-          (record): record is OutlookDelivery =>
-            record !== null && record.state !== 'pending'
-        )
-        .sort(
-          (left, right) =>
-            Number(right.state === 'recovery') - Number(left.state === 'recovery') ||
-            right.at.localeCompare(left.at)
-        )
+      getOutlookHistory(approvals)
         .map((record) => record.confirmation ? record : outlookConfirmations[record.id] || record),
     [approvals, outlookConfirmations]
   );

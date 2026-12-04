@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { AlertCircle, ArrowUpRight, Check, Clock3, Mail, Search } from 'lucide-react';
 import { CompactPager, getPageSlice } from './CompactPager';
 import '../../styles/communication-activity.css';
-import { normalizeOutlookReceiptUrl, type OutlookDelivery } from '../utils/outlookDelivery.mjs';
+import { normalizeOutlookReceiptUrl, readOutlookDelivery, type OutlookDelivery } from '../utils/outlookDelivery.mjs';
 import { confirmOutlookDeliveryRequest, findOutlookDeliveryReceipt } from '../utils/runtimeBridge';
 
 const deliveryCopy: Record<string, [string, string]> = {
@@ -34,14 +34,27 @@ const emailFilters = [
   { label: 'Finished', states: ['delivered', 'unsent', 'closed'] },
 ];
 
+export function getOutlookHistory(approvals: unknown[]) {
+  return approvals
+    .map(readOutlookDelivery)
+    .filter((record): record is OutlookDelivery => record !== null && record.state !== 'pending')
+    .sort(
+      (left, right) =>
+        Number(right.state === 'recovery') - Number(left.state === 'recovery') ||
+        right.at.localeCompare(left.at)
+    );
+}
+
 export function OutlookEmailHistory({
   records,
-  reviewRequest,
+  reviewRequest = null,
   onConfirmed,
+  readOnly = false,
 }: {
   records: OutlookDelivery[];
-  reviewRequest: { id: string } | null;
-  onConfirmed: (record: OutlookDelivery) => void;
+  reviewRequest?: { id: string } | null;
+  onConfirmed?: (record: OutlookDelivery) => void;
+  readOnly?: boolean;
 }) {
   const [requestedPage, setPage] = useState(0);
   const [filterIndex, setFilterIndex] = useState(0);
@@ -77,8 +90,8 @@ export function OutlookEmailHistory({
       <header>
         <Mail size={19} aria-hidden="true" />
         <div>
-          <h3>Email history</h3>
-          <p>Follow approved emails from sending to delivery.</p>
+          <h3>{readOnly ? 'Delivery records' : 'Email history'}</h3>
+          <p>{readOnly ? 'Review recorded Outlook delivery statuses and saved receipts.' : 'Follow approved emails from sending to delivery.'}</p>
         </div>
       </header>
       {records.length > 0 && (
@@ -108,6 +121,7 @@ export function OutlookEmailHistory({
                   showSubject
                   showLead
                   onConfirmed={onConfirmed}
+                  readOnly={readOnly}
                 />
               </li>
             ))}
@@ -151,11 +165,13 @@ export function OutlookDeliveryStatus({
   showSubject = false,
   showLead = false,
   onConfirmed,
+  readOnly = false,
 }: {
   record: OutlookDelivery | null;
   showSubject?: boolean;
   showLead?: boolean;
   onConfirmed?: (record: OutlookDelivery) => void;
+  readOnly?: boolean;
 }) {
   if (!record) return null;
   return (
@@ -165,6 +181,7 @@ export function OutlookDeliveryStatus({
       showSubject={showSubject}
       showLead={showLead}
       onConfirmed={onConfirmed}
+      readOnly={readOnly}
     />
   );
 }
@@ -174,11 +191,13 @@ function OutlookDeliveryCard({
   showSubject,
   showLead,
   onConfirmed,
+  readOnly,
 }: {
   record: OutlookDelivery;
   showSubject: boolean;
   showLead: boolean;
   onConfirmed?: (record: OutlookDelivery) => void;
+  readOnly: boolean;
 }) {
   const [confirmed, setConfirmed] = useState<OutlookDelivery | null>(null);
   const [editing, setEditing] = useState(false);
@@ -206,6 +225,7 @@ function OutlookDeliveryCard({
     : 'Approval on file';
 
   async function lookupReceipt() {
+    if (readOnly) return;
     setSearching(true);
     setLookupError('');
     setFoundReceipt('');
@@ -237,7 +257,7 @@ function OutlookDeliveryCard({
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (saving || !matched) return;
+    if (readOnly || saving || !matched) return;
     const receiptUrl = normalizeOutlookReceiptUrl(receipt);
     if (!receiptUrl) {
       setError('Paste a direct Gmail or Outlook link to the received message.');
@@ -331,7 +351,7 @@ function OutlookDeliveryCard({
           </dl>
         )}
       </details>
-      {(record.canConfirm || (record.state === 'delivered' && !record.confirmation)) &&
+      {!readOnly && (record.canConfirm || (record.state === 'delivered' && !record.confirmation)) &&
         !editing && (
           <div className="pbk-outlook-actions">
             <button
@@ -373,7 +393,7 @@ function OutlookDeliveryCard({
           )}
         </p>
       )}
-      {record.canConfirm && editing && (
+      {!readOnly && record.canConfirm && editing && (
         <form className="pbk-outlook-form" onSubmit={save}>
           <label className="grid gap-1">
             Inbox receipt link

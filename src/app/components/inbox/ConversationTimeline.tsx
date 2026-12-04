@@ -66,8 +66,10 @@ type ConversationTimelineProps = {
   onLoadMore: () => void;
   onOpenProfile: () => void;
   onComposeChannel?: (channel: 'sms' | 'email') => void;
-  onLatestSeen: () => void;
-  onEventChanged: () => void;
+  onLatestSeen?: () => void;
+  onEventChanged?: () => void;
+  channelFilter?: 'sms' | 'email' | 'call';
+  readOnly?: boolean;
 };
 
 function record(value: unknown) {
@@ -256,10 +258,12 @@ function ConversationEventRow({
   event,
   onEventChanged,
   timelinePlayback,
+  readOnly,
 }: {
   event: ConversationEvent & { sourceId?: string };
-  onEventChanged: () => void;
+  onEventChanged?: () => void;
   timelinePlayback: TimelinePlayback;
+  readOnly: boolean;
 }) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const longPressTimerRef = useRef<number | null>(null);
@@ -407,6 +411,7 @@ function ConversationEventRow({
   };
 
   const startLongPress = () => {
+    if (readOnly) return;
     clearLongPress();
     longPressTimerRef.current = window.setTimeout(() => {
       setMenuOpen(true);
@@ -436,10 +441,11 @@ function ConversationEventRow({
   };
 
   const markImportant = async () => {
+    if (readOnly) return;
     setActionPending(true);
     try {
       await patchConversationEventRequest(event.id, { important: true });
-      onEventChanged();
+      onEventChanged?.();
       showUiToast({ tone: 'success', title: 'Marked important' });
     } catch (error) {
       showUiToast({
@@ -453,16 +459,17 @@ function ConversationEventRow({
   };
 
   const softDelete = async () => {
+    if (readOnly) return;
     setActionPending(true);
     try {
       await patchConversationEventRequest(event.id, { hidden: true });
-      onEventChanged();
+      onEventChanged?.();
       toastUndo({
         title: 'Activity removed from this timeline',
         desc: 'The event is soft-deleted and can be restored.',
         undo: async () => {
           await restoreConversationEventRequest(event.id);
-          onEventChanged();
+          onEventChanged?.();
         },
       });
     } catch (error) {
@@ -477,14 +484,14 @@ function ConversationEventRow({
   };
 
   const reportSpam = async () => {
-    if (!spamEligible) return;
+    if (readOnly || !spamEligible) return;
     setActionPending(true);
     try {
       await reportConversationEventSpamRequest(event.id, {
         reason: 'Reported by PBK operator from unified inbox',
         actor: 'PBK operator',
       });
-      onEventChanged();
+      onEventChanged?.();
       showUiToast({
         tone: 'warning',
         title: 'Reported as spam',
@@ -612,16 +619,16 @@ function ConversationEventRow({
         onPointerCancel={clearLongPress}
         onPointerMove={clearLongPress}
       >
-        {eventMenu}
+        {!readOnly && eventMenu}
         {event.subject && <div className="pbk-conversation-subject">{event.subject}</div>}
         <div className="pbk-conversation-body">{body}</div>
         <div className="pbk-conversation-event-meta">
           <span>{formatTime(event.occurredAt)}</span>
           <span>{text(event.provider, kind)}</span>
           <span className={`status ${text(event.status).toLowerCase()}`}>
-            {text(event.status, outbound ? 'sent' : 'received').replace(/_/g, ' ')}
+            {text(event.status, outbound ? (readOnly ? 'Unconfirmed' : 'sent') : 'received').replace(/_/g, ' ')}
           </span>
-          {deleteButton}
+          {!readOnly && deleteButton}
         </div>
       </article>
     );
@@ -635,7 +642,7 @@ function ConversationEventRow({
       onPointerCancel={clearLongPress}
       onPointerMove={clearLongPress}
     >
-      {eventMenu}
+      {!readOnly && eventMenu}
       <span className="pbk-conversation-event-icon">
         <EventIcon kind={kind} />
       </span>
@@ -644,7 +651,7 @@ function ConversationEventRow({
           <strong>{text(event.eventType, 'System activity').replace(/_/g, ' ')}</strong>
           <span className="pbk-conversation-event-time-actions">
             <span>{formatTime(event.occurredAt)}</span>
-            {deleteButton}
+            {!readOnly && deleteButton}
           </span>
         </div>
         {kind === 'call' && callPresentation ? (
@@ -734,7 +741,7 @@ function ConversationEventRow({
             key={recordingKey}
             ref={audioRef}
             controls
-            preload={readyPlayback ? 'none' : 'metadata'}
+            preload={readOnly || readyPlayback ? 'none' : 'metadata'}
             src={recordingUrl}
             onPlay={(event) => {
               if (!event.currentTarget.paused) claimPlayback();
@@ -763,6 +770,8 @@ export function ConversationTimeline({
   onComposeChannel,
   onLatestSeen,
   onEventChanged,
+  channelFilter,
+  readOnly = false,
 }: ConversationTimelineProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const timelinePlayback = useRef<TimelinePlayback>({ active: null }).current;
@@ -771,12 +780,20 @@ export function ConversationTimeline({
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const groups = useMemo(
     () =>
-      groupConversationEventsByDay(events, { timeZone }) as Array<{
+      groupConversationEventsByDay(
+        channelFilter
+          ? events.filter((event) => {
+              const kind = eventKind(event);
+              return kind === channelFilter || (channelFilter === 'call' && kind === 'transcript');
+            })
+          : events,
+        { timeZone }
+      ) as Array<{
         key: string;
         label: string;
         events: ConversationEvent[];
       }>,
-    [events, timeZone]
+    [channelFilter, events, timeZone]
   );
   const latestEventId = useMemo(() => {
     let latest: ConversationEvent | null = null;
@@ -803,7 +820,7 @@ export function ConversationTimeline({
       if (!node) return;
       node.scrollTop = node.scrollHeight;
       atBottomRef.current = true;
-      onLatestSeen();
+      onLatestSeen?.();
     });
     return () => window.cancelAnimationFrame(frame);
   }, [latestEventId, onLatestSeen, thread?.id]);
@@ -813,7 +830,7 @@ export function ConversationTimeline({
       <header className="pbk-conversation-timeline-head">
         <div className="pbk-conversation-title-block">
           <div className="pbk-eyebrow">Unified seller timeline</div>
-          <h2>{thread?.title || 'Choose a conversation'}</h2>
+          <h2 tabIndex={readOnly ? -1 : undefined}>{thread?.title || 'Choose a conversation'}</h2>
           {thread && (
             <p className="pbk-conversation-contact-line">
               {contactLine || 'No canonical phone or email on this seller yet'}
@@ -824,10 +841,15 @@ export function ConversationTimeline({
               ? `${thread.unreadCount || 0} unread · ${thread.status || 'open'}`
               : 'Select a seller thread to view messages, calls, contracts, and approvals.'}
           </p>
+          {thread && channelFilter && (
+            <p className="pbk-reader-channel">
+              Showing {channelFilter === 'sms' ? 'SMS' : channelFilter === 'call' ? 'calls' : 'email'} only
+            </p>
+          )}
         </div>
         {thread && (
           <div className="pbk-conversation-quick-actions" aria-label="Seller quick actions">
-            {phone ? (
+            {!readOnly && (phone ? (
               <a
                 className="pbk-conversation-quick-action"
                 data-thread-action="call"
@@ -848,8 +870,8 @@ export function ConversationTimeline({
                 <Phone size={14} />
                 <span>Call</span>
               </button>
-            )}
-            <button
+            ))}
+            {!readOnly && <button
               type="button"
               className="pbk-conversation-quick-action"
               data-thread-action="sms"
@@ -859,8 +881,8 @@ export function ConversationTimeline({
             >
               <MessageSquare size={14} />
               <span>SMS</span>
-            </button>
-            <button
+            </button>}
+            {!readOnly && <button
               type="button"
               className="pbk-conversation-quick-action"
               data-thread-action="email"
@@ -870,7 +892,7 @@ export function ConversationTimeline({
             >
               <Mail size={14} />
               <span>Email</span>
-            </button>
+            </button>}
             {leadId ? (
               <Link
                 className="pbk-conversation-quick-action"
@@ -891,14 +913,14 @@ export function ConversationTimeline({
                 <span>Lead</span>
               </button>
             )}
-            <Link
+            {(leadId || !readOnly) && <Link
               className="pbk-conversation-quick-action"
               data-thread-action="analyze"
               to={analyzeHref}
             >
               <LineChart size={14} />
               <span>Analyze</span>
-            </Link>
+            </Link>}
           </div>
         )}
       </header>
@@ -910,7 +932,7 @@ export function ConversationTimeline({
           const node = event.currentTarget;
           const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
           atBottomRef.current = atBottom;
-          if (atBottom) onLatestSeen();
+          if (atBottom) onLatestSeen?.();
         }}
       >
         {loading &&
@@ -943,16 +965,19 @@ export function ConversationTimeline({
                   event={event}
                   onEventChanged={onEventChanged}
                   timelinePlayback={timelinePlayback}
+                  readOnly={readOnly}
                 />
               ))}
             </div>
           ))}
 
-        {!loading && !error && thread && !events.length && (
+        {!loading && !error && thread && !groups.length && (
           <div className="pbk-conversation-inline-state">
             <CheckCircle2 size={18} />
-            <strong>No activity yet</strong>
-            <span>The seller thread exists, but no provider events have landed.</span>
+            <strong>{channelFilter ? 'No matching activity' : 'No activity yet'}</strong>
+            <span>{channelFilter
+              ? (hasMore ? 'Load earlier activity to look for more matches.' : 'No events match this channel.')
+              : 'The seller thread exists, but no provider events have landed.'}</span>
           </div>
         )}
 

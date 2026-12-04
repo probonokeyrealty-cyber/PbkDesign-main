@@ -26,6 +26,7 @@ type LeadContextInspectorProps = {
   loading: boolean;
   error: string;
   onClose: () => void;
+  readOnly?: boolean;
 };
 
 function record(value: unknown) {
@@ -85,6 +86,7 @@ export function LeadContextInspector({
   loading,
   error,
   onClose,
+  readOnly = false,
 }: LeadContextInspectorProps) {
   const profile = getLeadRecord(lead);
   const seller = { ...record(thread?.seller), ...record(profile.seller) };
@@ -275,12 +277,14 @@ export function LeadContextInspector({
         )}
       </div>
 
-      {thread && (
+      {thread && (!readOnly || leadId) && (
         <footer>
-          <Link to={leadId ? `/leads/${encodeURIComponent(leadId)}?edit=1` : '/leads'}>
-            <Pencil size={14} />
-            Quick edit
-          </Link>
+          {!readOnly && (
+            <Link to={leadId ? `/leads/${encodeURIComponent(leadId)}?edit=1` : '/leads'}>
+              <Pencil size={14} />
+              Quick edit
+            </Link>
+          )}
           <Link to={leadId ? `/leads/${encodeURIComponent(leadId)}` : '/leads'}>
             <ExternalLink size={14} />
             Full lead portal

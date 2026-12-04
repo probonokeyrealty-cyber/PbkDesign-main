@@ -1,5 +1,5 @@
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import {
   AlertCircle,
   CheckCircle2,
@@ -22,6 +22,7 @@ import { InboxSignalLanes, type InboxSignalLane } from '../components/inbox/Inbo
 import { SetterHandoffInbox } from '../components/inbox/SetterHandoffInbox';
 import { beginInboxSubmission, isInboxSubmissionHeld } from '../components/inbox/inboxSubmission';
 import { useRuntimeSnapshot } from '../hooks/useRuntimeSnapshot';
+import './InboxReadViews.css';
 import {
   archiveMessageRequest,
   fetchLeadsRequest,
@@ -511,6 +512,16 @@ function InboxHero({
           </button>
         </div>
       </div>
+      <nav className="pbk-inbox-read-links" aria-label="Read-only communication views">
+        <Link className="pbk-btn pbk-btn-ghost pbk-btn-sm" to="/inbox/conversations?view=read-only">
+          <MessagesSquare size={14} aria-hidden="true" />
+          Browse conversations
+        </Link>
+        <Link className="pbk-btn pbk-btn-ghost pbk-btn-sm" to="/command-center?view=email-history" state={{ returnTo: '/inbox' }}>
+          <Mail size={14} aria-hidden="true" />
+          Email history
+        </Link>
+      </nav>
       <InboxStatRibbon stats={stats} />
       <InboxSourceRail />
     </section>

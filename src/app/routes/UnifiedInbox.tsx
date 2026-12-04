@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Loader2,
+  Mail,
   PanelRightClose,
   PanelRightOpen,
   RefreshCw,
@@ -11,7 +12,7 @@ import {
   UserRoundCheck,
   X,
 } from 'lucide-react';
-import { useSearchParams } from 'react-router';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import {
   ConversationThreadRail,
   type ConversationFilter,
@@ -39,10 +40,15 @@ import {
   getConversationMobileState,
   normalizeConversationThreads,
 } from './conversationRuntimeLogic.js';
+import './InboxReadViews.css';
 
 const THREAD_PAGE_SIZE = 10;
 const TIMELINE_PAGE_SIZE = 10;
 const SELECTED_POLL_MS = 18_000;
+const CONVERSATION_FILTERS = new Set<string>(['all', 'unread', 'pinned', 'live', 'approvals', 'sms', 'email', 'call']);
+
+// Only the originating history key travels through the Email History route.
+let readerSearchHandoff: { key: string; search: string } | undefined;
 
 function record(value: unknown) {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -86,8 +92,15 @@ function getLeadResultAddress(result: LeadSearchResult) {
 }
 
 export function UnifiedInbox() {
+  const [params] = useSearchParams();
+  const readOnly = params.get('view') === 'read-only';
+  return <ConversationWorkspace key={readOnly ? 'reader' : 'operator'} readOnly={readOnly} />;
+}
+
+function ConversationWorkspace({ readOnly }: { readOnly: boolean }) {
   const { snapshot, refresh: refreshRuntime } = useRuntimeSnapshot(2500);
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
   const selectedThreadId = searchParams.get('thread') || '';
   const requestedLeadId = searchParams.get('lead') || '';
   const requestedChannel = searchParams.get('channel') === 'email' ? 'email' : 'sms';
@@ -100,10 +113,22 @@ export function UnifiedInbox() {
     leadId: string;
     message: string;
   } | null>(null);
-  const [search, setSearch] = useState('');
-  const [activeFilter, setActiveFilter] = useState<ConversationFilter>(() =>
+  const [search, setSearch] = useState(() => {
+    const handoff = readerSearchHandoff;
+    return readOnly && handoff &&
+      (handoff.key === location.key || handoff.key === location.state?.inboxReaderReturnKey)
+      ? handoff.search
+      : '';
+  });
+  const [operatorFilter, setActiveFilter] = useState<ConversationFilter>(() =>
     searchParams.get('filter') === 'call' ? 'call' : 'all'
   );
+  const readerFilter = searchParams.get('filter') || 'all';
+  const activeFilter = readOnly
+    ? CONVERSATION_FILTERS.has(readerFilter)
+      ? (readerFilter as ConversationFilter)
+      : 'all'
+    : operatorFilter;
   const [compactViewport, setCompactViewport] = useState(
     () => typeof window !== 'undefined' && window.innerWidth <= 760
   );
@@ -111,7 +136,8 @@ export function UnifiedInbox() {
     () => typeof window !== 'undefined' && window.innerWidth <= 1180
   );
 
-  const [selectedThread, setSelectedThread] = useState<ConversationThread | null>(null);
+  const [loadedThread, setSelectedThread] = useState<ConversationThread | null>(null);
+  const selectedThread = !readOnly || loadedThread?.id === selectedThreadId ? loadedThread : null;
   const [recipientSummary, setRecipientSummary] = useState<{
     phone?: string;
     email?: string;
@@ -122,10 +148,11 @@ export function UnifiedInbox() {
   const [timelineLoadingMore, setTimelineLoadingMore] = useState(false);
   const [timelineError, setTimelineError] = useState('');
   const [leadDetail, setLeadDetail] = useState<Record<string, unknown> | null>(null);
+  const [leadDetailId, setLeadDetailId] = useState('');
   const [leadLoading, setLeadLoading] = useState(false);
   const [leadError, setLeadError] = useState('');
   const [profileOpen, setProfileOpen] = useState(
-    () => typeof window !== 'undefined' && window.innerWidth >= 1180
+    () => !readOnly && typeof window !== 'undefined' && window.innerWidth >= 1180
   );
   const [degradedReason, setDegradedReason] = useState('');
   const [newConversationOpen, setNewConversationOpen] = useState(
@@ -141,6 +168,8 @@ export function UnifiedInbox() {
   const [mergeError, setMergeError] = useState('');
   const [selectedLeadMatch, setSelectedLeadMatch] = useState<LeadSearchResult | null>(null);
   const inboxRef = useRef<HTMLDivElement>(null);
+  const nextMobileFocus = useRef<'thread' | 'list' | null>(null);
+  const lastThreadButton = useRef<HTMLElement | null>(null);
   const threadRequestSequence = useRef(0);
   const selectedRequestSequence = useRef(0);
   const selectedThreadIdRef = useRef(selectedThreadId);
@@ -151,12 +180,31 @@ export function UnifiedInbox() {
   const leadSearchSequence = useRef(0);
   const leadThreadResolveSequence = useRef(0);
 
+  useEffect(() => {
+    if (!searchParams.has('q')) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('q');
+    setSearchParams(next, { replace: true, state: location.state });
+  }, [location.state, searchParams, setSearchParams]);
+
   const visibleThreads = useMemo(
     () => normalizeConversationThreads(threads) as ConversationThread[],
     [threads]
   );
 
   selectedThreadIdRef.current = selectedThreadId;
+
+  useEffect(() => {
+    if (!readOnly || !compactViewport) return;
+    if (selectedThreadId && nextMobileFocus.current === 'thread') {
+      inboxRef.current?.querySelector<HTMLElement>('.pbk-conversation-timeline h2')?.focus();
+    } else if (!selectedThreadId && nextMobileFocus.current === 'list') {
+      (lastThreadButton.current?.isConnected
+        ? lastThreadButton.current
+        : inboxRef.current?.querySelector<HTMLElement>('#conversation-search'))?.focus();
+    }
+    nextMobileFocus.current = null;
+  }, [compactViewport, readOnly, selectedThreadId]);
 
   useEffect(() => {
     const mobileMedia = window.matchMedia('(max-width: 760px)');
@@ -227,7 +275,9 @@ export function UnifiedInbox() {
     void fetchConversationsRequest({ leadId: requestedLeadId, limit: 2 })
       .then((response) => {
         if (requestId !== leadThreadResolveSequence.current) return;
-        const canonical = response.items?.find((candidate) => candidate.leadId === requestedLeadId);
+        const canonical = readOnly && !response.ok
+          ? undefined
+          : response.items?.find((candidate) => candidate.leadId === requestedLeadId);
         if (canonical?.id) {
           setSelectedThreadInUrl(canonical.id);
           return;
@@ -248,7 +298,7 @@ export function UnifiedInbox() {
     return () => {
       leadThreadResolveSequence.current += 1;
     };
-  }, [requestedLeadId, selectedThreadId, setSelectedThreadInUrl]);
+  }, [readOnly, requestedLeadId, selectedThreadId, setSelectedThreadInUrl]);
 
   const loadThreadPage = useCallback(
     async ({ append = false, cursor = '', quiet = false }: { append?: boolean; cursor?: string; quiet?: boolean } = {}) => {
@@ -264,6 +314,7 @@ export function UnifiedInbox() {
           buildThreadFilters(search, activeFilter, cursor)
         );
         if (requestId !== threadRequestSequence.current) return;
+        if (readOnly && !response.ok) throw new Error('The conversation list is unavailable.');
         const nextItems = response.items || [];
         setThreadError('');
         setThreads((current) => (append ? [...current, ...nextItems] : nextItems));
@@ -289,7 +340,7 @@ export function UnifiedInbox() {
         }
       }
     },
-    [activeFilter, search]
+    [activeFilter, readOnly, search]
   );
 
   useEffect(() => {
@@ -307,6 +358,7 @@ export function UnifiedInbox() {
 
   useEffect(() => {
     if (
+      !readOnly &&
       !compactViewport &&
       !threadLoading &&
       !selectedThreadId &&
@@ -317,6 +369,7 @@ export function UnifiedInbox() {
     }
   }, [
     compactViewport,
+    readOnly,
     requestedLeadId,
     selectedThreadId,
     setSelectedThreadInUrl,
@@ -342,6 +395,10 @@ export function UnifiedInbox() {
       selectedPollInFlight.current = true;
       if (!quiet) setTimelineLoading(true);
       if (!quiet) setTimelineError('');
+      if (readOnly && !quiet) {
+        setTimelineCursor(null);
+        setTimelineLoadingMore(false);
+      }
       try {
         const [threadResponse, timelineResponse] = await Promise.all([
           fetchConversationRequest(requestThreadId),
@@ -356,6 +413,9 @@ export function UnifiedInbox() {
           return;
         }
         const thread = threadResponse.thread || null;
+        if (readOnly && (!threadResponse.ok || !timelineResponse.ok || thread?.id !== requestThreadId)) {
+          throw new Error('PBK could not verify this conversation. No other thread was opened.');
+        }
         setSelectedThread(thread);
         setRecipientSummary(threadResponse.recipientSummary || null);
         setTimeline((current) => {
@@ -376,6 +436,11 @@ export function UnifiedInbox() {
         }
         const message = error instanceof Error ? error.message : 'Unable to load the timeline.';
         if (!quiet) setTimelineError(message);
+        if (readOnly && !quiet) {
+          setSelectedThread(null);
+          setRecipientSummary(null);
+          setTimeline([]);
+        }
         if (/postgres|database|unavailable/i.test(message)) setDegradedReason(message);
       } finally {
         if (requestId === selectedRequestSequence.current) {
@@ -384,7 +449,7 @@ export function UnifiedInbox() {
         if (!quiet && requestId === selectedRequestSequence.current) setTimelineLoading(false);
       }
     },
-    [selectedThreadId]
+    [readOnly, selectedThreadId]
   );
 
   useEffect(() => {
@@ -403,6 +468,7 @@ export function UnifiedInbox() {
   const markSelectedThreadRead = useCallback(async () => {
     const thread = selectedThread;
     if (
+      readOnly ||
       !thread ||
       Number(thread.unreadCount || 0) <= 0 ||
       (inspectorOverlay && profileOpen) ||
@@ -436,9 +502,10 @@ export function UnifiedInbox() {
     } finally {
       if (readInFlightThreadId.current === thread.id) readInFlightThreadId.current = '';
     }
-  }, [inspectorOverlay, profileOpen, selectedThread]);
+  }, [inspectorOverlay, profileOpen, readOnly, selectedThread]);
 
   useEffect(() => {
+    if (readOnly) return undefined;
     const saveVisibleReadState = () => {
       if (document.visibilityState === 'visible') void markSelectedThreadRead();
     };
@@ -448,12 +515,13 @@ export function UnifiedInbox() {
       document.removeEventListener('visibilitychange', saveVisibleReadState);
       window.removeEventListener('focus', saveVisibleReadState);
     };
-  }, [markSelectedThreadRead]);
+  }, [markSelectedThreadRead, readOnly]);
 
   useEffect(() => {
     const leadId = selectedThread?.leadId;
     if (!leadId) {
       setLeadDetail(null);
+      setLeadDetailId('');
       setLeadError('');
       return;
     }
@@ -462,7 +530,10 @@ export function UnifiedInbox() {
     setLeadError('');
     void fetchLeadFullRequest(leadId)
       .then((result) => {
-        if (!cancelled) setLeadDetail(result);
+        if (!cancelled) {
+          setLeadDetail(result);
+          setLeadDetailId(leadId);
+        }
       })
       .catch((error) => {
         if (!cancelled) {
@@ -480,6 +551,7 @@ export function UnifiedInbox() {
   const loadEarlierTimeline = async () => {
     if (!selectedThreadId || !timelineCursor) return;
     const requestThreadId = selectedThreadId;
+    const requestId = selectedRequestSequence.current;
     setTimelineLoadingMore(true);
     try {
       const response = await fetchConversationTimelineRequest(requestThreadId, {
@@ -487,6 +559,8 @@ export function UnifiedInbox() {
         limit: TIMELINE_PAGE_SIZE,
       });
       if (requestThreadId !== selectedThreadIdRef.current) return;
+      if (readOnly && requestId !== selectedRequestSequence.current) return;
+      if (readOnly && !response.ok) throw new Error('Earlier activity is unavailable.');
       setTimeline((current) => {
         const merged = new Map(current.map((event) => [event.id, event]));
         for (const event of response.items || []) merged.set(event.id, event);
@@ -613,13 +687,57 @@ export function UnifiedInbox() {
     : !selectedThreadId && leadThreadError?.leadId === requestedLeadId
       ? leadThreadError.message
       : '';
+  const channelFilter = readOnly && (activeFilter === 'sms' || activeFilter === 'email' || activeFilter === 'call')
+    ? activeFilter
+    : undefined;
+
+  const updateReaderList = (filter?: ConversationFilter) => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('q');
+    if (filter === 'all') next.delete('filter');
+    else if (filter) next.set('filter', filter);
+    next.delete('thread');
+    next.delete('lead');
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
+  };
+  const readerReturnParams = new URLSearchParams(searchParams);
+  readerReturnParams.delete('q');
 
   return (
     <div
       ref={inboxRef}
       className={`pbk-unified-inbox ${profileOpen ? 'profile-open' : ''}`}
+      data-read-only={readOnly || undefined}
       data-mobile-state={mobileState}
     >
+      {readOnly && (
+        <nav className="pbk-inbox-reader-bar" aria-label="Conversation reader">
+          <div className="pbk-inbox-reader-label">
+            <span className="pbk-inbox-reader-badge">Read-only</span>
+            <span>Opening a thread does not change unread status.</span>
+          </div>
+          <div className="pbk-inbox-read-links">
+            <Link className="pbk-btn pbk-btn-ghost pbk-btn-sm" to="/inbox">
+              Inbox
+            </Link>
+            <Link
+              className="pbk-btn pbk-btn-ghost pbk-btn-sm"
+              to="/command-center?view=email-history"
+              state={{
+                returnTo: `/inbox/conversations?${readerReturnParams}`,
+                inboxReaderReturnKey: location.key,
+              }}
+              onClick={(event) => {
+                if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                readerSearchHandoff = { key: location.key, search };
+              }}
+            >
+              <Mail size={14} aria-hidden="true" />
+              Email history
+            </Link>
+          </div>
+        </nav>
+      )}
       {conversationNotice && (
         <div className="pbk-conversation-degraded" role="status">
           <AlertTriangle size={15} />
@@ -641,22 +759,31 @@ export function UnifiedInbox() {
             threadRequestSequence.current += 1;
             setThreadLoading(true);
             setSearch(value);
-            setSelectedThreadInUrl('');
+            if (readOnly) updateReaderList();
+            else setSelectedThreadInUrl('');
           }}
           onFilterChange={(filter) => {
+            if (readOnly && activeFilter === filter) return;
             threadRequestSequence.current += 1;
             setThreadLoading(true);
-            setActiveFilter(filter);
-            setSelectedThreadInUrl('');
+            if (readOnly) updateReaderList(filter);
+            else {
+              setActiveFilter(filter);
+              setSelectedThreadInUrl('');
+            }
           }}
           onSelect={(thread) => {
+            if (readOnly && compactViewport) {
+              nextMobileFocus.current = 'thread';
+              lastThreadButton.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            }
             setSelectedThreadInUrl(thread.id);
             if (typeof window !== 'undefined' && window.innerWidth < 1180) setProfileOpen(false);
           }}
           onLoadMore={() => void loadThreadPage({ append: true, cursor: threadCursor || '' })}
           onRetry={() => void loadThreadPage()}
-          onMatchUnknown={openMatchLead}
-          onNewConversation={() => setNewConversationOpen(true)}
+          onMatchUnknown={readOnly ? undefined : openMatchLead}
+          onNewConversation={readOnly ? undefined : () => setNewConversationOpen(true)}
         />
 
         <div className="pbk-conversation-main">
@@ -664,7 +791,10 @@ export function UnifiedInbox() {
             <button
               type="button"
               className="mobile-back"
-              onClick={() => setSelectedThreadInUrl('')}
+              onClick={() => {
+                if (readOnly) nextMobileFocus.current = 'list';
+                setSelectedThreadInUrl('');
+              }}
               aria-label="Back to conversations"
             >
               <ArrowLeft size={15} />
@@ -688,20 +818,22 @@ export function UnifiedInbox() {
           </div>
           <ConversationTimeline
             thread={selectedThread}
-            recipientSummary={recipientSummary}
-            events={timeline}
-            loading={timelineLoading}
+            recipientSummary={readOnly && !selectedThread ? null : recipientSummary}
+            events={readOnly && !selectedThread ? [] : timeline}
+            loading={timelineLoading || (readOnly && !!selectedThreadId && !selectedThread && !timelineError)}
             loadingMore={timelineLoadingMore}
             error={timelineError}
-            hasMore={Boolean(timelineCursor)}
+            hasMore={Boolean(timelineCursor) && (!readOnly || !!selectedThread)}
             onRetry={() => void loadSelectedThread()}
             onLoadMore={() => void loadEarlierTimeline()}
             onOpenProfile={() => setProfileOpen(true)}
-            onComposeChannel={focusComposerChannel}
-            onLatestSeen={() => void markSelectedThreadRead()}
-            onEventChanged={() => void loadSelectedThread()}
+            readOnly={readOnly}
+            channelFilter={channelFilter}
+            onComposeChannel={readOnly ? undefined : focusComposerChannel}
+            onLatestSeen={readOnly ? undefined : () => void markSelectedThreadRead()}
+            onEventChanged={readOnly ? undefined : () => void loadSelectedThread()}
           />
-          {selectedThread && (
+          {!readOnly && selectedThread && (
             <ConversationComposer
               key={`${selectedThread.id}:${requestedChannel}`}
               thread={selectedThread}
@@ -713,7 +845,7 @@ export function UnifiedInbox() {
               onSent={() => void loadSelectedThread({ quiet: true })}
             />
           )}
-          <LiveCallPip
+          {!readOnly && <LiveCallPip
             calls={snapshot?.calls || []}
             leadId={selectedThread?.leadId}
             leadName={selectedThread?.title}
@@ -727,20 +859,21 @@ export function UnifiedInbox() {
               void refreshRuntime();
               void loadSelectedThread({ quiet: true });
             }}
-          />
+          />}
         </div>
 
         <LeadContextInspector
           open={profileOpen}
           thread={selectedThread}
-          lead={leadDetail}
+          lead={readOnly && (!selectedThread?.leadId || selectedThread.leadId !== leadDetailId) ? null : leadDetail}
           loading={leadLoading}
           error={leadError}
           onClose={() => setProfileOpen(false)}
+          readOnly={readOnly}
         />
       </div>
 
-      <NewConversationDialog
+      {!readOnly && <NewConversationDialog
         open={newConversationOpen}
         onClose={() => setNewConversationOpen(false)}
         onResolved={(thread, channel) => {
@@ -753,9 +886,9 @@ export function UnifiedInbox() {
           setNewConversationOpen(false);
           void loadThreadPage();
         }}
-      />
+      />}
 
-      {matchThread && (
+      {!readOnly && matchThread && (
         <div className="pbk-conversation-match-backdrop" role="presentation">
           <section
             ref={matchDialogRef}

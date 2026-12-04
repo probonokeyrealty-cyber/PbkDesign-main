@@ -15,6 +15,7 @@ import {
   Bot,
   CheckCircle2,
   Edit3,
+  Eye,
   FileSignature,
   HeartHandshake,
   Loader2,
@@ -52,6 +53,7 @@ import {
   startLeadCallRequest,
 } from '../utils/runtimeBridge';
 import { showUiToast } from '../utils/uiFeedback';
+import './LeadsReader.css';
 
 type BridgeRecord = Record<string, unknown>;
 
@@ -557,8 +559,7 @@ function readAnalyzerSeedDeal(): BridgeRecord {
   return parsed && typeof parsed === 'object' ? parsed : {};
 }
 
-function seedNewLeadFromAnalyzer(): NewLeadFormState {
-  const deal = readAnalyzerSeedDeal();
+function seedNewLeadFromAnalyzer(deal = readAnalyzerSeedDeal()): NewLeadFormState {
   const repairs = asBridgeRecord(deal.repairs);
   const path = normalizePath(deal.selectedPath || deal.selected_path, {
     property: { type: deal.type },
@@ -1022,6 +1023,8 @@ function LeadsHero({
   rosterSourceLabel,
   onRefresh,
   onCreateLead,
+  readOnly,
+  modeHref,
 }: {
   loading: boolean;
   error: string | null | undefined;
@@ -1029,6 +1032,8 @@ function LeadsHero({
   rosterSourceLabel: string;
   onRefresh: () => void;
   onCreateLead: () => void;
+  readOnly: boolean;
+  modeHref: string;
 }) {
   return (
     <section className="pbk-leads-hero">
@@ -1043,15 +1048,29 @@ function LeadsHero({
                 : `${stats.total} leads`}
           </div>
           <h1 className="pbk-display">Seller leads.</h1>
+          {readOnly && (
+            <div className="pbk-leads-reader-intro">
+              <span className="pbk-leads-reader-badge">Read-only</span>
+              Browse Smart Lists and review saved lead details.
+            </div>
+          )}
         </div>
         <div className="pbk-leads-hero-actions">
-          <Link to="/leads/batch-review" className="pbk-leads-refresh">
-            Batch review
+          <Link to={modeHref} className="pbk-leads-refresh">
+            {!readOnly && <Eye size={15} aria-hidden="true" />}
+            {readOnly ? 'Open Leads workspace' : 'Browse Smart Lists'}
           </Link>
-          <button type="button" className="pbk-leads-create" onClick={onCreateLead}>
-            <Plus size={15} />
-            Add seller
-          </button>
+          {!readOnly && (
+            <>
+              <Link to="/leads/batch-review" className="pbk-leads-refresh">
+                Batch review
+              </Link>
+              <button type="button" className="pbk-leads-create" onClick={onCreateLead}>
+                <Plus size={15} />
+                Add seller
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="pbk-leads-refresh"
@@ -1061,7 +1080,7 @@ function LeadsHero({
             <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
             {loading ? 'Refreshing' : 'Refresh leads'}
           </button>
-          {import.meta.env.PBK_MARKET_91411_QA_PATH && (
+          {!readOnly && import.meta.env.PBK_MARKET_91411_QA_PATH && (
             <a className="pbk-leads-refresh" href={import.meta.env.PBK_MARKET_91411_QA_PATH}>
               91411 QA fixture (read-only)
             </a>
@@ -1256,6 +1275,12 @@ const softPanelClass =
   'rounded-2xl border border-slate-800 bg-slate-950/95 shadow-[0_18px_60px_rgba(2,6,23,0.22)]';
 
 export function Leads() {
+  const [params] = useSearchParams();
+  const readOnly = params.get('view') === 'read-only';
+  return <LeadsWorkspace key={readOnly ? 'reader' : 'operator'} readOnly={readOnly} />;
+}
+
+function LeadsWorkspace({ readOnly }: { readOnly: boolean }) {
   const { snapshot, loading, error, refresh } = useRuntimeSnapshot();
   const navigate = useNavigate();
   const location = useLocation();
@@ -1269,6 +1294,12 @@ export function Leads() {
   const initialFilters = useRef(true);
   const [searchParams, setSearchParams] = useSearchParams();
   const smartList = readLeadSmartList(searchParams.get('smartList'));
+  const modeParams = new URLSearchParams(searchParams);
+  modeParams.delete('new');
+  modeParams.delete('lead');
+  if (readOnly) modeParams.delete('view');
+  else modeParams.set('view', 'read-only');
+  const modeHref = modeParams.size ? `/leads?${modeParams}` : '/leads';
   const previousUrlSearch = useRef(searchParams.get('search'));
   const snapshotLeads = useMemo(
     () => (Array.isArray(snapshot?.leadImports) ? (snapshot.leadImports as BridgeRecord[]) : []),
@@ -1289,7 +1320,9 @@ export function Leads() {
   const [leadDetailLoading, setLeadDetailLoading] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [newLeadOpen, setNewLeadOpen] = useState(false);
-  const [newLeadForm, setNewLeadForm] = useState<NewLeadFormState>(() => seedNewLeadFromAnalyzer());
+  const [newLeadForm, setNewLeadForm] = useState<NewLeadFormState>(() =>
+    readOnly ? seedNewLeadFromAnalyzer({}) : seedNewLeadFromAnalyzer()
+  );
   const [newLeadStatus, setNewLeadStatus] = useState<DetailStatus | null>(null);
   const [contractOpen, setContractOpen] = useState(false);
   const [contractConfirmOpen, setContractConfirmOpen] = useState(false);
@@ -1355,12 +1388,52 @@ export function Leads() {
       </Link>
     );
   };
-  const renderQuickPreview = (lead: BridgeRecord, sellerName: string, address: string) => (
-    <LeadNextAction
-      workflow={resolveLeadWorkflowDisplay(lead)}
-      openLead={(id) => renderOpenLeadLink(id, sellerName, address)}
-    />
-  );
+  const renderRosterIdentity = (lead: BridgeRecord, mobile: boolean) => {
+    const id = getLeadId(lead);
+    const sellerName = getSellerName(lead);
+    const address = getLeadAddress(lead);
+    const openLead = (recordId: string) => renderOpenLeadLink(recordId, sellerName, address);
+    const identityClass = mobile ? 'pbk-lead-mobile-select' : 'pbk-lead-ledger-identity';
+    const identity = mobile ? (
+      <SellerRosterIdentity sellerName={sellerName} address={address} variant="mobile" />
+    ) : (
+      <>
+        <span className="pbk-lead-ledger-avatar" aria-hidden="true">{getSellerInitial(sellerName)}</span>
+        <span className="min-w-0">
+          <SellerRosterIdentity sellerName={sellerName} address={address} />
+          <span className="pbk-lead-ledger-contact">
+            {getLeadPhone(lead) || getLeadEmail(lead) || 'No contact captured'}
+          </span>
+        </span>
+      </>
+    );
+    return (
+      <LeadQuickPreview
+        name={sellerName}
+        mobile={mobile}
+        readerAddress={readOnly ? address : undefined}
+        preview={readOnly ? (
+          <>
+            <LeadWorkflowContext lead={lead} openLead={openLead} />
+            {id && <p className="pbk-leads-reader-note">Opening the lead leaves read-only view.</p>}
+          </>
+        ) : <LeadNextAction workflow={resolveLeadWorkflowDisplay(lead)} openLead={openLead} />}
+      >
+        {readOnly ? <span className={identityClass}>{identity}</span> : (
+          <button
+            type="button"
+            className={identityClass}
+            data-lead-queue-id={id}
+            aria-label={`Preview lead ${sellerName} at ${address}`}
+            aria-pressed={id === activeLeadId}
+            onClick={() => setSelectedLeadId(id)}
+          >
+            {identity}
+          </button>
+        )}
+      </LeadQuickPreview>
+    );
+  };
   const reloadTimerRef = useRef<number | null>(null);
   const reloadInFlightRef = useRef(false);
   const leadActionLockRef = useRef(false);
@@ -1382,6 +1455,16 @@ export function Leads() {
       },
       { replace: true, preventScrollReset: true }
     );
+  };
+  const clearReaderFilters = () => {
+    setLeadQuery('');
+    setLeadFilter('all');
+    setSearchParams((params) => {
+      const next = new URLSearchParams(params);
+      next.delete('smartList');
+      next.delete('search');
+      return next;
+    }, { replace: true, preventScrollReset: true });
   };
 
   const selectedLead = useMemo(
@@ -1453,6 +1536,7 @@ export function Leads() {
   }, [searchParams]);
 
   useEffect(() => {
+    if (readOnly) return;
     const requestedLeadId = searchParams.get('lead');
     const requestedSearch = searchParams.get('search');
 
@@ -1500,6 +1584,7 @@ export function Leads() {
     location.state,
     restoredQueue,
     leadQuery,
+    readOnly,
     smartList,
   ]);
 
@@ -1558,12 +1643,12 @@ export function Leads() {
   }, [leadRosterStatus, visibleLeads, restoredQueue]);
 
   const beginLeadAction = useCallback((key: string) => {
-    if (leadActionLockRef.current) return false;
+    if (readOnly || leadActionLockRef.current) return false;
     leadActionLockRef.current = true;
     setLeadActionPending(key);
     setSaving(true);
     return true;
-  }, []);
+  }, [readOnly]);
   const endLeadAction = useCallback(() => {
     leadActionLockRef.current = false;
     setLeadActionPending('');
@@ -1644,12 +1729,12 @@ export function Leads() {
   }, [leadActivity.length]);
 
   useEffect(() => {
-    if (!leads.length) return;
+    if (readOnly || !leads.length) return;
     if (restorePending.current && leadRosterStatus !== 'ready') return;
     if (!selectedLeadId) {
       setSelectedLeadId(getLeadId(leads[0]));
     }
-  }, [leads, selectedLeadId, leadRosterStatus]);
+  }, [leads, leadRosterStatus, readOnly, selectedLeadId]);
 
   useEffect(() => {
     void loadLeadRoster();
@@ -1659,7 +1744,7 @@ export function Leads() {
     const requestTracker = detailRequestRef;
     const requestId = ++requestTracker.current;
     setLastCall(null);
-    if (!selectedLeadId) return;
+    if (readOnly || !selectedLeadId) return;
     let cancelled = false;
     const loadDetail = async () => {
       const fallbackLead = selectedLeadRef.current;
@@ -1709,7 +1794,7 @@ export function Leads() {
       cancelled = true;
       ++requestTracker.current;
     };
-  }, [selectedLeadId]);
+  }, [readOnly, selectedLeadId]);
 
   const reloadLeadDetailNow = useCallback(async () => {
     if (!selectedLeadId || selectedLeadIdRef.current !== selectedLeadId) return;
@@ -2178,9 +2263,10 @@ export function Leads() {
     ? normalizePath(activeLead.selected_path || activeLead.selectedPath, activeLead)
     : 'cash';
   const activeLeadTemplateName = TEMPLATE_NAMES[activeLeadPath];
+  const selectedListLabel = leadSmartLists.find(([value]) => value === smartList)?.[1];
 
   return (
-    <div className="pbk-leads-surface" ref={rosterSurfaceRef}>
+    <div className={`pbk-leads-surface${readOnly ? ' pbk-leads-reader' : ''}`} ref={rosterSurfaceRef}>
       <LeadsHero
         loading={loading || leadRosterStatus === 'loading'}
         error={error}
@@ -2188,6 +2274,8 @@ export function Leads() {
         rosterSourceLabel={rosterSourceLabel}
         onRefresh={handleRefreshLeads}
         onCreateLead={openNewLeadModal}
+        readOnly={readOnly}
+        modeHref={modeHref}
       />
 
       {error && (
@@ -2197,7 +2285,7 @@ export function Leads() {
         </div>
       )}
 
-      {leadRosterStatus === 'error' && leadRosterError && (
+      {leadRosterStatus === 'error' && leadRosterError && (!readOnly || leads.length > 0) && (
         <div
           className="pbk-leads-status border-amber-300/25 bg-amber-500/10 text-amber-100"
           aria-live="polite"
@@ -2272,8 +2360,18 @@ export function Leads() {
                 </button>
               ))}
             </div>
-            <div className="pbk-leads-result-count" aria-live="polite">
-              {filteredLeads.length} matching lead{filteredLeads.length === 1 ? '' : 's'}
+            <div className="pbk-leads-reader-results">
+              <div className="pbk-leads-result-count" aria-live="polite">
+                {readOnly && <strong>{selectedListLabel} / </strong>}
+                {readOnly && !leads.length && leadRosterStatus !== 'ready'
+                  ? leadRosterStatus === 'error' ? 'Roster not loaded' : 'Loading roster'
+                  : `${filteredLeads.length} matching lead${filteredLeads.length === 1 ? '' : 's'}`}
+              </div>
+              {readOnly && (smartList !== 'all' || leadFilter !== 'all' || leadQuery) && (
+                <button type="button" className="pbk-leads-refresh" onClick={clearReaderFilters}>
+                  Clear filters
+                </button>
+              )}
             </div>
           </div>
 
@@ -2282,6 +2380,17 @@ export function Leads() {
             ref={rosterListRef}
             aria-label="Seller roster results"
           >
+            {readOnly && !filteredLeads.length && (
+              <p className="pbk-leads-reader-empty" data-unavailable={!leads.length && leadRosterStatus === 'error'}>
+                {leads.length
+                  ? 'No leads match this search and filter.'
+                  : leadRosterStatus === 'error'
+                    ? 'Seller roster is unavailable.'
+                    : leadRosterStatus === 'ready'
+                      ? 'No seller leads in the roster.'
+                      : 'Loading seller leads...'}
+              </p>
+            )}
             <div className="leads-mobile-cards">
               {visibleLeads.map((lead) => {
                 const id = getLeadId(lead);
@@ -2292,26 +2401,7 @@ export function Leads() {
                 return (
                   <div key={id} className={`lead-mobile-card${isSelected ? ' is-selected' : ''}`}>
                     <span className={['lead-score', scoreTone(score)].join(' ')}>{score}</span>
-                    <LeadQuickPreview
-                      name={sellerName}
-                      mobile
-                      preview={renderQuickPreview(lead, sellerName, address)}
-                    >
-                      <button
-                        type="button"
-                        className="pbk-lead-mobile-select"
-                        data-lead-queue-id={id}
-                        aria-label={`Preview lead ${sellerName} at ${address}`}
-                        aria-pressed={isSelected}
-                        onClick={() => setSelectedLeadId(id)}
-                      >
-                        <SellerRosterIdentity
-                          sellerName={sellerName}
-                          address={address}
-                          variant="mobile"
-                        />
-                      </button>
-                    </LeadQuickPreview>
+                    {renderRosterIdentity(lead, true)}
                     <div className="pbk-lead-mobile-summary">
                       <LeadWorkflowContext
                         lead={lead}
@@ -2342,7 +2432,7 @@ export function Leads() {
                         ))}
                       </span>
                     </div>
-                    <span className="flex flex-col items-end gap-2">
+                    {!readOnly && <span className="flex flex-col items-end gap-2">
                       <span
                         className="pbk-lead-quick-actions compact"
                         aria-label="Lead quick actions"
@@ -2404,7 +2494,7 @@ export function Leads() {
                           <span>Nurture</span>
                         </button>
                       </span>
-                    </span>
+                    </span>}
                   </div>
                 );
               })}
@@ -2426,29 +2516,7 @@ export function Leads() {
                       isSelected ? 'bg-sky-500/10' : 'hover:bg-slate-900',
                     ].join(' ')}
                   >
-                    <LeadQuickPreview
-                      name={sellerName}
-                      preview={renderQuickPreview(lead, sellerName, address)}
-                    >
-                      <button
-                        type="button"
-                        data-lead-queue-id={id}
-                        aria-label={`Preview lead ${sellerName} at ${address}`}
-                        aria-pressed={isSelected}
-                        onClick={() => setSelectedLeadId(id)}
-                        className="pbk-lead-ledger-identity"
-                      >
-                        <span className="pbk-lead-ledger-avatar" aria-hidden="true">
-                          {getSellerInitial(sellerName)}
-                        </span>
-                        <span className="min-w-0">
-                          <SellerRosterIdentity sellerName={sellerName} address={address} />
-                          <span className="pbk-lead-ledger-contact">
-                            {getLeadPhone(lead) || getLeadEmail(lead) || 'No contact captured'}
-                          </span>
-                        </span>
-                      </button>
-                    </LeadQuickPreview>
+                    {renderRosterIdentity(lead, false)}
                     <LeadWorkflowContext
                       lead={lead}
                       openLead={(recordId) => renderOpenLeadLink(recordId, sellerName, address)}
@@ -2461,7 +2529,7 @@ export function Leads() {
                       <span className="text-[11px] text-slate-500">
                         {formatDate(lead.updatedAt || lead.createdAt)}
                       </span>
-                      <span
+                      {!readOnly && <span
                         className="pbk-lead-quick-actions"
                         aria-label={`Quick actions for ${sellerName}`}
                       >
@@ -2500,12 +2568,12 @@ export function Leads() {
                           )}
                           <span>Nurture</span>
                         </button>
-                      </span>
+                      </span>}
                     </span>
                   </div>
                 );
               })}
-              {!filteredLeads.length && (
+              {!readOnly && !filteredLeads.length && (
                 <div className="px-4 py-10 text-center text-xs text-slate-500">
                   {leads.length ? 'No leads match this search and filter.' : 'No leads loaded yet.'}
                 </div>
@@ -2514,7 +2582,7 @@ export function Leads() {
           </div>
         </LeadsPipelineRail>
 
-        <LeadsDetailShell>
+        {!readOnly && <LeadsDetailShell>
           {activeLead ? (
             <div className="space-y-4">
               <div className="flex flex-col gap-3">
@@ -2825,10 +2893,10 @@ export function Leads() {
               Select a lead to open the detail view.
             </div>
           )}
-        </LeadsDetailShell>
+        </LeadsDetailShell>}
       </div>
 
-      {newLeadOpen && (
+      {!readOnly && newLeadOpen && (
         <div className="pbk-new-lead-modal-backdrop fixed inset-0 z-50 grid place-items-center bg-slate-950/80 p-3 backdrop-blur-sm sm:p-4">
           <form
             className={`${softPanelClass} pbk-new-lead-modal flex max-h-[92vh] w-full max-w-6xl flex-col overflow-hidden`}
@@ -3321,7 +3389,7 @@ export function Leads() {
         </div>
       )}
 
-      {editOpen && editForm && (
+      {!readOnly && editOpen && editForm && (
         <div className="pbk-lead-edit-modal-backdrop fixed inset-0 z-50 grid place-items-center bg-slate-950/80 p-4 backdrop-blur-sm">
           <div
             className={`${softPanelClass} pbk-lead-edit-modal flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden`}
@@ -3577,7 +3645,7 @@ export function Leads() {
         </div>
       )}
 
-      {contractOpen && contractForm && (
+      {!readOnly && contractOpen && contractForm && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/80 p-4 backdrop-blur-sm">
           <div
             className={`${softPanelClass} flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden`}
@@ -3784,7 +3852,7 @@ export function Leads() {
         </div>
       )}
 
-      {quickSmsDraft && (
+      {!readOnly && quickSmsDraft && (
         <div className="fixed inset-0 z-[60] grid place-items-center bg-slate-950/85 p-4 backdrop-blur-sm">
           <div
             role="dialog"
@@ -3859,7 +3927,7 @@ export function Leads() {
         </div>
       )}
 
-      {leadCallConfirmDraft && (
+      {!readOnly && leadCallConfirmDraft && (
         <div className="fixed inset-0 z-[60] grid place-items-center bg-slate-950/85 p-4 backdrop-blur-sm">
           <div
             role="alertdialog"
@@ -3905,7 +3973,7 @@ export function Leads() {
         </div>
       )}
 
-      {contractConfirmOpen && contractForm && activeLead && (
+      {!readOnly && contractConfirmOpen && contractForm && activeLead && (
         <div className="fixed inset-0 z-[60] grid place-items-center bg-slate-950/85 p-4 backdrop-blur-sm">
           <div
             role="dialog"

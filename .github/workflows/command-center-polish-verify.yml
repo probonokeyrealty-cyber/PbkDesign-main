@@ -9,6 +9,8 @@ on:
       - 'index.shell.html'
       - 'vite.config.ts'
       - 'scripts/command-center-polish*'
+      - 'scripts/calendar-workspace-browser-smoke.mjs'
+      - 'scripts/inbox-readonly-browser-smoke.mjs'
       - 'scripts/fixtures/command-center-polish-preview.mjs'
       - 'scripts/fixtures/faster-triage-fixture.mjs'
       - '.github/workflows/command-center-polish-verify.yml'
@@ -39,3 +41,7 @@ jobs:
         run: npx playwright install --with-deps chromium webkit
       - name: Run sample-only desktop and mobile regressions
         run: node --test scripts/command-center-polish-browser.node-test.mjs
+      - name: Verify read-only Calendar, Conversations, and Email History
+        run: |
+          node scripts/calendar-workspace-browser-smoke.mjs --preview
+          node scripts/inbox-readonly-browser-smoke.mjs --preview

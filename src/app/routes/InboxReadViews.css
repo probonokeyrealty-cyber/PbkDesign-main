@@ -1,0 +1,100 @@
+.pbk-inbox-read-links,
+.pbk-inbox-reader-label,
+.pbk-inbox-reader-bar,
+.pbk-email-reader-header {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.pbk-inbox-hero .pbk-inbox-read-links {
+  margin-block: 12px;
+}
+
+.pbk-inbox-reader-bar {
+  justify-content: space-between;
+  padding: 8px clamp(10px, 2vw, 20px);
+  border-bottom: 1px solid var(--border-dim);
+  background: var(--bg-console);
+}
+
+.pbk-inbox-reader-label {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.pbk-inbox-reader-badge {
+  padding: 3px 8px;
+  border: 1px solid var(--sky-dim);
+  border-radius: 999px;
+  background: var(--sky-glow);
+  color: var(--sky);
+  font: 11px var(--font-mono);
+  white-space: nowrap;
+}
+
+.pbk-conversation-title-block .pbk-reader-channel {
+  color: var(--sky);
+}
+
+.pbk-email-reader {
+  display: grid;
+  width: min(100%, 920px);
+  min-width: 0;
+  gap: 12px;
+  margin-inline: auto;
+  padding: clamp(12px, 3vw, 28px);
+}
+
+.pbk-email-reader-header {
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: clamp(12px, 3vw, 22px);
+  border: 1px solid var(--border-dim);
+  border-radius: var(--radius-lg);
+  background: linear-gradient(140deg, var(--sky-glow), transparent 67%), var(--bg-panel);
+}
+
+.pbk-email-reader-header .pbk-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pbk-email-reader-header h1 {
+  margin: 4px 0;
+  color: var(--text-primary);
+  font-size: clamp(1.8rem, 4vw, 2.8rem);
+}
+
+.pbk-email-reader-header p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.pbk-email-reader .pbk-email-history,
+.pbk-email-reader-state {
+  margin: 0;
+  padding: clamp(12px, 2vw, 18px);
+  border: 1px solid var(--border-dim);
+  border-radius: var(--radius-lg);
+  background: var(--bg-panel);
+}
+
+.pbk-email-reader-state[data-unavailable] {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+@media (max-width: 760px) {
+  .pbk-inbox-reader-bar .pbk-inbox-reader-label > :not(.pbk-inbox-reader-badge) {
+    display: none;
+  }
+  .pbk-inbox-reader-bar .pbk-btn,
+  .pbk-email-reader .pbk-btn {
+    min-height: 36px;
+  }
+}

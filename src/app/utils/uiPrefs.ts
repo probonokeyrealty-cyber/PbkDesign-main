@@ -64,6 +64,17 @@ function getDefaultPbkPrefs(): PbkPrefs {
   };
 }
 
+function safeLastPage(path: unknown) {
+  if (typeof path !== 'string' || !path) return '/';
+  const queryIndex = path.indexOf('?');
+  if (queryIndex < 0 || !/^\/inbox\/conversations\/?$/i.test(path.slice(0, queryIndex))) return path;
+  const [search, hash] = path.slice(queryIndex + 1).split('#', 2);
+  const params = new URLSearchParams(search);
+  if (!params.has('q')) return path;
+  params.delete('q');
+  return path.slice(0, queryIndex) + (params.size ? '?' + params : '') + (hash ? '#' + hash : '');
+}
+
 export function readPbkPrefs(): PbkPrefs {
   const defaults = getDefaultPbkPrefs();
   if (!canUseStorage()) return defaults;
@@ -76,7 +87,7 @@ export function readPbkPrefs(): PbkPrefs {
       ...parsed,
       theme: parsed.theme === 'light' ? 'light' : 'dark',
       railCollapsed: Boolean(parsed.railCollapsed),
-      lastPage: typeof parsed.lastPage === 'string' && parsed.lastPage ? parsed.lastPage : '/',
+      lastPage: safeLastPage(parsed.lastPage),
       tourCompleted: Boolean(parsed.tourCompleted),
     };
   } catch {
@@ -90,6 +101,7 @@ export function savePbkPrefs(updates: Partial<PbkPrefs>) {
     ...readPbkPrefs(),
     ...updates,
   };
+  next.lastPage = safeLastPage(next.lastPage);
   try {
     window.localStorage.setItem(PBK_PREFS_KEY, JSON.stringify(next));
   } catch {

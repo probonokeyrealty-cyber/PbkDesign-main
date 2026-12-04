@@ -41,8 +41,8 @@ type ConversationThreadRailProps = {
   onSelect: (thread: ConversationThread) => void;
   onLoadMore: () => void;
   onRetry: () => void;
-  onMatchUnknown: (thread: ConversationThread) => void;
-  onNewConversation: () => void;
+  onMatchUnknown?: (thread: ConversationThread) => void;
+  onNewConversation?: () => void;
 };
 
 const filters: Array<{
@@ -124,14 +124,14 @@ export function ConversationThreadRail({
             <div className="pbk-eyebrow">Seller communications</div>
             <h1>Conversations</h1>
           </div>
-          <button
+          {onNewConversation && <button
             type="button"
             className="pbk-conversation-new-message"
             onClick={onNewConversation}
           >
             <Plus size={15} aria-hidden="true" />
             New message
-          </button>
+          </button>}
         </div>
         <Link className="pbk-conversation-review-link" to="/inbox#inbox-approvals">
           <FileCheck2 size={15} aria-hidden="true" />
@@ -231,7 +231,7 @@ export function ConversationThreadRail({
                     </span>
                   </span>
                 </button>
-                {unknown && (
+                {unknown && onMatchUnknown && (
                   <button
                     type="button"
                     className="pbk-conversation-match-lead"
@@ -250,11 +250,11 @@ export function ConversationThreadRail({
           <div className="pbk-conversation-inline-state">
             <MessageSquare size={18} />
             <strong>No matching conversations</strong>
-            <span>Start from an existing lead or wait for new provider activity.</span>
-            <button type="button" onClick={onNewConversation}>
+            <span>{onNewConversation ? 'Start from an existing lead or wait for new provider activity.' : 'Try a different search or filter.'}</span>
+            {onNewConversation && <button type="button" onClick={onNewConversation}>
               <Plus size={14} aria-hidden="true" />
               New message
-            </button>
+            </button>}
           </div>
         )}
 

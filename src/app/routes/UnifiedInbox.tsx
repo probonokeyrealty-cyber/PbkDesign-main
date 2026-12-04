@@ -12,7 +12,7 @@ import {
   UserRoundCheck,
   X,
 } from 'lucide-react';
-import { Link, useSearchParams } from 'react-router';
+import { Link, useLocation, useSearchParams } from 'react-router';
 import {
   ConversationThreadRail,
   type ConversationFilter,
@@ -46,6 +46,9 @@ const THREAD_PAGE_SIZE = 10;
 const TIMELINE_PAGE_SIZE = 10;
 const SELECTED_POLL_MS = 18_000;
 const CONVERSATION_FILTERS = new Set<string>(['all', 'unread', 'pinned', 'live', 'approvals', 'sms', 'email', 'call']);
+
+// Only the originating history key travels through the Email History route.
+let readerSearchHandoff: { key: string; search: string } | undefined;
 
 function record(value: unknown) {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -97,6 +100,7 @@ export function UnifiedInbox() {
 function ConversationWorkspace({ readOnly }: { readOnly: boolean }) {
   const { snapshot, refresh: refreshRuntime } = useRuntimeSnapshot(2500);
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
   const selectedThreadId = searchParams.get('thread') || '';
   const requestedLeadId = searchParams.get('lead') || '';
   const requestedChannel = searchParams.get('channel') === 'email' ? 'email' : 'sms';
@@ -109,11 +113,16 @@ function ConversationWorkspace({ readOnly }: { readOnly: boolean }) {
     leadId: string;
     message: string;
   } | null>(null);
-  const [operatorSearch, setSearch] = useState('');
+  const [search, setSearch] = useState(() => {
+    const handoff = readerSearchHandoff;
+    return readOnly && handoff &&
+      (handoff.key === location.key || handoff.key === location.state?.inboxReaderReturnKey)
+      ? handoff.search
+      : '';
+  });
   const [operatorFilter, setActiveFilter] = useState<ConversationFilter>(() =>
     searchParams.get('filter') === 'call' ? 'call' : 'all'
   );
-  const search = readOnly ? searchParams.get('q') || '' : operatorSearch;
   const readerFilter = searchParams.get('filter') || 'all';
   const activeFilter = readOnly
     ? CONVERSATION_FILTERS.has(readerFilter)
@@ -170,6 +179,13 @@ function ConversationWorkspace({ readOnly }: { readOnly: boolean }) {
   const matchReturnFocusRef = useRef<HTMLElement | null>(null);
   const leadSearchSequence = useRef(0);
   const leadThreadResolveSequence = useRef(0);
+
+  useEffect(() => {
+    if (!searchParams.has('q')) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete('q');
+    setSearchParams(next, { replace: true, state: location.state });
+  }, [location.state, searchParams, setSearchParams]);
 
   const visibleThreads = useMemo(
     () => normalizeConversationThreads(threads) as ConversationThread[],
@@ -675,14 +691,17 @@ function ConversationWorkspace({ readOnly }: { readOnly: boolean }) {
     ? activeFilter
     : undefined;
 
-  const updateReaderList = (key: 'q' | 'filter', value: string) => {
+  const updateReaderList = (filter?: ConversationFilter) => {
     const next = new URLSearchParams(searchParams);
-    if (value && !(key === 'filter' && value === 'all')) next.set(key, value);
-    else next.delete(key);
+    next.delete('q');
+    if (filter === 'all') next.delete('filter');
+    else if (filter) next.set('filter', filter);
     next.delete('thread');
     next.delete('lead');
-    setSearchParams(next, { replace: true });
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
   };
+  const readerReturnParams = new URLSearchParams(searchParams);
+  readerReturnParams.delete('q');
 
   return (
     <div
@@ -701,8 +720,18 @@ function ConversationWorkspace({ readOnly }: { readOnly: boolean }) {
             <Link className="pbk-btn pbk-btn-ghost pbk-btn-sm" to="/inbox">
               Inbox
             </Link>
-            <Link className="pbk-btn pbk-btn-ghost pbk-btn-sm" to="/command-center?view=email-history"
-              state={{ returnTo: `/inbox/conversations?${searchParams}` }}>
+            <Link
+              className="pbk-btn pbk-btn-ghost pbk-btn-sm"
+              to="/command-center?view=email-history"
+              state={{
+                returnTo: `/inbox/conversations?${readerReturnParams}`,
+                inboxReaderReturnKey: location.key,
+              }}
+              onClick={(event) => {
+                if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                readerSearchHandoff = { key: location.key, search };
+              }}
+            >
               <Mail size={14} aria-hidden="true" />
               Email history
             </Link>
@@ -729,17 +758,15 @@ function ConversationWorkspace({ readOnly }: { readOnly: boolean }) {
           onSearchChange={(value) => {
             threadRequestSequence.current += 1;
             setThreadLoading(true);
-            if (readOnly) updateReaderList('q', value);
-            else {
-              setSearch(value);
-              setSelectedThreadInUrl('');
-            }
+            setSearch(value);
+            if (readOnly) updateReaderList();
+            else setSelectedThreadInUrl('');
           }}
           onFilterChange={(filter) => {
             if (readOnly && activeFilter === filter) return;
             threadRequestSequence.current += 1;
             setThreadLoading(true);
-            if (readOnly) updateReaderList('filter', filter);
+            if (readOnly) updateReaderList(filter);
             else {
               setActiveFilter(filter);
               setSelectedThreadInUrl('');

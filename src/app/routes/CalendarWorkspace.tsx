@@ -102,11 +102,19 @@ const validOption = <T extends Record<string, string>>(
 const eventDate = (value: string) => dateInZone.format(new Date(value));
 const itemStatus = (item: CalendarItem) => statuses[item.status] || 'Needs review';
 
-function itemTime(item: CalendarItem) {
+function itemTime(item: CalendarItem, day?: string) {
   if (item.startDate) return 'All day';
   if (!item.start) return 'Time to confirm';
   const start = clockInZone.format(new Date(item.start));
-  return item.end ? start + ' – ' + clockInZone.format(new Date(item.end)) : start;
+  if (!item.end) return start;
+  const end = clockInZone.format(new Date(item.end));
+  if (day) {
+    const startsHere = eventDate(item.start) === day;
+    const endsHere = eventDate(item.end) === day;
+    if (!startsHere) return endsHere ? 'Continues until ' + end : 'Continues all day';
+    if (!endsHere) return start + ' – midnight';
+  }
+  return start + ' – ' + end;
 }
 
 function inDay(item: CalendarItem, day: string) {
@@ -176,10 +184,12 @@ function dayBlocks(items: CalendarItem[], day: string) {
 
 function CalendarEvent({
   item,
+  day,
   onOpen,
   style,
 }: {
   item: CalendarItem;
+  day?: string;
   onOpen: (item: CalendarItem, element: HTMLButtonElement) => void;
   style?: CSSProperties;
 }) {
@@ -194,7 +204,7 @@ function CalendarEvent({
           onClick={(event) => onOpen(item, event.currentTarget)}
         >
           <span className="pbk-calendar-event-title">{item.title}</span>
-          <span className="pbk-calendar-event-time">{itemTime(item)}</span>
+          <span className="pbk-calendar-event-time">{itemTime(item, day)}</span>
           <span className="pbk-calendar-event-status">
             {itemStatus(item)}
             {item.conflicts.length ? ' · Conflict' : ''}
@@ -351,8 +361,8 @@ export default function CalendarWorkspace() {
     trigger.current = element;
     setOpenedId(item.id);
   }
-  const renderList = (entries: CalendarItem[]) =>
-    entries.map((item) => <CalendarEvent key={item.id} item={item} onOpen={open} />);
+  const renderList = (entries: CalendarItem[], day?: string) =>
+    entries.map((item) => <CalendarEvent key={item.id} item={item} day={day} onOpen={open} />);
 
   return (
     <Tooltip.Provider delayDuration={250} skipDelayDuration={120}>
@@ -643,6 +653,7 @@ export default function CalendarWorkspace() {
                         <CalendarEvent
                           key={item.id}
                           item={item}
+                          day={dayKeys[index]}
                           onOpen={open}
                           style={{
                             position: 'absolute',
@@ -668,7 +679,7 @@ export default function CalendarWorkspace() {
                     <section key={dayId} id={'calendar-agenda-' + dayId}>
                       <h3>{format(day, 'EEEE, MMM d')}</h3>
                       {byDay[index].length ? (
-                        renderList(byDay[index])
+                        renderList(byDay[index], dayId)
                       ) : (
                         <p>No items for this day.</p>
                       )}
@@ -702,7 +713,7 @@ export default function CalendarWorkspace() {
                         </button>
                       </h3>
                       {byDay[index].length ? (
-                        <div className="pbk-calendar-week-events">{renderList(byDay[index])}</div>
+                        <div className="pbk-calendar-week-events">{renderList(byDay[index], dayId)}</div>
                       ) : (
                         <p>No items for this day.</p>
                       )}

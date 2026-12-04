@@ -97,7 +97,9 @@ async function check(engine, width) {
           'pbk:local:openclaw-config',
           JSON.stringify({ endpoint: fixtureOrigin, apiKey: 'local-test-fixture' })
         );
-        localStorage.setItem('pbk:prefs:v1', JSON.stringify({ theme, tourCompleted: true }));
+        if (!localStorage.getItem('pbk:prefs:v1')) {
+          localStorage.setItem('pbk:prefs:v1', JSON.stringify({ theme, tourCompleted: true }));
+        }
       },
       { fixtureOrigin: origin, theme: width === 320 ? 'light' : 'dark' }
     );
@@ -182,7 +184,23 @@ async function check(engine, width) {
     await noOverflow();
     if (output) await page.screenshot({ path: join(output, `inbox-list-${width}.png`) });
 
-    await rail.getByRole('searchbox', { name: 'Search conversations' }).fill('Jordan');
+    const searchBox = rail.getByRole('searchbox', { name: 'Search conversations' });
+    const assertPrivateSearch = async (term) => {
+      assert(!decodeURIComponent(page.url()).includes(term), 'Search must not enter the page URL');
+      assert(
+        await page.evaluate(
+          (value) => [localStorage, sessionStorage].every((storage) =>
+            Object.values(storage).every((entry) => !decodeURIComponent(entry).includes(value))
+          ) && !JSON.stringify(window.history.state).includes(value),
+          term
+        ),
+        'Search must not be persisted in browser storage or history state'
+      );
+    };
+    await searchBox.fill('+12025550123');
+    await expect(rail.getByText('No matching conversations')).toBeVisible();
+    await assertPrivateSearch('+12025550123');
+    await searchBox.fill('Jordan');
     await rail.getByRole('button', { name: 'Email', exact: true }).click();
     await expect(rail.getByRole('button', { name: /First Fixture Ave/ })).toHaveCount(0);
     await rail.getByRole('button', { name: /Second Fixture Ave/ }).press('Enter');
@@ -206,6 +224,11 @@ async function check(engine, width) {
 
     await page.getByRole('link', { name: 'Email history', exact: true }).click();
     await expect(history).toBeVisible();
+    await assertPrivateSearch('Jordan');
+    await expect(page.getByRole('link', { name: 'Back to conversations' })).not.toHaveAttribute(
+      'href',
+      /[?&]q=/
+    );
     const accepted = history.locator('[data-outlook-delivery="accepted"]');
     await expect(accepted.getByText(/Inbox delivery is still unconfirmed/)).toBeVisible();
     await accepted.getByText('Receipt details', { exact: true }).press('Enter');
@@ -232,17 +255,34 @@ async function check(engine, width) {
 
     await page.getByRole('link', { name: 'Back to conversations' }).click();
     await expect(timeline.getByText('Second seller email')).toBeVisible();
+    await assertPrivateSearch('Jordan');
     await expect(timeline.getByText('Second seller SMS')).toHaveCount(0);
     if (width < 760) {
       await page.getByRole('button', { name: 'Back to conversations' }).click();
-      await expect(rail.getByRole('button', { name: 'Email', exact: true })).toHaveAttribute(
-        'aria-pressed',
-        'true'
-      );
-      await expect(rail.getByRole('searchbox', { name: 'Search conversations' })).toHaveValue(
-        'Jordan'
-      );
     }
+    await expect(rail.getByRole('button', { name: 'Email', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect(searchBox).toHaveValue('Jordan');
+
+    await page.evaluate(() => {
+      const prefs = JSON.parse(localStorage.getItem('pbk:prefs:v1'));
+      prefs.lastPage = '/inbox/conversations?view=read-only&filter=email&q=SavedFixtureSearch';
+      localStorage.setItem('pbk:prefs:v1', JSON.stringify(prefs));
+    });
+    await page.goto(origin);
+    await expect(page).toHaveURL(/\/inbox\/conversations\?view=read-only&filter=email$/);
+    await expect(searchBox).toHaveValue('');
+    await assertPrivateSearch('SavedFixtureSearch');
+
+    await page.goto(`${origin}/inbox/conversations?view=read-only&filter=email&q=OldFixtureSearch`);
+    await expect(page).not.toHaveURL(/[?&]q=/);
+    await expect(page).toHaveURL(/filter=email/);
+    await expect(searchBox).toHaveValue('');
+    await expect(rail.getByRole('button', { name: /Second Fixture Ave/ })).toBeVisible();
+    await assertPrivateSearch('OldFixtureSearch');
+
     wrongThread = true;
     await page.goto(`${origin}/inbox/conversations?view=read-only&thread=thread-two&compose=1`);
     await expect(timeline.getByText('Timeline unavailable')).toBeVisible();

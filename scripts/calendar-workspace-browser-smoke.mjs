@@ -11,7 +11,7 @@ const address = { host: '127.0.0.1', port: 0 };
 const server = hostedBuild ? await preview({ preview: address }) : await createServer({ server: address });
 if (!hostedBuild) await server.listen();
 const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
-const browser = await chromium.launch({ channel: 'chrome' });
+const browser = await chromium.launch();
 const confirmed = {
   source: 'pbk', kind: 'appointment', status: 'confirmed', title: 'Property walkthrough',
   start: '2026-12-03T18:00:00.000Z', end: '2026-12-03T18:30:00.000Z',
@@ -25,6 +25,10 @@ const items = [
   { ...confirmed, id: 'practice', title: 'Simulated appointment', status: 'practice', kind: 'practice', source: 'ava', audiences: ['ava'], conflicts: [] },
   { ...confirmed, id: 'all-day', title: 'All-day title review with a long reference label', kind: 'milestone',
     start: null, end: null, startDate: '2026-12-03', endDate: '2026-12-04', audiences: ['homeowners'], conflicts: [] },
+  { ...confirmed, id: 'overnight', title: 'Overnight fixture appointment',
+    start: '2026-12-04T07:00:00.000Z', end: '2026-12-04T09:00:00.000Z', audiences: ['homeowners'], conflicts: [] },
+  { ...confirmed, id: 'midnight', title: 'Midnight-ending fixture',
+    start: '2026-12-04T07:00:00.000Z', end: '2026-12-04T08:00:00.000Z', audiences: ['homeowners'], conflicts: [] },
 ];
 const output = process.argv.find((arg) => arg.startsWith('--screenshots='))?.slice('--screenshots='.length);
 if (output) mkdirSync(output, { recursive: true });
@@ -143,6 +147,16 @@ try {
     const week = width === 1440 ? timedGrid : weekList;
     await expect(week.getByRole('button', { name: /All-day title review.*All day/ })).toBeVisible();
     await expect(week.getByRole('button', { name: /Property walkthrough.*Conflict/ })).toBeVisible();
+    const overnight = week.getByRole('button', { name: /Overnight fixture appointment/ });
+    await expect(overnight).toHaveCount(2);
+    await expect(overnight.nth(0)).toContainText('11:00 PM – midnight');
+    await expect(overnight.nth(1)).toContainText('Continues until 1:00 AM');
+    const midnight = week.getByRole('button', { name: /Midnight-ending fixture/ });
+    await expect(midnight).toHaveCount(1);
+    await expect(midnight).toContainText('11:00 PM – midnight');
+    if (width !== 1440) {
+      await expect(overnight.nth(1).locator('xpath=ancestor::section[1]')).toContainText('Fri, Dec 4');
+    }
     await expect(width === 1440 ? weekList : timedGrid).toHaveCount(0);
     if (width !== 1440) {
       await weekList.getByRole('button', { name: 'Open Thursday, December 3 in Day view' }).tap();

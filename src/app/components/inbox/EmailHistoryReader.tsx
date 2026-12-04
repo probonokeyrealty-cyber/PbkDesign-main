@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ArrowLeft, Mail, RefreshCw } from 'lucide-react';
-import { Link } from 'react-router';
+import { Link, useLocation } from 'react-router';
 import { useRuntimeSnapshot } from '../../hooks/useRuntimeSnapshot';
 import { getOutlookHistory, OutlookEmailHistory } from '../OutlookDeliveryStatus';
 import '../../routes/InboxReadViews.css';
@@ -12,7 +12,7 @@ function historyReturn(returnTo: unknown) {
     const params = new URLSearchParams(search);
     if (pathname === '/inbox/conversations' && params.get('view') === 'read-only') {
       const safe = new URLSearchParams({ view: 'read-only' });
-      for (const key of ['thread', 'lead', 'q', 'filter']) {
+      for (const key of ['thread', 'lead', 'filter']) {
         const value = params.get(key);
         if (value) safe.set(key, value);
       }
@@ -23,6 +23,7 @@ function historyReturn(returnTo: unknown) {
 }
 
 export function EmailHistoryReader({ returnTo }: { returnTo: unknown }) {
+  const { state } = useLocation();
   const { snapshot, loading, error, refresh } = useRuntimeSnapshot(18_000, true);
   const [refreshing, setRefreshing] = useState(false);
   const back = historyReturn(returnTo);
@@ -46,7 +47,13 @@ export function EmailHistoryReader({ returnTo }: { returnTo: unknown }) {
         </div>
       </header>
       <nav className="pbk-inbox-read-links" aria-label="Email history navigation">
-        <Link className="pbk-btn pbk-btn-ghost pbk-btn-sm" to={back.to}>
+        <Link
+          className="pbk-btn pbk-btn-ghost pbk-btn-sm"
+          to={back.to}
+          state={back.label === 'Back to conversations'
+            ? { inboxReaderReturnKey: state?.inboxReaderReturnKey }
+            : undefined}
+        >
           <ArrowLeft size={14} aria-hidden="true" /> {back.label}
         </Link>
         <button

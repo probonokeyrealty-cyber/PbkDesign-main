@@ -7,7 +7,8 @@ export const CITY_BOUNDARY = 'https://maps.lacity.org/arcgis/rest/services/Mappi
 const cityBoundaryExport = 'https://hub.arcgis.com/api/v3/datasets/9c8639737e3a457a8c0f6a93f9c36974_18/downloads/data?format=geojson&spatialRefId=4326&where=1%3D1';
 const boundaryName = 'VAN NUYS NC';
 const boundaryCacheMs = 15 * 60 * 1000;
-const source = 'LA County Assessor · Parcel Boundaries';
+export const LOS_ANGELES_PARCEL_SOURCE = 'LA County Assessor · Parcel Boundaries';
+const source = LOS_ANGELES_PARCEL_SOURCE;
 const approvalType = 'prospecting-lead';
 const sampleSize = 120;
 const displayLimit = 15;
@@ -15,6 +16,12 @@ const fields = 'AIN,SitusAddress,SitusUnit,SitusCity,SitusZIP,UseDescription,Uni
 
 function fail(status, message) {
   throw Object.assign(new Error(message), { status });
+}
+
+export function prospectingParcelBindingInput(id, { parcelId, line1, city, zip }, jurisdiction) {
+  const identity = [approvalType, id, parcelId, line1, city, zip];
+  if (jurisdiction) identity.push(jurisdiction);
+  return JSON.stringify(identity);
 }
 
 async function query(fetchImpl, layer, params) {
@@ -161,9 +168,7 @@ export function createHermesParcelProspecting({
   }
 
   function binding(id, record) {
-    const identity = [approvalType, id, record.parcelId, record.line1, record.city, record.zip];
-    if (countySource) identity.push(countySource.jurisdiction);
-    return sign?.(JSON.stringify(identity));
+    return sign?.(prospectingParcelBindingInput(id, record, countySource?.jurisdiction));
   }
 
   function ownApproval(approval) {

@@ -35,6 +35,7 @@ import { createFranklinParcelWatch } from './franklin-parcel-watch.mjs';
 import {
   createFranklinOutcomeTracker, FRANKLIN_OUTCOME_TYPE, franklinSavedLeadKey, matchesOutcomeSignature,
 } from './franklin-parcel-outcomes.mjs';
+import { isProspectingTestRecord, summarizeProspectingSources } from './prospecting-performance.mjs';
 import { matchParcelToLeads, normalizeParcelId } from './parcel-dialer.mjs';
 import { applyAgentVersionRollback, buildAgentRegistrySnapshot, buildAgentVersionSnapshot, buildDefaultAgentRegistry, buildStableAgentFleetMeasurement, findAgentsByCapability, invokeRegisteredAgent, mergeAgentRegistryRecords, normalizeAgentRegistryId, normalizeAgentRegistryRecord, validateAgentVersionSnapshot } from './agent-registry.mjs';
 import { buildAgentExecutionEvidence, collectAgentFleetEvidence, isNonOperationalAgentEvidence, isAgentHandlerCompletion } from './agent-fleet-measurement.mjs';
@@ -75754,6 +75755,51 @@ const hermesParcels = createHermesParcelProspecting({
 });
 
 async function handleHermesParcelRequest(request, response, { pathname, searchParams }) {
+  if (pathname === '/api/prospecting/performance') {
+    response.setHeader('Cache-Control', 'no-store');
+    if (request.method !== 'GET') {
+      json(response, 405, { ok: false, error: 'Method not allowed.' });
+      return true;
+    }
+    try {
+      const pool = getPgPool();
+      const excludedLeadIds = new Set();
+      let records = state.approvals;
+      if (pool) {
+        const durable = await queryPgRows(
+          `SELECT a.*, p.raw AS "linkedLeadRaw", p.source AS "linkedLeadSource"
+           FROM public.approvals AS a
+           LEFT JOIN public.lead_profiles AS p ON p.id = COALESCE(NULLIF(a.lead_id, ''), a.payload #>> '{metadata,savedLeadId}')
+             AND COALESCE(p.workspace_id, 'pbk') = 'pbk'
+           WHERE COALESCE(a.workspace_id, 'pbk') = 'pbk'
+             AND a.type IN ('prospecting-lead', $1)
+             AND a.payload->>'source' = 'hermes-prospecting'`,
+          [FRANKLIN_OUTCOME_TYPE],
+        );
+        if (!durable.ok) throw new Error('Could not read the Prospecting approval ledger.');
+        records = durable.rows.map(row => {
+          const approval = normalizePgApprovalRecord(row);
+          if (isProspectingTestRecord({ raw: row.linkedLeadRaw, source: row.linkedLeadSource })) {
+            const leadId = approval.leadId || approval.metadata?.savedLeadId;
+            if (leadId) excludedLeadIds.add(leadId);
+          }
+          return approval;
+        });
+      } else {
+        for (const lead of [...(state.leads || []), ...(state.leadImports || [])]) {
+          if (isProspectingTestRecord(lead)) {
+            if (lead.id) excludedLeadIds.add(lead.id);
+            if (lead.leadId) excludedLeadIds.add(lead.leadId);
+          }
+        }
+      }
+      const result = summarizeProspectingSources(records || [], parcelProspectingDependencies.sign, excludedLeadIds);
+      json(response, 200, { ok: true, asOf: isoNow(), ...result });
+    } catch {
+      json(response, 503, { ok: false, error: 'Prospecting performance is temporarily unavailable.' });
+    }
+    return true;
+  }
   if (!/^\/api\/prospecting\/parcels\/(?:search|match|approval|approval-status|save|queue|import|outcomes)$/.test(pathname)) return false;
   const action = pathname.split('/').at(-1);
   if (action === 'outcomes') {

@@ -310,6 +310,7 @@ COPY scripts/hermes-parcel-prospecting.mjs ./scripts/hermes-parcel-prospecting.m
 COPY scripts/franklin-parcel-source.mjs ./scripts/franklin-parcel-source.mjs
 COPY scripts/franklin-parcel-watch.mjs ./scripts/franklin-parcel-watch.mjs
 COPY scripts/franklin-parcel-outcomes.mjs ./scripts/franklin-parcel-outcomes.mjs
+COPY scripts/prospecting-performance.mjs ./scripts/prospecting-performance.mjs
 COPY scripts/phone-dialer-routes.mjs ./scripts/phone-dialer-routes.mjs
 COPY scripts/openclaw-local-server.mjs ./scripts/openclaw-local-server.mjs
 COPY scripts/highlevel-lead-tasks.mjs ./scripts/highlevel-lead-tasks.mjs

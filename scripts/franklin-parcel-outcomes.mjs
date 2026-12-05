@@ -25,6 +25,32 @@ function evidenceKey({ stage, date, reference, amountCents }) {
   return [stage, date, reference, amountCents];
 }
 
+function outcomeSignatureInput(id, parcel, evidence) {
+  return JSON.stringify([FRANKLIN_OUTCOME_TYPE, id, parcel.approvalId, parcel.parcelId, parcel.leadId,
+    ...evidenceKey(evidence)]);
+}
+
+export function isVerifiedProspectingOutcome(item, sign) {
+  const { parcelApprovalId, parcelId, evidence, binding } = item.metadata || {};
+  return item.type === FRANKLIN_OUTCOME_TYPE && item.source === 'hermes-prospecting' &&
+    item.leadId && parcelApprovalId && parcelId && evidence &&
+    matchesOutcomeSignature(binding, sign(outcomeSignatureInput(item.id, {
+      approvalId: parcelApprovalId, parcelId, leadId: item.leadId,
+    }, evidence)));
+}
+
+export function projectProspectingOutcomeStages(linked) {
+  let priorApproved = true;
+  return milestones.map(([stage, label]) => {
+    const active = linked.filter(item => item.metadata.evidence.stage === stage &&
+      ['pending', 'approved'].includes(item.status));
+    const item = active.length === 1 ? active[0] : null;
+    const status = !priorApproved ? 'locked' : active.length > 1 ? 'conflict' : item?.status || 'available';
+    priorApproved = status === 'approved';
+    return { stage, label, status, approvalId: item?.id || null, evidence: item?.metadata.evidence || null };
+  });
+}
+
 function validateEvidence(input, today) {
   const { stage, date, amount } = input;
   const reference = typeof input.reference === 'string' ? input.reference.trim() : '';
@@ -52,8 +78,7 @@ export function createFranklinOutcomeTracker({
   const inFlight = new Set();
 
   function signOutcome(id, parcel, evidence) {
-    return sign(JSON.stringify([FRANKLIN_OUTCOME_TYPE, id, parcel.approvalId, parcel.parcelId, parcel.leadId,
-      ...evidenceKey(evidence)]));
+    return sign(outcomeSignatureInput(id, parcel, evidence));
   }
 
   async function resolve(approvalId) {
@@ -66,25 +91,12 @@ export function createFranklinOutcomeTracker({
   async function readParcel(parcel) {
     const { approvalId } = parcel;
     const approvals = await loadApprovals(parcel.leadId);
-    const verified = approvals.filter(item => {
-      const { parcelApprovalId, parcelId, evidence, binding } = item.metadata || {};
-      return item.type === FRANKLIN_OUTCOME_TYPE && item.source === 'hermes-prospecting' &&
-        item.leadId === parcel.leadId && parcelApprovalId && parcelId && evidence &&
-        matchesOutcomeSignature(binding, signOutcome(item.id, { approvalId: parcelApprovalId, parcelId, leadId: item.leadId }, evidence));
-    });
+    const verified = approvals.filter(item => item.leadId === parcel.leadId && isVerifiedProspectingOutcome(item, sign));
     if (verified.some(item => item.metadata.parcelApprovalId !== approvalId && ['pending', 'approved'].includes(item.status))) {
       fail(409, 'This lead is already tracked under a different parcel review.');
     }
     const linked = verified.filter(item => item.metadata.parcelApprovalId === approvalId && item.metadata.parcelId === parcel.parcelId);
-    let priorApproved = true;
-    const stages = milestones.map(([stage, label]) => {
-      const active = linked.filter(item => item.metadata.evidence.stage === stage &&
-        ['pending', 'approved'].includes(item.status));
-      const item = active.length === 1 ? active[0] : null;
-      const status = !priorApproved ? 'locked' : active.length > 1 ? 'conflict' : item?.status || 'available';
-      priorApproved = status === 'approved';
-      return { stage, label, status, approvalId: item?.id || null, evidence: item?.metadata.evidence || null };
-    });
+    const stages = projectProspectingOutcomeStages(linked);
     const fee = stages.at(-1);
     return { ok: true, parcel, stages, collectedFeeCents: fee.status === 'approved' ? fee.evidence.amountCents : null };
   }

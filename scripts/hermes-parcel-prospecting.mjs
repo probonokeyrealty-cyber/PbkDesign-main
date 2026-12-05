@@ -187,6 +187,36 @@ export function createHermesParcelProspecting({
     finally { inFlight.delete(key); }
   }
 
+  async function queueRecord(record, replayClosed = false) {
+    const { parcelId } = record;
+    const operationKey = `approval:${parcelId}`;
+    const coalesced = inFlight.has(operationKey);
+    const outcome = await once(operationKey, async () => {
+      const { match } = await check(record);
+      if (match.status !== 'no_match') return { ok: true, match: publicMatch(match) };
+      const existing = approvals().find(item =>
+        (replayClosed || ['pending', 'approved'].includes(item.status)) && boundApproval(item, record));
+      if (existing) return { ok: true, approvalId: existing.id, approvalStatus: existing.status, reused: true };
+      const id = randomUUID();
+      const parcelBinding = binding(id, record);
+      if (!parcelBinding) fail(503, 'Lead approval is unavailable.');
+      const created = await createApproval({
+        id, type: approvalType, source: 'hermes-prospecting', leadName: 'County parcel',
+        address: `${record.line1}, ${record.city}, ${countySource?.state || 'CA'} ${record.zip}`,
+        notes: `Review adding ${countySource ? countySource.county : 'LA'} County parcel ${parcelId} as a property-only lead. No contact or outreach is requested.`,
+        metadata: {
+          parcelId, parcelBinding,
+          ...(countySource && { jurisdiction: countySource.jurisdiction, parcelEvidence: {
+            sourceUrl: countySource.url, rollYear: record.rollYear, verifiedAt: new Date(now()).toISOString(),
+          } }),
+        },
+      });
+      if (created?.approval?.id !== id || created.statePersist?.ok === false) fail(503, 'The lead approval could not be recorded.');
+      return { ok: true, approvalId: id, approvalStatus: 'pending' };
+    });
+    return coalesced && outcome.approvalId ? { ...outcome, reused: true } : outcome;
+  }
+
   return {
     async discover({ minSqft = 0, singleFamily = false, term } = {}) {
       if (countySource) {
@@ -215,6 +245,33 @@ export function createHermesParcelProspecting({
         truncated: result.truncated || distinct.length > displayLimit, ranking, retrievedAt: new Date(now()).toISOString() };
     },
 
+    async importParcels(parcelIds) {
+      const limit = countySource?.batchLimit;
+      if (!limit || !Array.isArray(parcelIds) || !parcelIds.length || parcelIds.length > limit) {
+        fail(400, 'Enter one to five Franklin County state parcel IDs.');
+      }
+      const normalized = parcelIds.map(countySource.normalizeId);
+      if (!normalized.every(validId)) fail(400, 'Each parcel ID must be a Franklin County state parcel ID beginning with 29.');
+      const unique = [...new Set(normalized)];
+      const records = await Promise.allSettled(unique.map(exactRecord));
+      const results = [];
+      for (const [index, record] of records.entries()) {
+        const parcelId = unique[index];
+        if (record.status === 'rejected') {
+          results.push({ parcelId, status: record.reason?.status === 409 ? 'unverified' : 'retry' });
+          continue;
+        }
+        try {
+          const outcome = await queueRecord(record.value, true);
+          const { approvalId, match, reused } = outcome;
+          results.push({ parcelId, approvalId, status: match?.status || (reused ? 'already_reviewed_or_queued' : 'queued') });
+        } catch {
+          results.push({ parcelId, status: 'retry' });
+        }
+      }
+      return { ok: true, repeated: normalized.length - unique.length, results };
+    },
+
     async match(parcelId) {
       const record = await exactRecord(parcelId);
       const { match } = await check(record);
@@ -241,28 +298,13 @@ export function createHermesParcelProspecting({
         .slice(0, 100).map(item => ({
           approvalId: item.id, parcelId: item.metadata.parcelId, address: item.address, status: item.status,
           leadId: item.metadata.savedLeadId || null,
+          ...(item.metadata.parcelEvidence && { evidence: item.metadata.parcelEvidence }),
         })) };
     },
 
     async requestApproval(parcelId) {
-      const record = await exactRecord(parcelId);
-      return once(`approval:${parcelId}`, async () => {
-        const { match } = await check(record);
-        if (match.status !== 'no_match') return { ok: true, match: publicMatch(match) };
-        const existing = approvals().find(item => ['pending', 'approved'].includes(item.status) && boundApproval(item, record));
-        if (existing) return { ok: true, approvalId: existing.id, approvalStatus: existing.status };
-        const id = randomUUID();
-        const parcelBinding = binding(id, record);
-        if (!parcelBinding) fail(503, 'Lead approval is unavailable.');
-        const created = await createApproval({
-          id, type: approvalType, source: 'hermes-prospecting', leadName: 'County parcel',
-          address: `${record.line1}, ${record.city}, ${countySource?.state || 'CA'} ${record.zip}`,
-          notes: `Review adding ${countySource ? countySource.county : 'LA'} County parcel ${record.parcelId} as a property-only lead. No contact or outreach is requested.`,
-          metadata: { parcelId: record.parcelId, parcelBinding, ...(countySource && { jurisdiction: countySource.jurisdiction }) },
-        });
-        if (created?.approval?.id !== id || created.statePersist?.ok === false) fail(503, 'The lead approval could not be recorded.');
-        return { ok: true, approvalId: id, approvalStatus: 'pending' };
-      });
+      const { reused, ...result } = await queueRecord(await exactRecord(parcelId));
+      return result;
     },
 
     async save(parcelId, approvalId, actor) {

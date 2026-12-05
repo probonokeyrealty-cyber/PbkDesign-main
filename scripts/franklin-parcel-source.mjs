@@ -8,10 +8,12 @@ export const franklinParcelSource = {
   county: 'Franklin',
   state: 'FL',
   label: 'Florida Department of Revenue · Franklin County assessment roll',
+  url: FRANKLIN_PARCELS,
+  batchLimit: 5,
+  normalizeId: (value) => typeof value === 'string' ? value.trim().toUpperCase().replace(/[ -]/g, '') : '',
   validId: (id) => typeof id === 'string' && parcelPattern.test(id),
   async search({ term, parcelId }, query) {
-    const normalized = typeof term === 'string' ? term.trim().toUpperCase().replace(/[ -]/g, '') : '';
-    const id = parcelId || normalized;
+    const id = parcelId || this.normalizeId(term);
     if (!this.validId(id)) {
       throw Object.assign(new Error('Enter a Franklin County state parcel ID beginning with 29.'), { status: 400 });
     }
@@ -27,7 +29,8 @@ export const franklinParcelSource = {
       const recordZip = String(row.PHY_ZIPCD || '').match(/^(\d{5})(?:-?\d{4})?$/)?.[1];
       if (!/^\d/.test(street) || !city || !recordZip) return [];
       const line1 = unit ? `${street} ${unit}` : street;
-      return [{ parcelId: row.PARCEL_ID, line1, city, zip: recordZip, rollYear: row.ASMNT_YR || null }];
+      const rollYear = /^\d{4}$/.test(String(row.ASMNT_YR)) ? Number(row.ASMNT_YR) : null;
+      return [{ parcelId: row.PARCEL_ID, line1, city, zip: recordZip, rollYear }];
     });
     const ambiguous = result.features.length > 1 || Boolean(result.exceededTransferLimit);
     if (ambiguous) {

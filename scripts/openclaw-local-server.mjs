@@ -31,6 +31,7 @@ import { createPhoneDialerRouter, createPhoneDialerRuntime } from './phone-diale
 import { createClaudeProspectingReview, createProspectingBrief, prospectingOrderMessages } from './parcel-prospecting-brief.mjs';
 import { createHermesParcelProspecting } from './hermes-parcel-prospecting.mjs';
 import { franklinParcelSource } from './franklin-parcel-source.mjs';
+import { createFranklinParcelWatch } from './franklin-parcel-watch.mjs';
 import { matchParcelToLeads, normalizeParcelId } from './parcel-dialer.mjs';
 import { applyAgentVersionRollback, buildAgentRegistrySnapshot, buildAgentVersionSnapshot, buildDefaultAgentRegistry, buildStableAgentFleetMeasurement, findAgentsByCapability, invokeRegisteredAgent, mergeAgentRegistryRecords, normalizeAgentRegistryId, normalizeAgentRegistryRecord, validateAgentVersionSnapshot } from './agent-registry.mjs';
 import { buildAgentExecutionEvidence, collectAgentFleetEvidence, isNonOperationalAgentEvidence, isAgentHandlerCompletion } from './agent-fleet-measurement.mjs';
@@ -75659,6 +75660,38 @@ const franklinParcels = createHermesParcelProspecting({
     }
   },
 });
+const franklinParcelWatch = createFranklinParcelWatch({
+  configuredIds: process.env.PBK_FRANKLIN_PARCEL_WATCH_IDS || '',
+  ready: () => Boolean(BRIDGE_API_KEY && runtimeStateBootstrap.ready),
+  load: () => state.franklinParcelWatch,
+  save: async (checkpoint) => {
+    const previous = state.franklinParcelWatch;
+    state.franklinParcelWatch = checkpoint;
+    try {
+      await persistState(state);
+    } catch (error) {
+      state.franklinParcelWatch = previous;
+      throw error;
+    }
+  },
+  importParcels: (ids) => franklinParcels.importParcels(ids),
+});
+
+function startFranklinParcelWatch() {
+  if (!franklinParcelWatch.enabled) return;
+  const run = () => void franklinParcelWatch.run().catch(() => {
+    console.warn('[pbk-prospecting] Franklin County watch checkpoint could not be saved.');
+  });
+  const first = setTimeout(run, 60_000);
+  const interval = setInterval(run, 15 * 60_000);
+  first.unref();
+  interval.unref();
+  server.once('close', () => {
+    clearTimeout(first);
+    clearInterval(interval);
+  });
+}
+
 const hermesParcels = createHermesParcelProspecting({
   ...parcelProspectingDependencies,
   prioritize: async (evidence) => {
@@ -75673,7 +75706,7 @@ const hermesParcels = createHermesParcelProspecting({
 });
 
 async function handleHermesParcelRequest(request, response, { pathname, searchParams }) {
-  if (!/^\/api\/prospecting\/parcels\/(?:search|match|approval|approval-status|save|queue)$/.test(pathname)) return false;
+  if (!/^\/api\/prospecting\/parcels\/(?:search|match|approval|approval-status|save|queue|import)$/.test(pathname)) return false;
   const action = pathname.split('/').at(-1);
   const readOnly = action === 'approval-status' || action === 'queue';
   if (request.method !== (readOnly ? 'GET' : 'POST')) {
@@ -75683,17 +75716,18 @@ async function handleHermesParcelRequest(request, response, { pathname, searchPa
   try {
     const body = readOnly ? {} : await readBody(request);
     const county = readOnly ? searchParams.get('county') : body.county;
-    if ((county != null || action === 'queue') && county !== franklinParcelSource.jurisdiction) {
+    if ((county != null || action === 'queue' || action === 'import') && county !== franklinParcelSource.jurisdiction) {
       json(response, 400, { ok: false, error: 'This county is unavailable for parcel review.' });
       return true;
     }
     const parcels = county ? franklinParcels : hermesParcels;
     response.setHeader('Cache-Control', 'no-store');
-    const result = action === 'queue' ? parcels.reviewQueue()
+    const result = action === 'queue' ? { ...parcels.reviewQueue(), watch: franklinParcelWatch.status() }
       : action === 'approval-status' ? parcels.approvalStatus(searchParams.get('parcelId'), searchParams.get('approvalId'))
       : action === 'search' ? await parcels.discover(body)
       : action === 'match' ? await parcels.match(body.parcelId)
       : action === 'approval' ? await parcels.requestApproval(body.parcelId)
+      : action === 'import' ? await parcels.importParcels(body.parcelIds)
       : await parcels.save(body.parcelId, body.approvalId, request.pbkTeamAuth?.actor || 'PBK operator');
     json(response, result.ok === false ? 409 : 200, result);
   } catch (error) {
@@ -86467,6 +86501,7 @@ server.listen(PORT, HOST, () => {
   startEmotionalLearningAutoImprove();
   startCommandCenterClosedLoopScheduler();
   startAgentRegistryHealthScheduler();
+  startFranklinParcelWatch();
   if (REDIS_ENABLED) {
     getSharedRedisClient()
       .then((client) => {

@@ -32,6 +32,9 @@ import { createClaudeProspectingReview, createProspectingBrief, prospectingOrder
 import { createHermesParcelProspecting } from './hermes-parcel-prospecting.mjs';
 import { franklinParcelSource } from './franklin-parcel-source.mjs';
 import { createFranklinParcelWatch } from './franklin-parcel-watch.mjs';
+import {
+  createFranklinOutcomeTracker, FRANKLIN_OUTCOME_TYPE, franklinSavedLeadKey, matchesOutcomeSignature,
+} from './franklin-parcel-outcomes.mjs';
 import { matchParcelToLeads, normalizeParcelId } from './parcel-dialer.mjs';
 import { applyAgentVersionRollback, buildAgentRegistrySnapshot, buildAgentVersionSnapshot, buildDefaultAgentRegistry, buildStableAgentFleetMeasurement, findAgentsByCapability, invokeRegisteredAgent, mergeAgentRegistryRecords, normalizeAgentRegistryId, normalizeAgentRegistryRecord, validateAgentVersionSnapshot } from './agent-registry.mjs';
 import { buildAgentExecutionEvidence, collectAgentFleetEvidence, isNonOperationalAgentEvidence, isAgentHandlerCompletion } from './agent-fleet-measurement.mjs';
@@ -15797,7 +15800,7 @@ function normalizePgApprovalRecord(row = {}) {
   };
 }
 
-async function loadApprovalRecordsFromPg({ statusFilter = '', leadId = '', limit = 60 } = {}) {
+async function loadApprovalRecordsFromPg({ statusFilter = '', leadId = '', type = '', limit = 60 } = {}) {
   const normalizedStatus = String(statusFilter || '').trim().toLowerCase();
   const params = [Math.max(1, Math.min(200, Number(limit) || 60))];
   const where = ["COALESCE(workspace_id, 'pbk') = 'pbk'"];
@@ -15808,6 +15811,10 @@ async function loadApprovalRecordsFromPg({ statusFilter = '', leadId = '', limit
   if (leadId) {
     params.push(leadId);
     where.push(`lead_id = $${params.length}`);
+  }
+  if (type) {
+    params.push(type);
+    where.push(`type = $${params.length}`);
   }
   const result = await queryPgRows(
     `SELECT
@@ -75651,13 +75658,54 @@ const franklinParcels = createHermesParcelProspecting({
   countySource: franklinParcelSource,
   recordSavedLead: async (approval, leadId) => {
     const before = approval.metadata;
-    approval.metadata = { ...before, savedLeadId: leadId };
+    const anchor = { approvalId: approval.id, parcelId: before.parcelId, leadId };
+    const savedLeadBinding = parcelProspectingDependencies.sign(franklinSavedLeadKey(anchor));
+    if (before.savedLeadId === leadId && before.savedLeadBinding === savedLeadBinding) return;
+    approval.metadata = { ...before, savedLeadId: leadId, savedLeadBinding };
     try {
+      if (getPgPool()) {
+        const durable = await persistApprovalRecordToPg(approval);
+        if (!durable.ok || !durable.rows.length) throw new Error('Could not persist Franklin parcel provenance.');
+      }
       await persistState(state);
     } catch (error) {
       approval.metadata = before;
       throw error;
     }
+  },
+});
+
+const franklinOutcomes = createFranklinOutcomeTracker({
+  sign: parcelProspectingDependencies.sign,
+  createApproval: parcelProspectingDependencies.createApproval,
+  loadParcel: async (approvalId) => {
+    let approval = state.approvals.find(item => item.id === approvalId);
+    if (getPgPool()) {
+      const durable = await queryPgRows("SELECT * FROM public.approvals WHERE id = $1 AND workspace_id = 'pbk'", [approvalId]);
+      if (!durable.ok) throw new Error('Could not read Franklin parcel provenance.');
+      if (durable.rows.length) {
+        const persisted = normalizePgApprovalRecord(durable.rows[0]);
+        // Older parcel saves persisted the link in the bridge snapshot only.
+        if (persisted.metadata?.savedLeadId || !approval || persisted.status !== 'approved') approval = persisted;
+      }
+    }
+    if (approval?.type !== 'prospecting-lead' || approval.source !== 'hermes-prospecting' || approval.status !== 'approved') return null;
+    const { jurisdiction, parcelId, savedLeadId: leadId, savedLeadBinding } = approval.metadata || {};
+    if (jurisdiction !== franklinParcelSource.jurisdiction || !franklinParcelSource.validId(parcelId) ||
+        typeof leadId !== 'string' || !leadId || !approval.metadata.parcelBinding) return null;
+    const anchor = { approvalId, parcelId, leadId };
+    if (!matchesOutcomeSignature(savedLeadBinding, parcelProspectingDependencies.sign(franklinSavedLeadKey(anchor)))) {
+      if (savedLeadBinding) return null;
+      const { match } = await franklinParcels.match(parcelId);
+      if (match.status !== 'matched' || match.leadId !== leadId) return null;
+    }
+    return { ...anchor, address: approval.address };
+  },
+  loadApprovals: async (leadId) => {
+    if (!getPgPool()) return state.approvals.filter(item => item.leadId === leadId && item.type === FRANKLIN_OUTCOME_TYPE);
+    const result = await loadApprovalRecordsFromPg({ leadId, type: FRANKLIN_OUTCOME_TYPE, limit: 200 });
+    if (!result.ok) throw new Error('Could not read Franklin outcome reviews.');
+    return result.rows;
   },
 });
 const franklinParcelWatch = createFranklinParcelWatch({
@@ -75706,8 +75754,20 @@ const hermesParcels = createHermesParcelProspecting({
 });
 
 async function handleHermesParcelRequest(request, response, { pathname, searchParams }) {
-  if (!/^\/api\/prospecting\/parcels\/(?:search|match|approval|approval-status|save|queue|import)$/.test(pathname)) return false;
+  if (!/^\/api\/prospecting\/parcels\/(?:search|match|approval|approval-status|save|queue|import|outcomes)$/.test(pathname)) return false;
   const action = pathname.split('/').at(-1);
+  if (action === 'outcomes') {
+    response.setHeader('Cache-Control', 'no-store');
+    try {
+      const id = searchParams.get('approvalId');
+      if (request.method === 'GET') json(response, 200, await franklinOutcomes.read(id));
+      else if (request.method === 'POST') json(response, 200, await franklinOutcomes.request(id, await readBody(request)));
+      else json(response, 405, { ok: false, error: 'Method not allowed.' });
+    } catch (error) {
+      json(response, error.status || 503, { ok: false, error: error.status ? error.message : 'Franklin outcome tracking is unavailable.' });
+    }
+    return true;
+  }
   const readOnly = action === 'approval-status' || action === 'queue';
   if (request.method !== (readOnly ? 'GET' : 'POST')) {
     json(response, 405, { ok: false, error: 'Method not allowed.' });

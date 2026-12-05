@@ -319,7 +319,7 @@ export function createHermesParcelProspecting({
         const result = match.status === 'matched' && !String(match.lead.eventId || '').startsWith('parcel-dialer:')
           ? { ok: true, ...publicMatch(match), created: false }
           : await saveLead(feature, durable, actor);
-        if (result.ok && result.leadId && recordSavedLead && current.metadata.savedLeadId !== result.leadId) {
+        if (result.ok && result.leadId && recordSavedLead) {
           await recordSavedLead(current, result.leadId);
         }
         return result;

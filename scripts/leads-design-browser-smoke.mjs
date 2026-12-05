@@ -109,6 +109,9 @@ async function verify(browserType, viewport, device = {}) {
       const method = request.method();
       const path = url.pathname;
       if (url.origin !== origin) return route.abort();
+      if (path === '/api/property-data/address-suggestions' && method === 'POST') {
+        return route.fulfill({ json: { status: 'not_configured', suggestions: [] } });
+      }
       const leadPath = path.match(/^\/api\/leads\/([^/]+)(?:\/full)?$/);
       if (path === '/api/property-data/attom-preview' && method === 'POST') {
         const address = request.postDataJSON();
@@ -375,7 +378,7 @@ async function verify(browserType, viewport, device = {}) {
     const openAnalyzer = page.getByRole('button', { name: 'Open Analyzer', exact: true });
     const backToLead = page.getByRole('link', { name: 'Back to lead', exact: true });
     const analyzerRecord = page.getByText('ATTOM public records · Saved record', { exact: true });
-    const compAddress = page.getByRole('textbox', { name: 'Comp A address', exact: true });
+    const compAddress = page.getByRole('combobox', { name: 'Comp A address', exact: true });
     phase = 'north-analyzer';
     note('transition-start', '/deal/fixture-north');
     await openAnalyzer.click();

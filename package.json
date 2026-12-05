@@ -206,6 +206,8 @@
     "test:approval-unison": "node ./scripts/approval-unison-smoke.mjs && npm run test:approval-decision-concurrency",
     "test:approval-live-unison-proof": "node ./scripts/approval-live-unison-proof-smoke.mjs",
     "test:lead-controls-safety": "node ./scripts/lead-controls-safety-smoke.mjs",
+    "test:address-search": "node --test ./scripts/address-suggestions.node-test.mjs ./scripts/address-search-coverage.node-test.mjs ./scripts/address-search-form-coverage.node-test.mjs ./scripts/address-search-preview.node-test.mjs",
+    "test:address-search-browser": "node --test ./scripts/address-search-browser.node-test.mjs ./scripts/legacy-address-search.node-test.mjs",
     "test:command-battlefield-ranking": "node ./scripts/command-battlefield-ranking-smoke.mjs",
     "test:command-widgets-bridge": "node ./scripts/command-widgets-bridge-smoke.mjs",
     "test:founder-work-queue-bridge": "node ./scripts/founder-work-queue-bridge-smoke.mjs",

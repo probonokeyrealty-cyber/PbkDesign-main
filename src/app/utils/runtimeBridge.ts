@@ -2131,12 +2131,13 @@ export function fetchAddressSuggestions(input: {
   query?: string;
   placeId?: string;
   sessionToken: string;
-}) {
+}, signal?: AbortSignal) {
   return bridgeRequest<AddressSuggestionResult>({
     method: 'POST',
     path: '/api/property-data/address-suggestions',
     body: input,
     keepalive: false,
+    signal,
   });
 }
 export type RecentSalesResult = {

@@ -25,10 +25,18 @@ async function verify(browser, config, label) {
   const staleLookup = Promise.withResolvers();
   try {
     page.setDefaultTimeout(15_000);
+    const savedLead = structuredClone(lead);
+    const enrichments = [];
+    const canonicalReloads = [];
     const lookups = [];
     const writes = [];
     const mediaRequests = [];
     const errors = [];
+    await page.addInitScript(() => {
+      const config = { endpoint: location.origin, apiKey: 'local-fixture' };
+      window.PBK = { openclaw: { getConfig: () => config } };
+      localStorage.setItem('pbk:local:openclaw-config', JSON.stringify(config));
+    });
     page.on('pageerror', (error) => errors.push(error.message));
     await page.routeWebSocket('**/*', (socket) => socket.close());
     await page.route('**/*', async (route) => {
@@ -43,6 +51,25 @@ async function verify(browser, config, label) {
         return route.continue();
       }
       const send = (json) => route.fulfill({ json });
+      if (path === '/api/property-data/address-suggestions' && req.method() === 'POST') {
+        return send({ status: 'not_configured', suggestions: [] });
+      }
+      if (path === '/api/property-data/enrich' && req.method() === 'POST') {
+        const payload = req.postDataJSON();
+        assert.deepEqual(payload, {
+          address: '24 Sample Oak Lane, Example City, CA 90210',
+          leadId: lead.id, expectedPropertyAddress: address, radiusMiles: 1,
+        });
+        enrichments.push(payload);
+        savedLead.deal = { propertyRecordSnapshot: {
+          source: 'attom', address: payload.address,
+          retrievedAt: '2026-11-25T12:00:00Z', facts: profile,
+        } };
+        return send({ ok: true, saved: true, leadId: lead.id, patch: {},
+          records: { status: 'matched', profile: { ...profile, livingSqft: 9999 } },
+          sales: { status: 'not_found' }, listing: { cache: { hit: false } },
+        });
+      }
       if (path === '/api/property-data/attom-preview' && req.method() === 'POST') {
         const payload = req.postDataJSON();
         lookups.push(payload);
@@ -50,7 +77,7 @@ async function verify(browser, config, label) {
           const first = lookups.filter((lookup) => lookup.street === nextAddress.street).length === 1;
           return send(first ? { ok: true, status: 'timed_out' } : { ok: true, status: 'matched', profile: nextProfile });
         }
-        if (lookups.length === 3) {
+        if (lookups.length === 2) {
           await staleLookup.promise;
           return send({ ok: true, status: 'matched', profile });
         }
@@ -64,7 +91,8 @@ async function verify(browser, config, label) {
       if (path === '/api/auth/team/status') return send({ ok: true, configured: false, authRequired: false });
       if (path === '/api/leads') return send({ ok: true, leads: [lead] });
       if (path === '/api/leads/' + lead.id + '/full' || path === '/api/leads/' + lead.id) {
-        return send({ ok: true, lead });
+        if (path.endsWith('/full') && enrichments.length) canonicalReloads.push(path);
+        return send({ ok: true, lead: savedLead });
       }
       if (path === '/state') return send({ leadImports: [lead] });
       return send({ ok: true, items: [] });
@@ -79,30 +107,37 @@ async function verify(browser, config, label) {
     await overview.press('ArrowRight');
     await expect(record).toBeFocused();
     await record.press('Enter');
-    await workspace.getByRole('button', { name: 'Look up property' }).click();
+    await workspace.getByRole('tabpanel').getByRole('button', { name: 'Refresh property intelligence', exact: true }).click();
     await expect(workspace.getByText('Exact address match')).toBeVisible();
     await expect(workspace.getByText('Only in record', { exact: true }).first()).toBeVisible();
     await expect(workspace.getByText('Address sent', { exact: true })).toBeVisible();
+    const comparison = workspace.getByRole('tabpanel').locator('.pbk-attom-rows');
     const differences = workspace.getByRole('button', { name: /^Differences only/ });
     await differences.click();
     await expect(differences).toHaveAttribute('aria-pressed', 'true');
-    await expect(workspace.getByText('1,850 sq ft', { exact: true })).toBeVisible();
-    await expect(workspace.getByText('5,200 sq ft', { exact: true })).toHaveCount(0);
+    await expect(comparison.getByText('1,850 sq ft', { exact: true })).toBeVisible();
+    await expect(workspace.getByText('9,999 sq ft', { exact: true })).toHaveCount(0);
+    await expect(comparison.getByText('5,200 sq ft', { exact: true })).toHaveCount(0);
     await workspace.getByRole('button', { name: /^All fields/ }).click();
-    await expect(workspace.getByText('5,200 sq ft', { exact: true })).toBeVisible();
+    await expect(comparison.getByText('5,200 sq ft', { exact: true })).toBeVisible();
     if (process.env.PBK_PROPERTY_QA_SHOTS) {
       await workspace.getByRole('tabpanel').scrollIntoViewIfNeeded();
       await page.screenshot({ scale: 'css', path: '.pbk-local/property-record-' + label + '.png' });
     }
     await workspace.getByRole('tab', { name: 'Photos' }).click();
     const photos = workspace.getByRole('tabpanel');
-    await expect(photos.getByText('No saved Apify photos for this address.')).toBeVisible();
-    await expect(photos.getByRole('button', { name: 'Refresh Apify photos' })).toBeEnabled();
+    await expect(photos.getByRole('status')).toHaveText('No photos loaded.');
+    await expect(photos.getByRole('button', { name: 'Refresh property intelligence', exact: true })).toBeEnabled();
     await expect(photos.getByRole('img')).toHaveCount(0);
     await expect(photos.getByText('Exact address match')).toHaveCount(0);
     await record.click();
     await expect(workspace.getByText('Exact address match')).toBeVisible();
-    assert.deepEqual(lookups, [address]);
+    assert.deepEqual(enrichments, [{
+      address: '24 Sample Oak Lane, Example City, CA 90210',
+      leadId: lead.id, expectedPropertyAddress: address, radiusMiles: 1,
+    }]);
+    assert.deepEqual(canonicalReloads, ['/api/leads/' + lead.id + '/full']);
+    assert.deepEqual(lookups, [], 'Saved property refresh must not call draft preview');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
     await page.goto(origin + '/leads');
@@ -121,7 +156,8 @@ async function verify(browser, config, label) {
     const sqft = form.getByLabel('Sq ft', { exact: true });
     const beds = form.getByLabel('Beds', { exact: true });
     await sqft.fill('1600');
-    const readInputs = () => form.locator('input, select, textarea').evaluateAll((fields) => fields.map((field) => field.value));
+    const readInputs = () => form.locator('input, select, textarea').evaluateAll((fields) =>
+      fields.filter((field) => !field.closest('.pbk-attom-preview')).map((field) => field.value));
     const before = await readInputs();
     await lookup.click();
     await expect(preview.getByText('Exact address match')).toBeVisible();
@@ -130,13 +166,13 @@ async function verify(browser, config, label) {
     await expect(beds).toHaveValue('');
     await sqft.fill('1700');
     await expect(preview.getByText('1,700 sq ft', { exact: true }).last()).toBeVisible();
-    await expect(preview.getByText('1,850 sq ft', { exact: true })).toBeVisible();
+    await expect(preview.locator('.pbk-attom-rows').getByText('1,850 sq ft', { exact: true })).toBeVisible();
     if (process.env.PBK_PROPERTY_QA_SHOTS) {
       await preview.scrollIntoViewIfNeeded();
       await page.screenshot({ scale: 'css', path: '.pbk-local/create-lead-preview-' + label + '.png' });
     }
     await preview.getByRole('button', { name: 'Run lookup again' }).click();
-    await expect.poll(() => lookups.length).toBe(3);
+    await expect.poll(() => lookups.length).toBe(2);
     await expect(preview.getByRole('status')).toHaveText('Looking up property...');
     await form.getByLabel('Property address').fill(nextAddress.street);
     await expect(preview.getByText('Exact address match')).toHaveCount(0);
@@ -159,7 +195,8 @@ async function verify(browser, config, label) {
     assert.ok(await form.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
     await form.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(form).toBeHidden();
-    assert.deepEqual(lookups, [address, address, address, nextAddress, nextAddress]);
+    assert.deepEqual(lookups, [address, address, nextAddress, nextAddress]);
+    assert.equal(enrichments.length, 1, 'Draft previews must not enrich a saved lead');
     assert.deepEqual(writes, []);
     assert.deepEqual(mediaRequests, []);
     assert.deepEqual(errors, []);

@@ -25155,6 +25155,7 @@ Authority close: "What matters most to your seller: number, timeline, or certain
     const modal = modals[modals.length - 1];
     if (!modal) return false;
     const utilityModalId = modal.dataset.utilityModalId;
+    modal.dispatchEvent(new CustomEvent('pbk:form-close'));
     document.querySelectorAll(`[data-utility-modal-id="${utilityModalId}"]`).forEach((node) => node.remove());
     return true;
   }
@@ -25174,6 +25175,7 @@ Authority close: "What matters most to your seller: number, timeline, or certain
     backdrop.className = 'modal-backdrop open';
     const modal = document.createElement('div');
     modal.className = 'modal open pbk-form-modal';
+    modal.dataset.pbkAddressSearch = 'true';
     const renderField = (field) => {
       if (field.type === 'section') {
         return `<div class="pbk-form-section"><span>${escapeHtml(field.kicker || 'Section')}</span>${escapeHtml(field.label || '')}</div>`;
@@ -25264,6 +25266,7 @@ Authority close: "What matters most to your seller: number, timeline, or certain
       return validation;
     };
     const close = () => {
+      modal.dispatchEvent(new CustomEvent('pbk:form-close'));
       modal.remove();
       backdrop.remove();
     };
@@ -25280,6 +25283,7 @@ Authority close: "What matters most to your seller: number, timeline, or certain
       validateModalForm({ quiet: true });
     });
     modal.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         close();
@@ -25299,6 +25303,7 @@ Authority close: "What matters most to your seller: number, timeline, or certain
       }
       setFormError('');
       submit.disabled = true;
+      modal.dispatchEvent(new CustomEvent('pbk:form-pending', { detail: true }));
       try {
         const result = onSubmit ? await onSubmit(values, { modal, close }) : null;
         if (result !== false) close();
@@ -25306,9 +25311,11 @@ Authority close: "What matters most to your seller: number, timeline, or certain
         toast({ type: 'error', title: `${title} failed`, desc: error?.message || 'PBK could not complete that action.' });
       } finally {
         submit.disabled = false;
+        modal.dispatchEvent(new CustomEvent('pbk:form-pending', { detail: false }));
       }
     });
     document.body.append(backdrop, modal);
+    modal.dispatchEvent(new CustomEvent('pbk:form-open', { bubbles: true }));
     setTimeout(() => modal.querySelector('[data-field-name]')?.focus(), 40);
     return modal;
   }
@@ -36844,5 +36851,6 @@ Authority close: "What matters most to your seller: number, timeline, or certain
     }
   }
 </style>
+<script type="module" src="/src/app/legacy/addressSearch.tsx"></script>
 </body>
 </html>

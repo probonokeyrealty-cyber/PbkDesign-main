@@ -33,6 +33,9 @@ try {
       const send = json => route.fulfill({ json });
       if (path === '/api/auth/team/status') return send({ ok: true, configured: false, authRequired: false });
       if (path === '/api/state/stream/session') return send({ ok: false });
+      if (path === '/api/property-data/address-suggestions' && req.method() === 'POST') {
+        return send({ status: 'not_configured', suggestions: [] });
+      }
       if (path === '/api/leads' && req.method() === 'POST') {
         const body = req.postDataJSON();
         assert.ok(!body.seller?.phone && !body.seller?.email, 'No contact details are required for a manual record');

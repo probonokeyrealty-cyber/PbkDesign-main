@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import { chromium, webkit, devices, expect } from '@playwright/test';
 import { preview } from 'vite';
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { projectAttomMcpSection } from '../src/app/utils/attomMcpSections.mjs';
 import { addDecisionScenario, normalizeDecisionScenario } from '../src/app/utils/investorDecisionBrief.mjs';
 process.env.PBK_DEV_BRIDGE_URL = 'http://127.0.0.1:1';
-const server = await preview({ build: { outDir: 'dist' }, preview: { host: '127.0.0.1', port: 0 } });
+const buildDir = process.env.PBK_ADDRESS_SEARCH_BUILD_DIR || 'dist';
+const artifactDir = process.env.PBK_ADDRESS_SEARCH_QA_DIR || 'output';
+const server = await preview({ build: { outDir: buildDir }, preview: { host: '127.0.0.1', port: 0 } });
 const origin = 'http://127.0.0.1:' + server.httpServer.address().port;
 const structuredAddress = { street: '24 Sample Oak Lane', city: 'Example City', state: 'CA', zip: '90210' };
 const address = '24 Sample Oak Lane, Example City, CA 90210';
@@ -74,6 +77,9 @@ async function verify(engine, config, label) {
     await page.route('**/*', async route => {
       const request = route.request(), url = new URL(request.url()), path = url.pathname;
       const bridgePath = url.searchParams.get('path') || path;
+      if (url.origin === origin && bridgePath === '/api/property-data/address-suggestions' && request.method() === 'POST') {
+        return route.fulfill({ json: { status: 'not_configured', suggestions: [] } });
+      }
       const propertyLookup = /^\/api\/(?:v1\/)?property-data(?:\/|$)/.test(bridgePath) || /(^|\.)attom(?:data)?\.com$/i.test(url.hostname);
       if (propertyLookup && (url.origin !== origin || path !== '/api/property-data/enrich')) {
         providerReads.push({ path: bridgePath, method: request.method() });
@@ -82,7 +88,7 @@ async function verify(engine, config, label) {
       if (url.href === sale.photoEvidence.photoUrls[0]) return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800"><rect width="1200" height="800" fill="#253848"/></svg>' });
       if (photos.includes(url.href) || url.href === otherPhoto) return url.href.includes('broken') ? route.abort() : route.fulfill({ contentType: 'image/svg+xml', body: `<svg xmlns="http://www.w3.org/2000/svg" width="${url.href.includes('front') ? 120 : 800}" height="480"><rect width="800" height="480" fill="#253848"/></svg>` });
       if (url.origin !== origin) return route.abort();
-      if (request.isNavigationRequest() && (path.startsWith('/leads/') || path === '/ava-chat')) return route.fulfill({ contentType: 'text/html', body: readFileSync('dist/index.shell.html', 'utf8') });
+      if (request.isNavigationRequest() && (path.startsWith('/leads/') || path === '/ava-chat')) return route.fulfill({ contentType: 'text/html', body: readFileSync(resolve(buildDir, 'index.shell.html'), 'utf8') });
       if (!/^\/(api\/|state$|status$|events$|invoke$|health$|metrics$|\.netlify\/functions\/)/.test(path)) return route.continue();
       const send = json => route.fulfill({ json });
       if (path === '/api/state/stream/session') return send({ ok: false });
@@ -189,7 +195,7 @@ async function verify(engine, config, label) {
     assert.deepEqual(providerReads, [], 'Evidence brief uses saved evidence only');
     await tab('Overview');
     await noOverflow();
-    await brief.screenshot({ path: `output/property-evidence-brief-${label}.png` });
+    await brief.screenshot({ path: resolve(artifactDir, `property-evidence-brief-${label}.png`) });
     await expect(overview.getByRole('img', { name: 'Listing photo 1', exact: true })).toBeVisible();
     await overview.getByRole('img', { name: 'Listing photo 1', exact: true }).scrollIntoViewIfNeeded();
     await expect(overview.getByText('Low-resolution source preview. Open the listing for more detail.', { exact: true })).toBeVisible();
@@ -240,11 +246,11 @@ async function verify(engine, config, label) {
     await expect(datasets.getByText('$375,000',{exact:true})).toBeVisible();
     await noOverflow();
     await datasets.scrollIntoViewIfNeeded();
-    await page.screenshot({path:`output/property-datasets-${label}.png`,fullPage:false});
+    await page.screenshot({path:resolve(artifactDir, `property-datasets-${label}.png`),fullPage:false});
     await datasetSearch.fill('');
     await noOverflow();
     await recordPanel.locator('.pbk-record-masthead').scrollIntoViewIfNeeded();
-    await page.screenshot({path:`output/property-record-${label}.png`,fullPage:false});
+    await page.screenshot({path:resolve(artifactDir, `property-record-${label}.png`),fullPage:false});
     await noOverflow(); await tab('Photos'); await noOverflow(); await tab('Comps');
     await expect(workspace.locator('td[data-label="Price"]').filter({hasText:/^\$400,000$/})).toBeVisible();
     await workspace.getByRole('combobox', { name: 'Radius' }).selectOption('2');
@@ -252,10 +258,10 @@ async function verify(engine, config, label) {
     await noOverflow();
     await workspace.getByRole('button', { name: 'Edit lead', exact: true }).click();
     const edit = page.getByRole('dialog', { name: 'Edit complete seller profile' });
-    await edit.getByRole('textbox', { name: 'Property address', exact: true }).fill('99 Unsubmitted Edit Street');
+    await edit.getByRole('combobox', { name: 'Property address', exact: true }).fill('99 Unsubmitted Edit Street');
     await page.waitForTimeout(1000); // Cross the previous lookup debounce.
     await edit.getByRole('button', { name: 'Cancel', exact: true }).click();
-    assert.deepEqual(providerReads, [], 'Tabs, radius, sort and address edits must not read providers');
+    assert.deepEqual(providerReads, [], 'Tabs, radius, sort and address edits must not read property facts');
     assert.deepEqual(mutations, [], 'Passive browsing and cancelled edits must not persist');
     await expect(refreshResult).toHaveCount(0);
     let fullReadCount = canonicalReads.length;
@@ -290,7 +296,7 @@ async function verify(engine, config, label) {
       const tops=await comparison.locator('article dl').evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().top));
       assert.ok(Math.max(...tops)-Math.min(...tops)<2,'Comparison metrics align across cards with and without photos');
     }
-    await comparison.screenshot({path:`output/comp-comparison-${label}.png`});
+    await comparison.screenshot({path:resolve(artifactDir, `comp-comparison-${label}.png`)});
     for (const candidate of alternateSales.slice(0,2)) await workspace.getByRole('checkbox',{name:'Select comp '+candidate.address}).uncheck();
     await noOverflow();
     await workspace.getByRole('button', { name: 'Save selected comps', exact: true }).click();
@@ -330,7 +336,7 @@ async function verify(engine, config, label) {
       hero.style.scrollMarginTop = '116px';
       hero.scrollIntoView({ block: 'start' });
     });
-    await page.screenshot({ path: `output/lead-investor-${label}.png` });
+    await page.screenshot({ path: resolve(artifactDir, `lead-investor-${label}.png`) });
     await strategy.selectOption('owner-financing');
     for (const [name, amount] of [
       ['Purchase price', '150000'],
@@ -399,7 +405,7 @@ async function verify(engine, config, label) {
       element.style.scrollMarginTop = '116px';
       element.scrollIntoView({ block: 'start' });
     });
-    await page.screenshot({ path: `output/lead-decision-brief-${label}.png` });
+    await page.screenshot({ path: resolve(artifactDir, `lead-decision-brief-${label}.png`) });
     await tab('Comps');
     mode = 'failure';
     const beforeFailure = structuredClone(fixture);
@@ -421,7 +427,7 @@ async function verify(engine, config, label) {
     await expect(gaps).toContainText('Listing photos · No matching photos returned from the listing cache.');
     await expect(refreshResult.getByRole('list', { name: 'Updated' })).toHaveCount(0);
     await noOverflow();
-    await refreshResult.screenshot({ path: `output/property-refresh-${label}.png` });
+    await refreshResult.screenshot({ path: resolve(artifactDir, `property-refresh-${label}.png`) });
     await assertSaved();
     assert.deepEqual(fixture, beforeFailure, 'Partial failure retains snapshots, timestamps and reviewed comps');
     fixture.deal.propertyRecordSnapshot.facts.taxAmount = 2600;

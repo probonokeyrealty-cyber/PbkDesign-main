@@ -135,7 +135,7 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await comps.getByRole('link', { name: 'Open analyzer', exact: true }).click();
     await expect(page.getByRole('spinbutton', { name: 'Comp A sold price', exact: true })).toHaveValue('400000');
-    await expect(page.getByRole('textbox', { name: 'Comp A address', exact: true })).toHaveValue('86 Sample Cedar Drive, Example City, CA 90210');
+    await expect(page.getByRole('combobox', { name: 'Comp A address', exact: true })).toHaveValue('86 Sample Cedar Drive, Example City, CA 90210');
     await page.getByRole('spinbutton', { name: 'Bedrooms' }).fill('8');
     await page.getByRole('button', { name: 'Save Deal', exact: true }).first().click();
     await expect.poll(() => currentLead.property.beds).toBe(8);
@@ -168,7 +168,7 @@ try {
     currentLead.property.address = '789 Different Property Road';
     await page.goto(origin + '/deal/' + lead.id);
     await expect(page.getByRole('spinbutton', { name: 'Comp A sold price', exact: true })).toHaveValue('');
-    await expect(page.getByRole('textbox', { name: 'Comp A address', exact: true })).toHaveValue('');
+    await expect(page.getByRole('combobox', { name: 'Comp A address', exact: true })).toHaveValue('');
     // An old lead fetch must not overwrite the next seller after client-side navigation.
     pendingLead = Promise.withResolvers(); leadStarted = Promise.withResolvers();
     await page.goto(origin + '/deal/' + lead.id, { waitUntil: 'domcontentloaded' });

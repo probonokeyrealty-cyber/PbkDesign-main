@@ -12,6 +12,7 @@ import { readStoredNextStep } from '../utils/leadTriage';
 import '../../styles/fleet-context.css';
 import '../../styles/faster-triage.css';
 import { PbkDataSource } from '../../components/pbk/index';
+import { AddressSearchField } from '../components/AddressSearchField';
 import { AvaLeadReviewCard } from '../components/leads/AvaLeadReviewCard';
 import { LeadEvidenceConfirmation } from '../components/leads/LeadEvidenceConfirmation';
 import { AvaAppointmentSetter } from '../components/leads/AvaAppointmentSetter';
@@ -1067,11 +1068,35 @@ export function LeadPortal() {
                 value={draft.relationship}
                 onChange={(value) => updateDraft('relationship', value)}
               />
-              <PortalField
-                label="Property address"
-                value={draft.address}
-                onChange={(value) => updateDraft('address', value)}
-              />
+              <label>
+                <span>Property address</span>
+                <AddressSearchField
+                  key={leadId}
+                  aria-label="Property address"
+                  value={draft.address}
+                  disabled={pendingAction === 'save'}
+                  onChange={(value) =>
+                    setDraft((current) =>
+                      current && draftLeadId === currentLeadIdRef.current
+                        ? { ...current, address: value }
+                        : current
+                    )
+                  }
+                  onSelect={(address) =>
+                    setDraft((current) =>
+                      current && draftLeadId === currentLeadIdRef.current
+                        ? {
+                            ...current,
+                            address: address.street,
+                            city: address.city,
+                            state: address.state,
+                            zip: address.zip,
+                          }
+                        : current
+                    )
+                  }
+                />
+              </label>
               <PortalField
                 label="City"
                 value={draft.city}

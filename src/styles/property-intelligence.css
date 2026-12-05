@@ -166,6 +166,30 @@ button.pbk-comp-photo span { position: absolute; bottom: 0; left: 0; right: 0; p
   display: flex;
   gap: 6px;
 }
+.pbk-address-input-row > .pbk-address-search {
+  flex: 1;
+  min-width: 0;
+}
+.pbk-address-search-input {
+  position: relative;
+  min-width: 0;
+}
+.pbk-address-search-input > input {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.pbk-address-search-input > input[aria-busy='true'] {
+  padding-right: 34px;
+}
+.pbk-address-search-spinner {
+  position: absolute;
+  pointer-events: none;
+  right: 10px;
+  top: 50%;
+  margin-top: -8px;
+  color: var(--text-secondary, #94a3b8);
+}
 .pbk-address-input-row input {
   flex: 1;
   min-width: 0;
@@ -179,11 +203,13 @@ button.pbk-comp-photo span { position: absolute; bottom: 0; left: 0; right: 0; p
   font-size: 14px;
 }
 .pbk-address-suggestions {
-  z-index: 60;
+  z-index: 1300;
   width: var(--radix-popover-trigger-width);
   max-width: calc(100vw - 24px);
   max-height: min(360px, var(--radix-popover-content-available-height));
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: var(--bg-panel, #111827);
   color: var(--text-primary, #e2e8f0);
   border: 1px solid var(--sky-dim, #38bdf8);
@@ -194,6 +220,8 @@ button.pbk-comp-photo span { position: absolute; bottom: 0; left: 0; right: 0; p
   margin: 0;
   padding: 4px;
   list-style: none;
+  min-height: 0;
+  overflow: auto;
 }
 .pbk-address-suggestions button {
   display: block;
@@ -212,6 +240,7 @@ button.pbk-comp-photo span { position: absolute; bottom: 0; left: 0; right: 0; p
   background: var(--bg-hover, #1e293b);
 }
 .pbk-places-attribution {
+  flex-shrink: 0;
   color: var(--text-primary, #e2e8f0);
   padding: 8px 14px;
   font: 400 12px/1.5 sans-serif;

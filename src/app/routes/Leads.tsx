@@ -32,6 +32,7 @@ import {
 } from 'lucide-react';
 import { PbkDataSource } from '../../components/pbk/index';
 import { CompactPager, getPageSlice, OPERATOR_LIST_PAGE_SIZE } from '../components/CompactPager';
+import { AddressSearchField } from '../components/AddressSearchField';
 import { AttomPropertyPreview } from '../components/leads/AttomPropertyPreview';
 import { LeadQuickPreview } from '../components/leads/LeadQuickPreview';
 import { useRuntimeSnapshot } from '../hooks/useRuntimeSnapshot';
@@ -3063,15 +3064,23 @@ function LeadsWorkspace({ readOnly }: { readOnly: boolean }) {
                   <div className="pbk-new-lead-property-layout">
                     <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                       <Field label="Property address" className="col-span-full">
-                        <input
+                        <AddressSearchField
                           className={inputClass}
+                          aria-label="Property address"
                           value={newLeadForm.propertyAddress}
                           placeholder="Property street address"
-                          onChange={(event) =>
-                            setNewLeadForm({
-                              ...newLeadForm,
-                              propertyAddress: event.target.value,
-                            })
+                          disabled={isLeadActionBusy}
+                          onChange={(value) =>
+                            setNewLeadForm((current) => ({ ...current, propertyAddress: value }))
+                          }
+                          onSelect={(address) =>
+                            setNewLeadForm((current) => ({
+                              ...current,
+                              propertyAddress: address.street,
+                              city: address.city,
+                              state: address.state,
+                              zip: address.zip,
+                            }))
                           }
                         />
                       </Field>
@@ -3433,10 +3442,15 @@ function LeadsWorkspace({ readOnly }: { readOnly: boolean }) {
                   />
                 </Field>
                 <Field label="Property address">
-                  <input
+                  <AddressSearchField
                     className={inputClass}
+                    aria-label="Property address"
+                    key={selectedLeadId}
                     value={editForm.address}
-                    onChange={(event) => setEditForm({ ...editForm, address: event.target.value })}
+                    disabled={isLeadActionBusy}
+                    onChange={(value) =>
+                      setEditForm((current) => (current ? { ...current, address: value } : current))
+                    }
                   />
                 </Field>
                 <Field label="Property type">

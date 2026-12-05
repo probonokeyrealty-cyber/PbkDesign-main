@@ -6,7 +6,7 @@ import {
 
 const sources = [
   { source: 'franklin-assessment', label: franklinParcelSource.label, tracksOutcomes: true },
-  { source: 'los-angeles-assessment', label: LOS_ANGELES_PARCEL_SOURCE, tracksOutcomes: false },
+  { source: 'los-angeles-assessment', label: LOS_ANGELES_PARCEL_SOURCE, tracksOutcomes: true },
 ];
 const testPrefix = /^(?:qa|test|fixture|synthetic|sandbox|demo)(?:[-_: .#]|$)/i;
 
@@ -18,18 +18,18 @@ export function isProspectingTestRecord(record) {
   ));
 }
 
-function verifiedReview(row, sign) {
-  if (row.type !== 'prospecting-lead' || row.source !== 'hermes-prospecting') return null;
+export function verifiedProspectingReview(row, sign) {
+  if (row?.type !== 'prospecting-lead' || row.source !== 'hermes-prospecting') return null;
   const { parcelId, jurisdiction, parcelBinding } = row.metadata || {};
   const [, line1, city, state, zip] = /^(.+), ([^,]+), (FL|CA) (\d{5})$/.exec(row.address || '') || [];
   const source = jurisdiction === franklinParcelSource.jurisdiction && state === 'FL' && franklinParcelSource.validId(parcelId)
     ? sources[0].source
     : jurisdiction == null && state === 'CA' && /^\d{10}$/.test(parcelId) ? sources[1].source : null;
-  if (!source || /^2999S99W9{8,}/.test(parcelId) ||
+  if (!source ||
       !matchesOutcomeSignature(parcelBinding, sign(prospectingParcelBindingInput(row.id, { parcelId, line1, city, zip }, jurisdiction)))) {
     return null;
   }
-  return { source, parcelId, approval: row };
+  return { source, parcelId, county: state === 'FL' ? 'Franklin County' : 'Los Angeles County', approval: row };
 }
 
 export function summarizeProspectingSources(approvals, sign, excludedLeadIds = new Set()) {
@@ -43,8 +43,9 @@ export function summarizeProspectingSources(approvals, sign, excludedLeadIds = n
   for (const row of new Map(approvals.map(item => [item.id, item])).values()) {
     if (isProspectingTestRecord(row) || excludedLeadIds.has(row.leadId) ||
         excludedLeadIds.has(row.metadata?.savedLeadId)) continue;
-    const review = verifiedReview(row, sign);
+    const review = verifiedProspectingReview(row, sign);
     if (review) {
+      if (/^2999S99W9{8,}$/.test(review.parcelId) || review.parcelId === '9999999999') continue;
       reviews.set(row.id, review);
       const key = review.source + ':' + review.parcelId;
       if (!uniqueParcels.has(key)) rows.get(review.source).reviews++;
@@ -61,7 +62,7 @@ export function summarizeProspectingSources(approvals, sign, excludedLeadIds = n
     if (anchors.size !== 1) continue;
     const approvalId = anchors.values().next().value;
     const review = reviews.get(approvalId);
-    if (review?.source !== sources[0].source || review.approval.status !== 'approved') continue;
+    if (!review || review.approval.status !== 'approved') continue;
     const { savedLeadId, savedLeadBinding } = review.approval.metadata;
     if ((savedLeadId && savedLeadId !== leadId) || (savedLeadBinding &&
         !matchesOutcomeSignature(savedLeadBinding, sign(franklinSavedLeadKey({ approvalId, parcelId: review.parcelId, leadId }))))) continue;

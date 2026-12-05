@@ -84,7 +84,7 @@ export function createFranklinOutcomeTracker({
   async function resolve(approvalId) {
     if (typeof approvalId !== 'string' || !/^[\w-]{1,128}$/.test(approvalId)) fail(400, 'Select a parcel review.');
     const parcel = await loadParcel(approvalId);
-    if (!parcel) fail(404, 'Save the approved Franklin parcel to Leads before recording outcomes.');
+    if (!parcel) fail(404, 'Save the approved parcel to Leads before recording outcomes.');
     return parcel;
   }
 
@@ -120,7 +120,7 @@ export function createFranklinOutcomeTracker({
       if (!binding) fail(503, 'Outcome approvals are unavailable.');
       const created = await createApproval({
         id, type: FRANKLIN_OUTCOME_TYPE, source: 'hermes-prospecting',
-        leadId: current.parcel.leadId, leadName: 'Franklin County parcel',
+        leadId: current.parcel.leadId, leadName: current.parcel.county ? `${current.parcel.county} parcel` : 'County parcel',
         address: current.parcel.address,
         notes: `${stage.label} · ${evidence.date} · evidence ${evidence.reference}${evidence.amountCents === null
           ? '' : ` · USD ${(evidence.amountCents / 100).toFixed(2)}`}. Evidence review only.`,

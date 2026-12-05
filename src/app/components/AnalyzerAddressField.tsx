@@ -1,12 +1,8 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Loader2, Search } from 'lucide-react';
-import * as Popover from '@radix-ui/react-popover';
+import { AddressSearchField, formatAddress } from './AddressSearchField';
 import type { DealData } from '../types';
-import {
-  fetchAddressSuggestions,
-  fetchAttomPropertyPreview,
-  type AttomPreviewAddress,
-} from '../utils/runtimeBridge';
+import { fetchAttomPropertyPreview, type AttomPreviewAddress } from '../utils/runtimeBridge';
 import '../../styles/property-intelligence.css';
 
 export function AnalyzerAddressField({
@@ -18,53 +14,37 @@ export function AnalyzerAddressField({
   onChange: (patch: Partial<DealData>) => void;
   automaticLookup?: boolean;
 }) {
-  const listId = useId();
   const latest = useRef(deal);
   latest.current = deal;
   const revision = useRef(0);
-  const session = useRef('');
-  const [open, setOpen] = useState(false);
-  const [focused, setFocused] = useState(false);
-  const [active, setActive] = useState(-1);
-  const [suggestions, setSuggestions] = useState<{ id: string; label: string }[]>([]);
+  const addressEdit = useRef(false);
+  const pickerScope = useRef({ leadId: deal.leadId, generation: 0 });
+  if (pickerScope.current.leadId !== deal.leadId) {
+    // Editing a linked address deliberately unlinks it without replacing the input.
+    if (deal.leadId || !addressEdit.current) {
+      pickerScope.current.generation++;
+      revision.current++;
+    }
+    pickerScope.current.leadId = deal.leadId;
+  }
+  addressEdit.current = false;
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [source, setSource] = useState<{ address: string; at: string; fields: string[] } | null>(
     null
   );
+  const pickerGeneration = pickerScope.current.generation;
+  useEffect(() => {
+    setBusy(false);
+    setNotice('');
+    setSource(null);
+  }, [pickerGeneration]);
   useEffect(
     () => () => {
       revision.current++;
     },
     []
   );
-  useEffect(() => {
-    let current = true;
-    setSuggestions([]);
-    setActive(-1);
-    if (automaticLookup || !focused || deal.address.trim().length < 4) return;
-    if (
-      automaticLookup &&
-      /^\d[^,]+,\s*[^,]+,\s*[a-z]{2}\s+\d{5}(?:-\d{4})?$/i.test(deal.address.trim())
-    )
-      return;
-    const timer = setTimeout(() => {
-      if (!session.current) session.current = crypto.randomUUID();
-      void fetchAddressSuggestions({ query: deal.address, sessionToken: session.current })
-        .then((result) => {
-          if (!current) return;
-          setSuggestions(result.suggestions || []);
-          setOpen(result.status === 'matched' && Boolean(result.suggestions?.length));
-        })
-        .catch(() => {
-          if (current) setOpen(false);
-        });
-    }, 350);
-    return () => {
-      current = false;
-      clearTimeout(timer);
-    };
-  }, [deal.address, focused, automaticLookup]);
 
   async function hydrate(address: AttomPreviewAddress, expected: string, version: number) {
     const before = latest.current;
@@ -127,30 +107,23 @@ export function AnalyzerAddressField({
     );
   }
 
-  async function select(id: string) {
+  function select(address: AttomPreviewAddress) {
     const version = ++revision.current;
-    setOpen(false);
-    setFocused(false);
-    setBusy(true);
+    const full = formatAddress(address);
+    setSource(null);
     setNotice('');
-    try {
-      const result = await fetchAddressSuggestions({ placeId: id, sessionToken: session.current });
-      if (revision.current !== version) return;
-      if (result.status !== 'matched' || !result.address) {
-        setNotice('Choose a complete US property address, including unit and ZIP.');
-        return;
-      }
-      const a = result.address;
-      const full = `${a.street}, ${a.city}, ${a.state} ${a.zip}`;
-      onChange({ address: full, isAnalyzed: false });
-      // The parent rerenders before the provider completes; hydration rechecks the exact address.
-      if (!automaticLookup) await hydrate(a, full, version);
-    } catch {
-      if (revision.current === version)
-        setNotice('Property lookup failed. Your entries are unchanged.');
-    } finally {
-      if (revision.current === version) setBusy(false);
-      session.current = '';
+    addressEdit.current = true;
+    onChange({ address: full, zipCode: address.zip, isAnalyzed: false });
+    if (!automaticLookup) {
+      setBusy(true);
+      void hydrate(address, full, version)
+        .catch(() => {
+          if (revision.current === version)
+            setNotice('Property lookup failed. Your entries are unchanged.');
+        })
+        .finally(() => {
+          if (revision.current === version) setBusy(false);
+        });
     }
   }
   async function verifyTyped() {
@@ -178,110 +151,45 @@ export function AnalyzerAddressField({
     }
   }
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
-      <div
-        className="pbk-address-picker"
-        onBlur={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-            setOpen(false);
-            setFocused(false);
-          }
-        }}
-      >
-        <Popover.Anchor asChild>
-          <div className="pbk-address-input-row">
-            <input
-              id="deal-property-address"
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded={open}
-              aria-controls={listId}
-              aria-activedescendant={open && active >= 0 ? `${listId}-${active}` : undefined}
-              autoComplete="off"
-              value={deal.address}
-              placeholder="123 Main St, City, ST 12345"
-              onFocus={() => setFocused(true)}
-              onChange={(e) => {
-                revision.current++;
-                setBusy(false);
-                setNotice('');
-                setSource(null);
-                setFocused(true);
-                onChange({ address: e.target.value, isAnalyzed: false });
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') {
-                  setOpen(false);
-                  return;
-                }
-                if (!open) return;
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setActive((i) => Math.min(i + 1, suggestions.length - 1));
-                }
-                if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setActive((i) => Math.max(0, i - 1));
-                }
-                if (e.key === 'Enter' && active >= 0) {
-                  e.preventDefault();
-                  void select(suggestions[active].id);
-                }
-              }}
-            />
-            {!automaticLookup && (
-              <button
-                type="button"
-                className="pbk-btn pbk-btn-ghost pbk-btn-sm"
-                title="Look up ATTOM property facts"
-                aria-label="Look up ATTOM property facts"
-                disabled={busy || !deal.address.trim()}
-                onClick={() => void verifyTyped()}
-              >
-                {busy ? <Loader2 size={17} className="animate-spin" /> : <Search size={17} />}
-              </button>
-            )}
-          </div>
-        </Popover.Anchor>
-        {open && (
-          <Popover.Content
-            className="pbk-address-suggestions"
-            role="presentation"
-            align="start"
-            sideOffset={4}
-            collisionPadding={{ top: 12, right: 12, bottom: 104, left: 12 }}
-            onOpenAutoFocus={(e) => e.preventDefault()}
-            onCloseAutoFocus={(e) => e.preventDefault()}
+    <div className="pbk-address-picker">
+      <div className="pbk-address-input-row">
+        <AddressSearchField
+          key={pickerScope.current.generation}
+          id="deal-property-address"
+          value={deal.address}
+          placeholder="123 Main St, City, ST 12345"
+          onSelect={select}
+          onChange={(value) => {
+            revision.current++;
+            setBusy(false);
+            setNotice('');
+            setSource(null);
+            addressEdit.current = true;
+            onChange({ address: value, isAnalyzed: false });
+          }}
+        />
+        {!automaticLookup && (
+          <button
+            type="button"
+            className="pbk-btn pbk-btn-ghost pbk-btn-sm"
+            title="Look up ATTOM property facts"
+            aria-label="Look up ATTOM property facts"
+            disabled={busy || !deal.address.trim()}
+            onClick={() => void verifyTyped()}
           >
-            <ul id={listId} role="listbox" aria-label="Suggested addresses">
-              {suggestions.map((s, i) => (
-                <li id={`${listId}-${i}`} role="option" aria-selected={i === active} key={s.id}>
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => void select(s.id)}
-                  >
-                    {s.label}
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <div className="pbk-places-attribution" translate="no">
-              Google Maps
-            </div>
-          </Popover.Content>
-        )}
-        <p role="status" aria-live="polite" className="pbk-address-notice">
-          {busy ? 'Looking up property facts...' : notice}
-        </p>
-        {source?.address === deal.address && (
-          <small className="pbk-address-source">
-            ATTOM · {new Date(source.at).toLocaleDateString()} ·{' '}
-            {source.fields.join(', ') || 'Address verified'}
-          </small>
+            {busy ? <Loader2 size={17} className="animate-spin" /> : <Search size={17} />}
+          </button>
         )}
       </div>
-    </Popover.Root>
+      <p role="status" aria-live="polite" className="pbk-address-notice">
+        {busy ? 'Looking up property facts...' : notice}
+      </p>
+      {source?.address === deal.address && (
+        <small className="pbk-address-source">
+          ATTOM · {new Date(source.at).toLocaleDateString()} ·{' '}
+          {source.fields.join(', ') || 'Address verified'}
+        </small>
+      )}
+    </div>
   );
 }

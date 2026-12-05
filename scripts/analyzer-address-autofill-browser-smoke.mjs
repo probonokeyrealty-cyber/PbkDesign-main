@@ -3,7 +3,8 @@ import { mkdir } from 'node:fs/promises';
 import { preview } from 'vite';
 import { chromium, webkit, expect } from '@playwright/test';
 
-await mkdir('output', { recursive: true });
+const artifactDir = process.env.PBK_ADDRESS_SEARCH_QA_DIR || 'output';
+await mkdir(artifactDir, { recursive: true });
 const server = await preview({
   build: { outDir: process.env.PBK_ANALYZER_BUILD_DIR || 'output/address-autofill-build' },
   preview: { host: '127.0.0.1', port: 0 },
@@ -23,7 +24,7 @@ try {
     const browser = await engine.launch();
     try {
       const page = await browser.newPage({ viewport: { width, height: 960 } });
-      const enrichments = [], unexpectedPropertyRequests = [], writes = [];
+      const enrichments = [], addressLookups = [], unexpectedPropertyRequests = [], writes = [];
       let releaseLookup = () => {}, pauseLookup = true;
       await page.routeWebSocket('**/*', socket => socket.close());
       await page.addInitScript(() => {
@@ -37,6 +38,11 @@ try {
         if (url.origin !== origin) return route.abort();
         if (!/^\/(api\/|state$|health$|events$|invoke$|\.netlify\/functions\/)/.test(url.pathname)) return route.continue();
         if (url.pathname === '/api/state/stream/session') return route.fulfill({ json: { ok: false } });
+        if (url.pathname === '/api/property-data/address-suggestions') {
+          assert.equal(req.method(), 'POST');
+          addressLookups.push(req.postDataJSON());
+          return route.fulfill({ json: { status: 'matched', suggestions: [] } });
+        }
         if (url.pathname === '/api/property-data/enrich') {
           assert.equal(req.method(), 'POST');
           const body = req.postDataJSON();
@@ -94,7 +100,9 @@ try {
       }
       await page.waitForTimeout(1100);
       assert.deepEqual(enrichments, [], 'Typing a complete address, focus, and passive tab renders must not enrich');
-      assert.deepEqual(unexpectedPropertyRequests, [], 'Typing/focus must not call suggestion, record, or listing providers');
+      assert(addressLookups.length <= 1 && addressLookups.every(input => input.query && !input.placeId),
+        'Only debounced address suggestions are allowed during typing; focus must not enrich property facts');
+      assert.deepEqual(unexpectedPropertyRequests, [], 'Typing/focus must not call record or listing providers');
       await arv.fill('600000');
       await refresh.click();
       await expect.poll(() => enrichments.length).toBe(1);
@@ -164,7 +172,7 @@ try {
       await expect(beds).toHaveValue('7');
       await expect(arv).toHaveValue('600000');
       await expect(page.getByText(/Auto-filled comps and their mean ARV are/)).toBeVisible();
-      await page.screenshot({ path: `output/address-autofill-${width}.png` });
+      await page.screenshot({ path: `${artifactDir}/address-autofill-${width}.png` });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${width}px overflow`);
       assert.deepEqual(unexpectedPropertyRequests, []);
       await expect(page.getByRole('button', {name:/^(Analyze Deal|Open Call Mode)/}).first()).toBeEnabled();
@@ -173,7 +181,7 @@ try {
       assert.equal(writes.filter(write=>write.method==='PATCH').at(-1).body.deal.comps.B.price,460000,'Analyze must retain the auto-filled B slot in its final CRM patch');
       const beforeAddressChange = enrichments.length;
       await address.fill('99 Different Lane, Example City, CA 90210');
-      await expect(page.getByRole('textbox', { name: 'Comp A address' })).toHaveValue('');
+      await expect(page.getByRole('combobox', { name: 'Comp A address' })).toHaveValue('');
       await expect(beds).toHaveValue('');
       await page.waitForTimeout(900);
       assert.equal(enrichments.length,beforeAddressChange,'Changing a linked address clears inherited facts without a provider request');

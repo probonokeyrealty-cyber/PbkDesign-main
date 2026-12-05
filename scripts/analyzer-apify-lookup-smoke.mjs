@@ -116,7 +116,7 @@ try {
   await page.setViewportSize({ width: 1440, height: 900 });
   assert.equal(await withinPanel(), true, 'Sold comp inputs must fit on desktop.');
   await addressInput.fill(landAddress);
-  const compAddress = page.getByRole('textbox', { name: 'Comp A address', exact: true });
+  const compAddress = page.getByRole('combobox', { name: 'Comp A address', exact: true });
   const compDate = page.getByRole('textbox', { name: 'Comp A sold date', exact: true });
   await compAddress.fill('QA test comp');
   await comp.fill('2250000');

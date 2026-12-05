@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { PbkDataSource } from '../../../components/pbk/index';
+import { AddressSearchField } from '../AddressSearchField';
 import {
   createLeadRequest,
   resolveConversationThreadRequest,
@@ -474,12 +475,14 @@ export function NewConversationDialog({ open, onClose, onResolved }: NewConversa
               </label>
               <label>
                 <span>Property address</span>
-                <input
+                <AddressSearchField
                   id="new-conversation-quick-address"
                   name="propertyAddress"
+                  aria-label="Property address"
                   value={quickLeadDraft.address}
-                  onChange={(event) =>
-                    setQuickLeadDraft((current) => ({ ...current, address: event.target.value }))
+                  disabled={opening}
+                  onChange={(value) =>
+                    setQuickLeadDraft((current) => ({ ...current, address: value }))
                   }
                   placeholder="Optional for first message"
                   autoComplete="street-address"

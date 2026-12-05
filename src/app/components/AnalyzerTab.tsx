@@ -14,6 +14,7 @@ import {
 } from './AnalyzerListingLookup';
 import { AnalyzerSellerHistory } from './AnalyzerSellerHistory';
 import { AnalyzerAddressField } from './AnalyzerAddressField';
+import { AddressSearchField } from './AddressSearchField';
 import { formatCurrency } from '../utils/formatting';
 import { readAnalyzerDraftManualFields } from '../utils/analyzerStorage';
 import { calculateARV } from '../utils/dealCalculations';
@@ -566,14 +567,15 @@ export function AnalyzerTab({
               </span>
               <label className="pbk-analyzer-comp-address">
                 <span aria-hidden="true">Address</span>
-                <input
+                <AddressSearchField
+                  key={`${deal.leadId || 'draft'}:${deal.address}:${comp}`}
                   type="text"
                   inputMode="text"
                   enterKeyHint="next"
                   autoComplete="street-address"
                   aria-label={`Comp ${comp} address`}
                   value={deal.comps[comp].address}
-                  onChange={(e) => handleCompChange(comp, 'address', e.target.value)}
+                  onChange={(value) => handleCompChange(comp, 'address', value)}
                   placeholder="123 Main St, City, MI"
                 />
               </label>

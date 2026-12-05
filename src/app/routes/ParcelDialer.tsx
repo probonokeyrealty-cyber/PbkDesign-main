@@ -13,6 +13,7 @@ import { parcelProspect, prospectLimit, readParcelProspects, saveParcelProspects
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from '../components/ui/dialog';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs';
 import { ParcelPhoneKeypad } from '../components/ParcelPhoneKeypad';
+import { AddressSearchField } from '../components/AddressSearchField';
 import {
   createLeadFromParcel, decideApproval, dialApprovedRequest, errorText, fetchDialerCalls, fetchDialerCoverage, fetchParcels, prepareParcelBrief, requestDialerCall, selectParcel,
   simulateDialerCallbacks, type DialerCall, type DialerCoverage, type DialerSelection, type OutboundLine, type ParcelBrief, type ParcelFeature,
@@ -574,7 +575,17 @@ function RegularParcelDialer() {
             void choose(lookup.mode === 'parcel' ? { parcelId: lookup.value.trim() } : { address: lookup.value.trim() });
           }}>
             <label>Lookup<select className="pbk-input" value={lookup.mode} onChange={(e) => setLookup({ mode: e.target.value as 'parcel' | 'address', value: '' })}><option value="parcel">Parcel ID</option><option value="address">Address</option></select></label>
-            <label className="pbk-dialer-lookup-value">{lookup.mode === 'parcel' ? 'Parcel ID' : 'Street, city, ST ZIP'}<input className="pbk-input" value={lookup.value} onChange={(e) => setLookup((l) => ({ ...l, value: e.target.value }))} /></label>
+            <label className="pbk-dialer-lookup-value">
+              {lookup.mode === 'parcel' ? 'Parcel ID' : 'Street, city, ST ZIP'}
+              {lookup.mode === 'address' ? (
+                <AddressSearchField className="pbk-input" aria-label="Street, city, ST ZIP"
+                  value={lookup.value} disabled={Boolean(busy)}
+                  onChange={(value) => setLookup((current) => ({ ...current, value }))} />
+              ) : (
+                <input className="pbk-input" value={lookup.value}
+                  onChange={(event) => setLookup((current) => ({ ...current, value: event.target.value }))} />
+              )}
+            </label>
             <button type="submit" className="pbk-btn pbk-btn-ghost pbk-btn-sm" disabled={Boolean(busy) || !lookup.value.trim()}><Search size={15} aria-hidden="true" /> Find</button>
           </form>
           {streetMapUnavailable && <p role="status">Street map unavailable. Parcel boundaries and lookup are still available.</p>}

@@ -29,7 +29,7 @@ import { lookupAttomRecentSales } from './attom-recent-sales.mjs';
 import { lookupAddressSuggestions } from './address-suggestions.mjs';
 import { createPhoneDialerRouter, createPhoneDialerRuntime } from './phone-dialer-routes.mjs';
 import { createClaudeProspectingReview, createProspectingBrief, prospectingOrderMessages } from './parcel-prospecting-brief.mjs';
-import { createHermesParcelProspecting } from './hermes-parcel-prospecting.mjs';
+import { createHermesParcelProspecting, prospectingParcelBindingInput } from './hermes-parcel-prospecting.mjs';
 import { franklinParcelSource } from './franklin-parcel-source.mjs';
 import { createFranklinParcelWatch } from './franklin-parcel-watch.mjs';
 import {
@@ -75758,6 +75758,38 @@ const hermesParcels = createHermesParcelProspecting({
 });
 
 async function handleHermesParcelRequest(request, response, { pathname, searchParams }) {
+  if (pathname === '/api/prospecting/qa/los-angeles-approval') {
+    response.setHeader('Cache-Control', 'no-store');
+    const access = authorizeQualificationRequest({
+      headers: request.headers, method: request.method, search: searchParams.toString(),
+      body: request.method === 'POST' ? await readBody(request) : null,
+    }, BRIDGE_API_KEY);
+    if (!access.ok) {
+      json(response, access.status, access);
+      return true;
+    }
+    const id = 'qa-la-inbox-approval-v1';
+    const existing = state.approvals.find(approval => approval.id === id);
+    if (existing) {
+      json(response, 200, { ok: true, approvalId: id, status: existing.status, reused: true });
+      return true;
+    }
+    const record = { parcelId: '9999999999', line1: 'TEST ONLY - PBK Inbox verification', city: 'Los Angeles', zip: '91405' };
+    const created = await parcelProspectingDependencies.createApproval({
+      id, type: 'prospecting-lead', source: 'hermes-prospecting',
+      leadName: 'TEST ONLY - Los Angeles Inbox approval',
+      address: `${record.line1}, ${record.city}, CA ${record.zip}`,
+      notes: 'Synthetic Los Angeles review for Inbox verification only. No lead, offer or outreach.',
+      metadata: { synthetic: true, parcelId: record.parcelId,
+        parcelBinding: parcelProspectingDependencies.sign(prospectingParcelBindingInput(id, record)) },
+    });
+    const ok = created.ok && created.statePersist?.ok && (!getPgPool() || created.approvalPersistence?.ok)
+      && created.fanout?.skipped === true && created.slack?.skipped === true;
+    json(response, ok ? 200 : 503, {
+      ok: Boolean(ok), approvalId: id, status: created.approval?.status, notificationsSkipped: Boolean(ok),
+    });
+    return true;
+  }
   if (pathname === '/api/prospecting/performance') {
     response.setHeader('Cache-Control', 'no-store');
     if (request.method !== 'GET') {

@@ -75768,7 +75768,7 @@ async function handleHermesParcelRequest(request, response, { pathname, searchPa
       json(response, access.status, access);
       return true;
     }
-    const id = 'qa-la-inbox-approval-v1';
+    const id = 'qa-la-inbox-approval-v2';
     const existing = state.approvals.find(approval => approval.id === id);
     if (existing) {
       json(response, 200, { ok: true, approvalId: id, status: existing.status, reused: true });
@@ -82959,7 +82959,7 @@ const server = createServer(async (request, response) => {
       }, { directRetentionFounder: !teamAuthPresented && hasDirectRecordingRetentionFounderAuth(request.headers) });
       json(response, result.ok === false ? result.statusCode || 404 : 200, {
         ...result,
-        state: buildStateSnapshot(),
+        ...(url.searchParams.get('receiptOnly') !== '1' && { state: buildStateSnapshot() }),
       });
       return;
     }
